@@ -2,7 +2,7 @@ import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
 import { buildAntigravityAgent } from './antigravity-host.js';
-import { ANTIGRAVITY_ACCOUNT_BUSY } from '../../shared/antigravityAccounts.js';
+import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
 import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
@@ -2479,7 +2479,10 @@ export function getMaker(): Maker {
       if (sessions.some(session => maker.getSession(session.id) === session)) {
         throw new Error(ANTIGRAVITY_ACCOUNT_BUSY);
       }
-    }, canWakeAntigravityTask);
+    }, canWakeAntigravityTask, () => {
+      refreshSelectableModelsAndBroadcast({ providerId: ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID });
+      modelContextRuntimeRefreshListener?.();
+    });
     if (antigravityAgent) _mcpProviders.antigravity = piMcpProviders;
     if (antigravityAgent) {
       makerAgents.antigravity = antigravityAgent;

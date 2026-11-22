@@ -30,6 +30,7 @@ it.runIf(runtime.supportsAntigravityRuntime())(
       return file;
     });
     const signature = vi.spyOn(runtime, 'assertVerifiedAntigravityBinary').mockImplementation(file => file);
+    vi.spyOn(runtime, 'discoverInstalledAntigravityBinary').mockReturnValue(null);
     const spawn = vi.spyOn(transport, 'spawnAcp').mockImplementation(() => ({} as ReturnType<typeof transport.spawnAcp>));
     const probe = vi.spyOn(agent, 'probeAntigravityRuntime').mockResolvedValue(undefined);
     const bridgeUrl = 'http://127.0.0.1:17893';
@@ -91,6 +92,86 @@ it.runIf(runtime.supportsAntigravityRuntime())(
       expect(reconnected.activeId).not.toBe(initial.activeId);
       expect(reconnected.activeId).not.toBeNull();
       expect(fetchBinary).toHaveBeenCalledTimes(callsBeforeReconnect);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+// Unit: first-startup auto-discovery uses LEGACY_PROFILE ('default') without disconnectedProfiles
+// so local existing agy auth is probed, and modelsChanged/disconnected notify onProviderChanged.
+it.runIf(runtime.supportsAntigravityRuntime())(
+  'auto-discovers local agy as default profile and broadcasts provider changes on modelsChanged and disconnect',
+  async () => {
+    const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'agy-autodiscover-test-'));
+    const ownerId = 'autodiscover-test-owner';
+    const storage = path.join(directory, 'google-subscription', createHash('sha256').update(ownerId).digest('hex').slice(0, 24));
+    const configPath = path.join(storage, 'connection.json');
+    const discoveredBin = path.join(directory, process.platform === 'win32' ? 'agy.exe' : 'agy');
+    await fs.writeFile(discoveredBin, 'official');
+    vi.spyOn(session, 'getActiveAppSession').mockReturnValue({ mode: 'local', dataOwnerId: ownerId, generation: 1 });
+    vi.spyOn(runtime, 'discoverInstalledAntigravityBinary').mockReturnValue(discoveredBin);
+    vi.spyOn(runtime, 'assertVerifiedAntigravityBinary').mockImplementation(file => file);
+    vi.spyOn(proxyBridge, 'ensureCliProxyBridge').mockResolvedValue('http://127.0.0.1:17893');
+
+    const received = new Set<(line: string) => void>();
+    const mockTransport = {
+      onLine: (fn: (line: string) => void) => { received.add(fn); return () => { received.delete(fn); }; },
+      onClose: () => () => {},
+      close: async () => {},
+      write(line: string) {
+        const req = JSON.parse(line) as { id?: number; method?: string };
+        if (req.id === undefined) return;
+        const result =
+          req.method === 'initialize'
+            ? { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server' }, agentCapabilities: { loadSession: true }, authMethods: [{ id: 'oauth-personal' }] }
+            : req.method === 'session/new'
+              ? {
+                  sessionId: 'native-1',
+                  _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } },
+                  models: { currentModelId: 'gemini-3.8-flash', availableModels: [{ modelId: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] },
+                }
+              : {};
+        queueMicrotask(() => {
+          for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }));
+        });
+      },
+    } as unknown as ReturnType<typeof transport.spawnAcp>;
+    const spawn = vi.spyOn(transport, 'spawnAcp');
+    const onProviderChanged = vi.fn();
+
+    try {
+      const agy = buildAntigravityAgent(directory, createMakerLogger('agy-autodiscover-test'), undefined, undefined, undefined, onProviderChanged)!;
+      const accounts = getAntigravityAccounts()!;
+      const config = JSON.parse(await fs.readFile(configPath, 'utf8')) as Record<string, unknown>;
+      expect(config).toMatchObject({
+        binaryPath: discoveredBin,
+        enabled: true,
+        activeProfile: 'default',
+        generationMode: 'subscription-only',
+        profiles: ['default'],
+      });
+      expect(config.disconnectedProfiles).toBeUndefined();
+
+      // When local agy is not signed in, getAuthState() probes with profileStorage: false and stays disconnected.
+      spawn.mockImplementationOnce(() => { throw new Error('NOT_SIGNED_IN'); });
+      await expect(agy.getAuthState()).resolves.toMatchObject({ authenticated: false });
+      expect(spawn.mock.calls[0]?.[3]).toMatchObject({ profileStorage: false });
+      expect(accounts.read()).toMatchObject({ configured: true, connected: false, activeId: 'default' });
+      expect(onProviderChanged).not.toHaveBeenCalled();
+
+      // Fresh agent instance probes a signed-in local agy -> modelsChanged fires onProviderChanged; disconnect fires it again.
+      const agySignedIn = buildAntigravityAgent(directory, createMakerLogger('agy-autodiscover-test-2'), undefined, undefined, undefined, onProviderChanged)!;
+      spawn.mockReturnValueOnce(mockTransport);
+      await expect(agySignedIn.getAuthState()).resolves.toMatchObject({ authenticated: true });
+      expect(getAntigravityAccounts()!.read()).toMatchObject({ configured: true, connected: true, activeId: 'default' });
+      expect(onProviderChanged).toHaveBeenCalledTimes(1);
+
+      await agySignedIn.logout();
+      expect(getAntigravityAccounts()!.read()).toMatchObject({ connected: false });
+      expect(onProviderChanged).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllEnvs();
       vi.restoreAllMocks();

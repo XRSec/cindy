@@ -82,6 +82,7 @@ function createAntigravityAgent(
   prepareTools?: (opts: import('@cindy/maker-core').StartSessionOptions) => Promise<{ mcpServers: Array<Record<string, unknown>>; dispose(): void }>,
   closeTaskSessions?: () => Promise<void>,
   canWakeTaskSession?: (sessionId: string, instanceId: string) => boolean,
+  onProviderChanged?: () => void,
 ): AntigravityAgent | null {
   currentAccounts = null;
   currentAgent = null;
@@ -240,14 +241,12 @@ function createAntigravityAgent(
     if (initial.enabled === undefined && initial.binaryPath === undefined) {
       const discovered = discoverInstalledAntigravityBinary();
       if (discovered) {
-        const id = randomUUID();
         writeConnection({
           binaryPath: discovered,
           enabled: true,
-          activeProfile: id,
+          activeProfile: LEGACY_PROFILE,
           generationMode: 'subscription-only',
-          profiles: [id],
-          disconnectedProfiles: [id],
+          profiles: [LEGACY_PROFILE],
         });
       }
     }
@@ -345,6 +344,7 @@ function createAntigravityAgent(
       const { config, id } = getBinding();
       writeConnection(setDisconnected(config, id, true));
       clearState();
+      onProviderChanged?.();
     },
     modelsChanged(models, tier, capabilities) {
       assertOwner();
@@ -357,6 +357,7 @@ function createAntigravityAgent(
         ...(capabilities?.supportsImageInput !== undefined ? { supportsImageInput: capabilities.supportsImageInput } : {}),
       });
       notifyAntigravityQuotaChanged();
+      onProviderChanged?.();
       void currentAccounts?.usage().catch(() => undefined);
     },
   });
@@ -393,6 +394,7 @@ function createAntigravityAgent(
     agent.resetConnection();
     clearState();
     notifyAntigravityQuotaChanged();
+    onProviderChanged?.();
   };
   const mutate = async (run: () => Promise<void>) => {
     assertOwner();
