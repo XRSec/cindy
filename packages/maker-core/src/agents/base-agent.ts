@@ -700,7 +700,7 @@ export interface AgentDeps {
   getDisabledSkillPaths?: () => readonly string[];
   /** Optional host isolation for SkillHub discovery; native runtime discovery is unaffected. */
   scanLocalCustomizations?: (
-    engine: 'claude-code' | 'codex' | 'pi',
+    engine: 'claude-code' | 'codex' | 'pi' | 'antigravity',
     options: ListCustomizationsOptions,
   ) => Promise<ListCustomizationsResult>;
   /** Host-owned local Skills, loaded without writing user/project discovery directories. */
@@ -2692,6 +2692,9 @@ export interface AgentSessionHandle {
    * 回退为 0,消费方按「信号不可用 → 不收口」保守处理)。
    */
   countPendingWakeContinuations?(): number;
+
+  /** Withdraw an idle wake when host input arrives before the provider send. */
+  cancelPendingBackgroundWake?(): void;
 
   /**
    * 宿主发起的独占 RPC 操作(手动压缩 / rewind fork / 切模等)是否在途。
