@@ -57,9 +57,10 @@ it('rejects stale scopes, cross-chat guest sends and files outside the guest wor
 // Without an inbound turn the host may supply the lane's own chat; an inbound turn still wins.
 it('falls back to the lane scope only when no inbound turn is active', async () => {
   const im = { sendText: vi.fn(async () => ({ messageId: 'sent' })), sendFile: vi.fn(async () => ({ ok: true as const, messageId: 'file' })),
+    fetchAttachment: vi.fn(async () => ({ path: '', name: '', bytes: 0, totalBytes: null, complete: false })),
     readHistory: vi.fn(async () => []), listChats: () => [{ guid: 'lane' }, { guid: 'inbound' }],
     health: () => ({ lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0 }) };
-  let lane: Parameters<typeof beginChannelToolScope>[0]['scope'] | null = null;
+  let lane: Extract<Parameters<typeof beginChannelToolScope>[0]['scope'], { channel: 'imessage' }> | null = null;
   const laneScope = vi.fn(async () => lane as never);
   const server = createIMessageMcpServer({ getSessionContext: () => ({ agentKind: 'codex', sessionId: 's', sessionInstanceId: 'i', workingDir: '' }), laneScope });
   const client = new Client({ name: 'imessage-lane-test', version: '1' });
@@ -68,11 +69,14 @@ it('falls back to the lane scope only when no inbound turn is active', async () 
   let release = () => {};
   try {
     expect((await client.callTool({ name: 'send_text', arguments: { text: 'nothing' } })).isError).toBe(true);
-    lane = { channel: 'imessage', im, botId: 'b', laneUserId: 'lane', chatId: 'lane', chatKind: 'direct', requesterIsOwner: true, companion: true };
+    const activeLane: Extract<Parameters<typeof beginChannelToolScope>[0]['scope'], { channel: 'imessage' }> = {
+      channel: 'imessage', im, botId: 'b', laneUserId: 'lane', chatId: 'lane', chatKind: 'direct', requesterIsOwner: true, companion: true,
+    };
+    lane = activeLane;
     expect((await client.callTool({ name: 'send_text', arguments: { text: 'sample ready' } })).isError).not.toBe(true);
     expect(im.sendText).toHaveBeenLastCalledWith('lane', 'sample ready');
     // A lane scope whose turn has changed sends nothing.
-    lane = { ...lane, assertCurrent: () => { throw new Error('IMESSAGE_LANE_TURN_CHANGED'); } };
+    lane = { ...activeLane, assertCurrent: () => { throw new Error('IMESSAGE_LANE_TURN_CHANGED'); } };
     expect((await client.callTool({ name: 'send_text', arguments: { text: 'stale' } })).isError).toBe(true);
     expect(im.sendText).not.toHaveBeenCalledWith('lane', 'stale');
     release = beginChannelToolScope({ sessionId: 's', sessionInstanceId: 'i', scope: {

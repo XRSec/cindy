@@ -147,7 +147,11 @@ function formatAuxiliaryModelRefLabel(ref: string): string {
   }
   const agent = parsed.route.agentKind === 'claude-code'
     ? 'Claude'
-    : parsed.route.agentKind === 'pi' ? 'Pi' : 'Codex';
+    : parsed.route.agentKind === 'pi'
+      ? 'Pi'
+      : parsed.route.agentKind === 'antigravity'
+        ? 'Antigravity'
+        : 'Codex';
   const provider = parsed.route.providerId === 'anthropic' || parsed.route.providerId === 'openai'
     ? agent
     : parsed.route.providerId;

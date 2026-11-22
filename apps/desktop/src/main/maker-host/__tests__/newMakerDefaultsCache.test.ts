@@ -327,3 +327,38 @@ it('retains a submitted worker route across permission updates and fences old ow
   expect(getWorkerCreationSelection({ ...ownerStamp, ownerGeneration: 5 })).toBeNull();
   expect(getWorkerCreationSelection({ ...ownerStamp, dataOwnerId: 'other' })).toBeNull();
 });
+
+// Unit: antigravity must read its own vendor slot instead of falling back to codex.
+it('reads antigravity defaults from the antigravity slot for workers, remote drafts, and task selections', () => {
+  setNewMakerDraftCache({
+    lastByVendor: {
+      codex: { model: 'gpt-5.4', providerId: 'openai', effort: 'high' },
+      antigravity: {
+        model: 'gemini-3.8-flash',
+        providerId: 'google-antigravity-subscription',
+        effort: 'medium',
+        permissionMode: 'auto',
+      },
+    },
+    modelChosenByVendor: { antigravity: true },
+    fastModeByModel: {},
+    effortByModel: { 'gemini-3.8-flash': 'low' },
+  }, 'owner-a');
+  expect(getWorkerDefaultsFromNewMaker('antigravity')).toEqual({
+    model: 'gemini-3.8-flash',
+    effort: 'low',
+    fastMode: false,
+    providerId: 'google-antigravity-subscription',
+  });
+  expect(getRemoteNewMakerDefaults('antigravity')).toMatchObject({
+    model: 'gemini-3.8-flash',
+    effort: 'medium',
+    providerId: 'google-antigravity-subscription',
+    modelChosenByUser: true,
+  });
+  expect(getNewTaskDraftSelection('owner-a', 'antigravity')).toEqual({
+    model: 'gemini-3.8-flash',
+    providerId: 'google-antigravity-subscription',
+    chosenByUser: true,
+  });
+});

@@ -239,7 +239,7 @@ export function getWorkerDefaultsFromNewMaker(
   workerAgent: 'claude-code' | 'codex' | 'pi' | 'antigravity',
 ): WorkerDefaultsFromNewMaker {
   if (!cache) return {};
-  const vendor: VendorKey = workerAgent === 'claude-code' ? 'cc' : workerAgent === 'pi' ? 'pi' : 'codex';
+  const vendor: VendorKey = workerAgent === 'claude-code' ? 'cc' : workerAgent;
   const prefs = cache.lastByVendor[vendor];
   if (!prefs?.model) return {};
   const model = prefs.model;
@@ -323,7 +323,7 @@ export function getRemoteNewMakerDefaults(
   agentKind: 'claude-code' | 'codex' | 'pi' | 'antigravity',
 ): RemoteNewMakerDefaults {
   const vendor: VendorKey =
-    agentKind === 'claude-code' ? 'cc' : agentKind === 'pi' ? 'pi' : 'codex';
+    agentKind === 'claude-code' ? 'cc' : agentKind;
   // providerModelMemory(草稿列表行真实读源)与「该 vendor 是否选过模型」无关:即便 cache 未就绪 /
   // 该 vendor 无选中模型(lastByVendor 空),只要被控端有模型级预设就要全量回给控制端,
   // 否则 req1「完整镜像被控端草稿模型列表」在这条边界上回落 capabilities 默认。故在所有早返回里都带上它。

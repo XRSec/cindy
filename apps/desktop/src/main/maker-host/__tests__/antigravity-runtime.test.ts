@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { expect, it, vi } from 'vitest';
-import { assertVerifiedAntigravityBinary, supportsAntigravityRuntime } from '../antigravity-runtime';
+import { assertVerifiedAntigravityBinary, discoverInstalledAntigravityBinary, supportsAntigravityRuntime } from '../antigravity-runtime';
 import { parseAntigravityCommandExit, watchAntigravityCommandExits } from '../antigravity-command-exits.js';
 import type { AntigravityCommandExit } from '@cindy/maker-core';
 
@@ -39,6 +39,43 @@ it.runIf(supportsAntigravityRuntime())('checks the signer again when an installe
     fs.writeFileSync(binary, 'untrusted replacement');
     expect(() => assertVerifiedAntigravityBinary(binary)).toThrow('ANTIGRAVITY_UNVERIFIED_RUNTIME');
     expect(verify).toHaveBeenCalledTimes(3);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Unit: discoverInstalledAntigravityBinary must return the first verified binary and skip missing/unverified candidates.
+it.runIf(supportsAntigravityRuntime())('discovers a verified agy binary while skipping missing and unverified candidates', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-agy-discover-'));
+  const realRoot = fs.realpathSync(root);
+  const missingDir = path.join(realRoot, 'missing-bin');
+  const unverifiedDir = path.join(realRoot, 'unverified-bin');
+  const verifiedDir = path.join(realRoot, 'verified-bin');
+  const homeDir = path.join(realRoot, 'home');
+  const name = process.platform === 'win32' ? 'agy.exe' : 'agy';
+  const verify = vi.mocked(spawnSync);
+  verify.mockReset();
+  try {
+    fs.mkdirSync(unverifiedDir, { recursive: true });
+    fs.mkdirSync(verifiedDir, { recursive: true });
+    const unverifiedBin = path.join(unverifiedDir, name);
+    const verifiedBin = path.join(verifiedDir, name);
+    fs.writeFileSync(unverifiedBin, 'untrusted', { mode: 0o700 });
+    fs.writeFileSync(verifiedBin, 'official', { mode: 0o700 });
+
+    verify
+      .mockReturnValueOnce({ status: 1 } as ReturnType<typeof spawnSync>)
+      .mockReturnValueOnce({ status: 0 } as ReturnType<typeof spawnSync>);
+
+    const found = discoverInstalledAntigravityBinary(
+      { PATH: [missingDir, unverifiedDir, verifiedDir].join(path.delimiter) },
+      homeDir,
+    );
+    expect(found).toBe(verifiedBin);
+    expect(verify).toHaveBeenCalledTimes(2);
+
+    verify.mockReturnValue({ status: 1 } as ReturnType<typeof spawnSync>);
+    expect(discoverInstalledAntigravityBinary({ PATH: missingDir }, homeDir)).toBeNull();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

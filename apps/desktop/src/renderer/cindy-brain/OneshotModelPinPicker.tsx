@@ -31,7 +31,7 @@ export interface OneshotPinOption {
 
 
 function knownAgent(value: string): value is AgentKind {
-  return value === 'claude-code' || value === 'codex' || value === 'pi';
+  return value === 'claude-code' || value === 'codex' || value === 'pi' || value === 'antigravity';
 }
 
 /** This projection only contains host-approved pins; it never expands the allowlist. */

@@ -519,3 +519,30 @@ it.each(['xai', 'codex'] as const)('lists an independent %s account using its ow
   ]);
   expect(buildTextOneshotPinOptions(catalogOf({ ...p, routing: { codex: { ...p.routing.codex!, disabled: true } } }), undefined)).toEqual([]);
 });
+
+it('includes google-antigravity-subscription for antigravity and excludes other antigravity providers', () => {
+  const agy = provider({
+    id: 'google-antigravity-subscription',
+    name: 'Google AI · Antigravity',
+    agents: ['antigravity'],
+    auth: { method: 'oauth' },
+    access: { kind: 'subscription', product: 'Google AI' },
+    routing: { antigravity: { transport: 'acp', upstream: '', authStrategy: 'oauth-passthrough' } as never },
+    models: { antigravity: [chat('gemini-3.8-flash', { name: 'Gemini 3.8 Flash' })] },
+  });
+  const imposter = provider({
+    id: 'other-acp',
+    agents: ['antigravity'],
+    routing: { antigravity: { transport: 'acp', upstream: '', authStrategy: 'none' } as never },
+    models: { antigravity: [chat('gemini-3.8-flash')] },
+  });
+  expect(buildTextOneshotPinOptions(catalogOf(agy, imposter), undefined)).toEqual([
+    expect.objectContaining({
+      id: 'cat:google-antigravity-subscription:antigravity:gemini-3.8-flash',
+      providerId: 'google-antigravity-subscription',
+      agentKind: 'antigravity',
+      modelId: 'gemini-3.8-flash',
+      subscription: true,
+    }),
+  ]);
+});

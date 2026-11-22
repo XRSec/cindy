@@ -1,7 +1,7 @@
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isAntigravitySubscriptionModel } from './model-policy.js';
 export { isAntigravitySubscriptionModel } from './model-policy.js';
-import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, type AgentDeps, type AgentSessionHandle, type StartSessionOptions, type SendOptions } from '../base-agent.js';
+import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, type AgentDeps, type AgentSessionHandle, type OneShotOptions, type StartSessionOptions, type SendOptions } from '../base-agent.js';
 import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
 import type { Capabilities } from '../../types/capabilities.js';
 import type { AgentEvent, AntigravityCommandExit, AntigravityToolActivity, InteractionResolver, UsageSnapshot } from '../../types/events.js';
@@ -13,6 +13,7 @@ import { normalizeToolCallFields, type AcpToolCallStatus } from './protocol.js';
 import { acpToolDisplayName } from './translator.js';
 import { createHash } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -270,6 +271,63 @@ export class AntigravityAgent extends BaseAgent {
     this.updateModels(session.models);
     this.capabilities.multimodal.image = session.supportsImageInput ? yes : no;
     this.host.modelsChanged(this.nativeModels, session.tier, { supportsImageInput: session.supportsImageInput });
+  }
+  override async oneShot(prompt: string, opts?: OneShotOptions): Promise<string> {
+    await this.host.assertSessionAllowed?.();
+    await this.host.assertGenerationAllowed?.();
+    const cwd = os.tmpdir();
+    let connection: Awaited<ReturnType<AntigravityHost['connect']>> | undefined;
+    let session: AcpSubscriptionSession | undefined;
+    const chunks: string[] = [];
+    const controller = new AbortController();
+    const timeoutMs = opts?.timeoutMs ?? 30_000;
+    const timer = setTimeout(() => controller.abort(new Error('ANTIGRAVITY_ONESHOT_TIMEOUT')), timeoutMs);
+    const onAbort = () => controller.abort(opts?.signal?.reason);
+    if (opts?.signal) {
+      if (opts.signal.aborted) onAbort();
+      else opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const abortActive = () => {
+      session?.cancel();
+      void session?.close().catch(() => {});
+    };
+    controller.signal.addEventListener('abort', abortActive, { once: true });
+    try {
+      const systemPrompt = [opts?.systemPrompt, opts?.responseInstructions]
+        .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+        .join('\n\n') || undefined;
+      connection = await this.host.connect(cwd);
+      controller.signal.throwIfAborted();
+      session = new AcpSubscriptionSession({
+        ...connection,
+        cwd,
+        ...(systemPrompt ? { systemPrompt } : {}),
+        onUpdate(update) {
+          if (update.sessionUpdate !== 'agent_message_chunk') return;
+          const content = record(update.content);
+          if (content.type !== 'text' || typeof content.text !== 'string') return;
+          chunks.push(content.text);
+        },
+        requestPermission: async () => false,
+      });
+      await session.initialize();
+      await session.open({ cachedAuthentication: true });
+      controller.signal.throwIfAborted();
+      if (!session.tier || !/^(Google AI |AI )?(Pro|Ultra)$/i.test(session.tier.name)) throw new Error('ANTIGRAVITY_PERSONAL_PLAN_UNVERIFIED');
+      const targetModel = opts?.model ?? session.currentModel ?? '';
+      if (!isAntigravitySubscriptionModel(targetModel)) throw new Error('ANTIGRAVITY_SUBSCRIPTION_MODEL_REQUIRED');
+      if (opts?.model) await session.setModel(opts.model);
+      const offered = this.nativeModels.find((m) => m.id === targetModel)?.efforts
+        ?? session.models.find((m) => m.id === targetModel)?.efforts;
+      if (!offered || offered.includes('low')) await session.setEffort('low').catch(() => {});
+      await session.prompt(prompt, controller.signal);
+      return chunks.join('').trim();
+    } finally {
+      clearTimeout(timer);
+      opts?.signal?.removeEventListener('abort', onAbort);
+      controller.signal.removeEventListener('abort', abortActive);
+      try { await session?.close(); } finally { connection?.dispose?.(); }
+    }
   }
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
     // No silent downgrade of profile, device, review or permission semantics.

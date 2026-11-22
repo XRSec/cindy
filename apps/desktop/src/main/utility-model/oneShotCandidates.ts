@@ -17,6 +17,7 @@ import { getUtilityModelChainProfiles } from './UtilityModelSelection.js';
 import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js';
 // After the Desktop modules, so module evaluation keeps the former order.
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
+import { requestAntigravityOneShotText } from '../maker-host/antigravity-host.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import { accountProviderId } from '../subscription-accounts/placement.js';
@@ -60,6 +61,7 @@ const desktopOneShot = createOneShotCandidates({
   ensureManagedOllamaReadyForSession: (...args) => ensureManagedOllamaReadyForSession(...args),
   getUtilityModelChainProfiles: (...args) => getUtilityModelChainProfiles(...args),
   getEffectiveAuxiliaryModelChain: (...args) => getEffectiveAuxiliaryModelChain(...args),
+  requestAntigravityText: (...args) => requestAntigravityOneShotText(...args),
 });
 type Instance = typeof desktopOneShot;
 

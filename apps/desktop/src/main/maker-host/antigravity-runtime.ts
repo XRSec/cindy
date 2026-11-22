@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const GOOGLE_MAC_REQUIREMENT = 'anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"';
@@ -51,4 +52,45 @@ export function assertVerifiedAntigravityBinary(binary: string): string {
   }
   verificationCache.set(binary, before);
   return before;
+}
+
+/** Discover and verify a pre-installed official Antigravity CLI without touching user config. */
+export function discoverInstalledAntigravityBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = os.homedir(),
+): string | null {
+  if (!supportsAntigravityRuntime()) return null;
+  const windows = process.platform === 'win32';
+  const names = windows ? ['agy.exe'] : ['agy'];
+  const candidates: string[] = [];
+  const pathEntries = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    for (const name of names) candidates.push(path.join(dir, name));
+  }
+  if (windows) {
+    const localAppData = env.LOCALAPPDATA?.trim() || path.join(homeDir, 'AppData', 'Local');
+    candidates.push(path.join(localAppData, 'agy', 'bin', 'agy.exe'));
+  } else {
+    for (const dir of [
+      path.join(homeDir, '.agy', 'bin'),
+      path.join(homeDir, '.local', 'bin'),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+    ]) {
+      for (const name of names) candidates.push(path.join(dir, name));
+    }
+  }
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    try {
+      const resolved = fs.realpathSync(candidate);
+      if (seen.has(resolved)) continue;
+      seen.add(resolved);
+      assertVerifiedAntigravityBinary(resolved);
+      return resolved;
+    } catch {
+      // Skip missing, non-executable, or unverified candidates.
+    }
+  }
+  return null;
 }

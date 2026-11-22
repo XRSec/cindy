@@ -200,11 +200,18 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
         permissionMode: draft.lastByVendor.pi.permissionMode,
         providerId: draft.lastByVendor.pi.providerId ?? null,
       },
+      antigravity: {
+        model: draft.lastByVendor.antigravity.model,
+        effort: draft.lastByVendor.antigravity.effort,
+        permissionMode: draft.lastByVendor.antigravity.permissionMode,
+        providerId: draft.lastByVendor.antigravity.providerId ?? null,
+      },
     },
     modelChosenByVendor: {
       cc: draft.modelChosenByVendor.cc === true,
       codex: draft.modelChosenByVendor.codex === true,
       pi: draft.modelChosenByVendor.pi === true,
+      antigravity: draft.modelChosenByVendor.antigravity === true,
     },
     fastModeByModel: draft.fastModeByModel,
     effortByModel: draft.effortByModel,

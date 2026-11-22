@@ -215,7 +215,7 @@ describe('ModelSelector footer compact EffortSlider', () => {
             providerId: 'plugin-engine:antigravity',
             name: 'Antigravity',
             availability: { state: 'available' },
-            permissionModes: [{ id: 'ask', label: 'Ask' }],
+            permissionModes: [{ id: 'ask', displayName: 'Ask' }],
             defaultPermissionMode: 'ask',
             models: [
               {

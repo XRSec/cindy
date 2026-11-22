@@ -19,7 +19,7 @@ export interface CatalogModelPinRoute {
   agentDeviceId?: string;
 }
 
-const CATALOG_MODEL_PIN_AGENTS = new Set<CatalogModelPinAgentKind>(['codex', 'claude-code', 'pi']);
+const CATALOG_MODEL_PIN_AGENTS = new Set<CatalogModelPinAgentKind>(['codex', 'claude-code', 'pi', 'antigravity']);
 
 /** Encode an exact provider × runtime × model route. */
 export function encodeCatalogModelPin(route: CatalogModelPinRoute): string {

@@ -16,7 +16,7 @@ import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
 import { antigravityConnected, setAntigravityState } from './antigravity-state.js';
 
-import { assertVerifiedAntigravityBinary, supportsAntigravityRuntime } from './antigravity-runtime.js';
+import { assertVerifiedAntigravityBinary, discoverInstalledAntigravityBinary, supportsAntigravityRuntime } from './antigravity-runtime.js';
 import { watchAntigravityCommandExits } from './antigravity-command-exits.js';
 import { clearAntigravityProcessActivity } from './claude-session-background-activity.js';
 
@@ -46,6 +46,7 @@ interface AntigravityAccounts {
   usage(): Promise<AntigravityAccountsView>;
 }
 let currentAccounts: AntigravityAccounts | null = null;
+let currentAgent: AntigravityAgent | null = null;
 const quotaChangeListeners = new Set<() => void>();
 export function onAntigravityQuotaChanged(listener: () => void): () => void {
   quotaChangeListeners.add(listener);
@@ -58,6 +59,13 @@ function notifyAntigravityQuotaChanged(): void {
 }
 export function getAntigravityAccounts(): AntigravityAccounts | null {
   return currentAccounts;
+}
+export async function requestAntigravityOneShotText(
+  prompt: string,
+  opts?: Parameters<AntigravityAgent['oneShot']>[1],
+): Promise<string> {
+  if (!currentAgent) throw new Error('ANTIGRAVITY_UNAVAILABLE');
+  return currentAgent.oneShot(prompt, opts);
 }
 
 interface Binding {
@@ -76,6 +84,7 @@ function createAntigravityAgent(
   canWakeTaskSession?: (sessionId: string, instanceId: string) => boolean,
 ): AntigravityAgent | null {
   currentAccounts = null;
+  currentAgent = null;
   setAntigravityState(null);
   if (!supportsAntigravityRuntime()) return null;
 
@@ -223,6 +232,26 @@ function createAntigravityAgent(
   };
   const clearState = () => setAntigravityState({ isCurrent: isOwner, connected: false, models: [] });
   clearState();
+
+  // Auto-discover a verified official `agy` binary on first startup so the user
+  // can sign in right away without manually locating or re-downloading the CLI.
+  try {
+    const initial = readConnection();
+    if (initial.enabled === undefined && initial.binaryPath === undefined) {
+      const discovered = discoverInstalledAntigravityBinary();
+      if (discovered) {
+        const id = randomUUID();
+        writeConnection({
+          binaryPath: discovered,
+          enabled: true,
+          activeProfile: id,
+          generationMode: 'subscription-only',
+          profiles: [id],
+          disconnectedProfiles: [id],
+        });
+      }
+    }
+  } catch { /* Non-fatal: manual configure/install remains available. */ }
 
   const agent = new AntigravityAgent({
     get binaryPath() {
@@ -596,11 +625,12 @@ function createAntigravityAgent(
       }
     },
   };
+  currentAgent = agent;
   return agent;
 }
 
 /** An optional native engine must never prevent existing engines from starting. */
 export function buildAntigravityAgent(...args: Parameters<typeof createAntigravityAgent>): AntigravityAgent | null {
   try { return createAntigravityAgent(...args); }
-  catch { setAntigravityState(null); args[1].warn('Antigravity optional engine configuration unavailable', { code: 'ANTIGRAVITY_CONFIG_UNAVAILABLE' }); return null; }
+  catch { currentAgent = null; setAntigravityState(null); args[1].warn('Antigravity optional engine configuration unavailable', { code: 'ANTIGRAVITY_CONFIG_UNAVAILABLE' }); return null; }
 }

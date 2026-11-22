@@ -849,4 +849,78 @@ describe('AntigravityAgent native Cindy contract', () => {
     await handle.close();
   });
 
+  it('oneShot sends prompt, collects streamed text, and closes the session', async () => {
+    const h = setup();
+    await h.session.close();
+    const closeSpy = vi.spyOn(h.transport, 'close');
+    const disposeSpy = vi.fn();
+    const origWrite = h.transport.write.bind(h.transport);
+    h.transport.write = (line) => {
+      const req = JSON.parse(line) as AcpRecord;
+      if (req.method === 'session/prompt') {
+        queueMicrotask(() => {
+          h.inbound({
+            method: 'session/update',
+            params: {
+              sessionId: 'native-1',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello ' } },
+            },
+          });
+          h.inbound({
+            method: 'session/update',
+            params: {
+              sessionId: 'native-1',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'world' } },
+            },
+          });
+        });
+      }
+      origWrite(line);
+    };
+    const agent = new AntigravityAgent({ binaryPath: '/official/agy', runtimeConfig: {}, logger: createConsoleLogger('test'), auth: {
+      getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: false }), logout: async () => {}, getAuthEnv: async () => ({}),
+    } }, {
+      connect: async () => ({ transport: h.transport, assertSubscriptionOnly: h.policy, dispose: disposeSpy }),
+      assertGenerationAllowed: async () => {},
+      modelsChanged: vi.fn(),
+    });
+
+    const result = await agent.oneShot('ping', { model: 'gemini-test' });
+    expect(result).toBe('hello world');
+    expect(h.sent.find(x => x.method === 'session/prompt')?.params).toEqual({
+      sessionId: 'native-1',
+      prompt: [{ type: 'text', text: 'ping' }],
+    });
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('oneShot aborts and closes an in-flight prompt when opts.signal aborts or timeoutMs expires', async () => {
+    for (const mode of ['signal', 'timeout'] as const) {
+      const h = setup(false, true);
+      await h.session.close();
+      const closeSpy = vi.spyOn(h.transport, 'close');
+      const disposeSpy = vi.fn();
+      const agent = new AntigravityAgent({ binaryPath: '/official/agy', runtimeConfig: {}, logger: createConsoleLogger('test'), auth: {
+        getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: false }), logout: async () => {}, getAuthEnv: async () => ({}),
+      } }, {
+        connect: async () => ({ transport: h.transport, assertSubscriptionOnly: h.policy, dispose: disposeSpy }),
+        assertGenerationAllowed: async () => {},
+        modelsChanged: vi.fn(),
+      });
+
+      const external = new AbortController();
+      const run = agent.oneShot('hang', {
+        model: 'gemini-test',
+        ...(mode === 'signal' ? { signal: external.signal } : { timeoutMs: 20 }),
+      });
+      await vi.waitFor(() => expect(h.sent.some(x => x.method === 'session/prompt')).toBe(true), { interval: 1 });
+      if (mode === 'signal') external.abort(new Error('USER_ABORT'));
+      await expect(run).rejects.toThrow();
+      expect(h.sent.some(x => x.method === 'session/cancel')).toBe(true);
+      expect(closeSpy).toHaveBeenCalled();
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+    }
+  });
+
 });

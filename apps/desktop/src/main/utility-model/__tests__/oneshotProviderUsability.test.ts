@@ -12,6 +12,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 import type { Provider } from '@cindy/model-providers';
 
+vi.mock('../../maker-host/antigravity-state.js', () => ({ antigravityConnected: vi.fn() }));
 vi.mock('../../maker-host/auth-adapters.js', () => ({ readClaudeApiKey: vi.fn() }));
 vi.mock('../../maker-host/codex-oauth-readiness.js', () => ({ hasChatgptOneshotReadiness: vi.fn() }));
 vi.mock('../../maker-host/generic-oauth.desktop.js', () => ({ readCachedGenericOAuthAccessToken: vi.fn() }));
@@ -19,6 +20,7 @@ vi.mock('../../maker-host/grok-oauth-login.desktop.js', () => ({ hasGrokOAuthLog
 vi.mock('../../model-access/effectiveEndpoint.js', () => ({ effectiveXdGatewayBaseUrl: vi.fn() }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomProviderKey: vi.fn() }));
 
+import { antigravityConnected } from '../../maker-host/antigravity-state.js';
 import { readClaudeApiKey } from '../../maker-host/auth-adapters.js';
 import { hasChatgptOneshotReadiness } from '../../maker-host/codex-oauth-readiness.js';
 import { readCachedGenericOAuthAccessToken } from '../../maker-host/generic-oauth.desktop.js';
@@ -43,6 +45,7 @@ function provider(over: Partial<Provider> & { id: string }): Provider {
 beforeEach(() => {
   poolState.models = null;
   poolState.connected = false;
+  vi.mocked(antigravityConnected).mockReset();
   vi.mocked(readClaudeApiKey).mockReset();
   vi.mocked(hasChatgptOneshotReadiness).mockReset();
   vi.mocked(readCachedGenericOAuthAccessToken).mockReset();
@@ -187,4 +190,20 @@ it('retired independent Claude accounts are never usable, whatever else is logge
   });
   expect(hasOneshotProviderCredential(p, 'claude-code')).toBe(false);
   expect(hasOneshotProviderCredential(p, 'codex')).toBe(false);
+});
+
+it('includes google-antigravity-subscription only when antigravityConnected() is true for antigravity', () => {
+  const agy = provider({
+    id: 'google-antigravity-subscription',
+    agents: ['antigravity'],
+    auth: { method: 'oauth' },
+    routing: { antigravity: { transport: 'acp', upstream: '', authStrategy: 'oauth-passthrough' } as never },
+    models: { antigravity: [] },
+  });
+  vi.mocked(antigravityConnected).mockReturnValue(true);
+  expect(hasOneshotProviderCredential(agy, 'antigravity')).toBe(true);
+  expect(hasOneshotProviderCredential(agy, 'codex')).toBe(false);
+
+  vi.mocked(antigravityConnected).mockReturnValue(false);
+  expect(hasOneshotProviderCredential(agy, 'antigravity')).toBe(false);
 });

@@ -9,6 +9,7 @@ import { parseAuxiliaryTokens, parseAuxiliaryResponse, type AuxiliaryUsageRecord
  * Auto-review candidate table sit above the factory; everything else is the former module
  * body, created once per launcher.
  */
+import { ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
 import { isProviderModelRouteDisabled } from '../maker-host/model-route-availability.js';
 import { readUtilityTextStream, streamTextResult } from './streamText.js';
 import { isOpenAiSubscriptionProvider, providerCatalogId } from '@cindy/model-providers';
@@ -198,6 +199,7 @@ export interface OneShotCandidatesPorts {
   ensureManagedOllamaReadyForSession: typeof import('../local-model-runtime/preflight.js').ensureManagedOllamaReadyForSession;
   getUtilityModelChainProfiles: typeof import('./UtilityModelSelection.js').getUtilityModelChainProfiles;
   getEffectiveAuxiliaryModelChain: typeof import('./resolveAuxiliaryModelChain.js').getEffectiveAuxiliaryModelChain;
+  requestAntigravityText?: typeof import('../maker-host/antigravity-host.js').requestAntigravityOneShotText;
 }
 
 /** One instance per launcher. */
@@ -1103,6 +1105,58 @@ async function requestExplicitProviderText(
 
   if (opts.maxTokens !== undefined && catalogModel?.maxOutput !== undefined) {
     opts = { ...opts, maxTokens: Math.min(opts.maxTokens, catalogModel.maxOutput) };
+  }
+
+  if (agentKind === 'antigravity' && provider.id === ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID) {
+    if (!ports.requestAntigravityText) {
+      return {
+        ok: false,
+        reason: 'no_candidate',
+        attempts: [{ providerId: provider.id, model, transport, status: 'skipped', reason: 'agent_unavailable' }],
+      };
+    }
+    if (!routeStillCurrent() || (opts.beforeDispatch && !(await opts.beforeDispatch({ providerId: provider.id, agentKind, model })))) {
+      return {
+        ok: false,
+        reason: 'no_candidate',
+        attempts: [{ providerId: provider.id, model, transport, status: 'skipped', reason: 'request_failed' }],
+      };
+    }
+    try {
+      const text = await ports.requestAntigravityText(prompt, {
+        model,
+        systemPrompt: opts.systemPrompt,
+        responseInstructions: opts.responseInstructions,
+        maxTokens: opts.maxTokens,
+        timeoutMs: opts.timeoutMs,
+        signal: opts.signal,
+        source: opts.source,
+        sessionId: opts.sessionId,
+        providerId: provider.id,
+      });
+      if (!text || (opts.validateResponse && !opts.validateResponse(text))) {
+        return {
+          ok: false,
+          reason: 'all_candidates_failed',
+          attempts: [{ providerId: provider.id, model, transport, status: 'failed', reason: !text ? 'empty_response' : 'request_failed' }],
+        };
+      }
+      opts.onText?.(text);
+      return {
+        ok: true,
+        text,
+        providerId: provider.id,
+        model,
+        transport,
+      };
+    } catch (error) {
+      const timedOut = error instanceof Error && error.message.includes('TIMEOUT');
+      return {
+        ok: false,
+        reason: timedOut ? 'timeout' : 'all_candidates_failed',
+        attempts: [{ providerId: provider.id, model, transport, status: 'failed', reason: timedOut ? 'timeout' : 'request_failed' }],
+      };
+    }
   }
 
   if (provider.id === 'xd' || providerCatalogId(provider) === 'anthropic' || isOpenAiSubscriptionProvider(provider) || providerCatalogId(provider) === 'xai') {

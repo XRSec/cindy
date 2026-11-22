@@ -45,7 +45,14 @@ export function spawnAcp(binary: string, args: string[], cwd: string, options: {
   let ended = false; let tail = ''; const decoder = new StringDecoder('utf8');
   let closing: Promise<void> | undefined;
   const end = () => { if (!ended) { ended = true; for (const l of closed) l(); } };
-  process.on('error', end); process.on('exit', end);
+  process.on('error', end);
+  // Wait for 'close' rather than 'exit' so all buffered stdout lines are delivered first.
+  process.on('close', () => {
+    const remaining = (tail + decoder.end()).trim();
+    tail = '';
+    if (remaining) for (const l of listeners) l(remaining);
+    end();
+  });
   const whenExited = new Promise<void>(resolve => {
     // 'close' also covers a failed spawn, which does not emit 'exit'.
     process.once('exit', () => resolve());

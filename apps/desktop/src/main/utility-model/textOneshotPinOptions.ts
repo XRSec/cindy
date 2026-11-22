@@ -27,6 +27,7 @@ import {
   type Provider,
 } from '@cindy/model-providers';
 
+import { ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
 import { applyProviderOrder } from '../../shared/providerOrder.js';
 import { resolveDirectTextRoute, usesDirectTextRoute } from './directTextRoute.js';
 import {
@@ -35,7 +36,7 @@ import {
 } from '../../shared/catalogModelPin.js';
 
 /** Preserve plugin routing support; auxiliary HTTP admission is resolved separately. */
-const ONESHOT_ROUTE_AGENTS = ['codex', 'claude-code', 'pi'] as const;
+const ONESHOT_ROUTE_AGENTS = ['codex', 'claude-code', 'pi', 'antigravity'] as const;
 
 /**
  * 执行侧(requestBuiltinProviderText)可执行的内置供应商。清单侧必须按同一集合过滤——
@@ -57,7 +58,7 @@ export type OneshotRoute = {
 
 /** 目录钉编码:cat:<providerId>:<agentKind>:<modelId>(modelId 可含 '/' 与 ':')。 */
 export function encodeCatalogPin(providerId: string, agentKind: AgentKind, model: string): string {
-  if (agentKind !== 'codex' && agentKind !== 'claude-code' && agentKind !== 'pi') {
+  if (agentKind !== 'codex' && agentKind !== 'claude-code' && agentKind !== 'pi' && agentKind !== 'antigravity') {
     throw new Error(`unsupported catalog pin agent: ${agentKind}`);
   }
   return encodeCatalogModelPin({ providerId, agentKind, model });
@@ -83,6 +84,9 @@ export function decodeCatalogPin(
  */
 function isRoutableForOneshot(provider: Provider, agentKind: AgentKind): boolean {
   if (!provider.agents.includes(agentKind)) return false;
+  if (agentKind === 'antigravity') {
+    return provider.id === ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID;
+  }
   const routing = provider.routing[agentKind];
   if (!routing || routing.disabled) return false;
   if (provider.auth.native === 'claude') return false;

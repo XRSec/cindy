@@ -10,6 +10,8 @@ import { hasConnectedSubscriptionPool, readSubscriptionPoolCodexModels } from '.
  */
 import { isOpenAiSubscriptionProvider, storedCustomProviderId, type AgentKind, type Provider } from '@cindy/model-providers';
 
+import { ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
+import { antigravityConnected } from '../maker-host/antigravity-state.js';
 import { readClaudeApiKey } from '../maker-host/auth-adapters.js';
 import { hasChatgptOneshotReadiness } from '../maker-host/codex-oauth-readiness.js';
 import { readCachedGenericOAuthAccessToken } from '../maker-host/generic-oauth.desktop.js';
@@ -41,6 +43,8 @@ export function hasOneshotProviderCredential(provider: Provider, agentKind: Agen
         return hasChatgptOneshotReadiness();
       case 'xai':
         return hasGrokOAuthLogin();
+      case ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID:
+        return agentKind === 'antigravity' && antigravityConnected();
       default:
         return false;
     }
