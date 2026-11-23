@@ -17,7 +17,8 @@ import { useBotSettingsTarget } from './useBotSettingsTarget';
 
 export type BotSkillPageView =
   | { type: 'core' }
-  | { type: 'learned'; slug: string; editing?: boolean };
+  | { type: 'learned'; slug: string; editing?: boolean }
+  | { type: 'create' };
 
 const CORE_ITEMS = ['tasks', 'teammates', 'models', 'memory', 'self'] as const;
 const DESCRIPTION_MAX = 280;
@@ -37,6 +38,9 @@ export function BotSkillPage({ bot, view, onView, onLearnedChanged, editorDirtyR
   editorDirtyRef?: MutableRefObject<(() => boolean) | null>;
 }) {
   if (view.type === 'core') return <CorePage />;
+  if (view.type === 'create') {
+    return <CreateSkillPage bot={bot} onCancel={() => onView(null)} onCreated={() => { onLearnedChanged(); onView(null); }} dirtyRef={editorDirtyRef} />;
+  }
   return <LearnedPage bot={bot} slug={view.slug} editing={Boolean(view.editing)}
     onEdit={(editing) => onView({ ...view, editing })} onDeleted={() => { onLearnedChanged(); onView(null); }}
     onChanged={onLearnedChanged} editorDirtyRef={editorDirtyRef} />;
@@ -258,6 +262,65 @@ function LearnedEditor({ detail, dirtyRef, onCancel, onSave }: {
         <Button variant="secondary" size="md" disabled={invalid || saving} loading={saving} onClick={() => {
           setSaving(true);
           void onSave({ description: description.trim(), body }).finally(() => setSaving(false));
+        }}>
+          {t('bots.capabilities.learned.save')}
+        </Button>
+      </div>
+    </article>
+  );
+}
+
+function CreateSkillPage({ bot, dirtyRef, onCancel, onCreated }: {
+  bot: BotProfile;
+  dirtyRef?: MutableRefObject<(() => boolean) | null>;
+  onCancel: () => void;
+  onCreated: () => void;
+}) {
+  const { t } = useBotTranslation();
+  const target = useBotSettingsTarget();
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [body, setBody] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!dirtyRef) return;
+    dirtyRef.current = () => Boolean(name.trim() || description.trim() || body.trim());
+    return () => { dirtyRef.current = null; };
+  }, [dirtyRef, name, description, body]);
+  const invalid = !name.trim() || !description.trim() || !body.trim() || body.length > BODY_MAX || !target.skills;
+  return (
+    <article className="animate-fade-in flex flex-col gap-3 pt-1">
+      <h3 className="text-16 font-medium leading-[1.45] text-[var(--text-primary)]">
+        {t('bots.capabilities.learned.createTitle', { defaultValue: '新建伙伴技能' })}
+      </h3>
+      <label className="block">
+        <span className="mb-1.5 ml-1 block text-12 text-[var(--text-secondary)]">
+          {t('bots.capabilities.learned.nameLabel', { defaultValue: '名称' })}
+        </span>
+        <Input size="md" value={name} maxLength={80} onChange={setName} error={!name.trim()}
+          placeholder={t('bots.capabilities.learned.namePlaceholder', { defaultValue: '例如：deploy-checklist' })} />
+      </label>
+      <label className="block">
+        <span className="mb-1.5 ml-1 block text-12 text-[var(--text-secondary)]">{t('bots.capabilities.learned.descriptionLabel')}</span>
+        <Input size="md" value={description} maxLength={DESCRIPTION_MAX} onChange={setDescription} error={!description.trim()} />
+      </label>
+      <label className="block">
+        <span className="mb-1.5 ml-1 block text-12 text-[var(--text-secondary)]">{t('bots.capabilities.learned.bodyLabel')}</span>
+        <Textarea rows={12} value={body} onChange={setBody} error={!body.trim() || body.length > BODY_MAX}
+          className={cn('min-h-[220px] resize-y font-mono text-13 leading-[1.6]')} />
+      </label>
+      <div className="mt-1 flex items-center justify-end gap-2">
+        <Button variant="secondary" tone="quiet" size="md" onClick={onCancel} disabled={saving}>
+          {t('bots.capabilities.learned.cancel')}
+        </Button>
+        <Button variant="secondary" size="md" disabled={invalid || saving} loading={saving} onClick={() => {
+          if (!target.skills) return;
+          setSaving(true);
+          const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || `skill-${Date.now()}`;
+          void target.skills.save(bot.id, { slug, name: name.trim(), description: description.trim(), body })
+            .then(() => { onCreated(); })
+            .catch(() => { toast.error(t('bots.capabilities.learned.saveFailed')); })
+            .finally(() => setSaving(false));
         }}>
           {t('bots.capabilities.learned.save')}
         </Button>
