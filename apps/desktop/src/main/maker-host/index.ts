@@ -1,7 +1,7 @@
 import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
-import { buildAntigravityAgent } from './antigravity-host.js';
+import { buildAntigravityAgent, getAntigravityAccounts } from './antigravity-host.js';
 import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
@@ -2488,12 +2488,24 @@ export function getMaker(): Maker {
     if (antigravityAgent) {
       makerAgents.antigravity = antigravityAgent;
       const googleOwnerScope = activeOwnerScopeKey();
-      void antigravityAgent.getAuthState().then(state => {
+      const broadcastAntigravityAuth = (state: Awaited<ReturnType<typeof antigravityAgent.getAuthState>>) => {
         if (activeOwnerScopeKey() !== googleOwnerScope) return;
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send(MAKER_PUSH.AUTH_STATE_CHANGED, { agentKind: 'antigravity', ...state });
         }
-      }).catch(() => {});
+      };
+      const probeAntigravityStartup = (attempt: number) => {
+        void antigravityAgent.getAuthState().then(state => {
+          if (activeOwnerScopeKey() !== googleOwnerScope) return;
+          broadcastAntigravityAuth(state);
+          if (!state.authenticated && attempt < 2 && getAntigravityAccounts()?.read().connected) {
+            const delayMs = attempt === 0 ? 6_000 : 12_000;
+            const timer = setTimeout(() => probeAntigravityStartup(attempt + 1), delayMs);
+            timer.unref?.();
+          }
+        }).catch(() => {});
+      };
+      probeAntigravityStartup(0);
     }
     const piAgent = buildPiAgentForDesktop();
     if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent);

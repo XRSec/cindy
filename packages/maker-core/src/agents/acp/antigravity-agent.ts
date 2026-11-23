@@ -217,7 +217,7 @@ export class AntigravityAgent extends BaseAgent {
     })().catch(() => {}).finally(() => {
       if (version === this.connectionVersion && !this.authState.authenticated) {
         this.cachedProbe = undefined;
-        this.retryProbeAt = Date.now() + 30_000;
+        this.retryProbeAt = Date.now() + 5_000;
       }
     });
     await this.cachedProbe;
