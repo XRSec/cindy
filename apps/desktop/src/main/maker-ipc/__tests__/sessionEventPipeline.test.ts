@@ -1188,6 +1188,42 @@ describe('production Session event pipeline', () => {
     }
   });
 
+  it('records Antigravity done token usage into daily model usage and message details', async () => {
+    const h = harness();
+    Object.defineProperty(h.session, 'agentKind', { value: 'antigravity' });
+    effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('agy-msg-1');
+    try {
+      h.emit(event('done', {
+        usage: {
+          tokenUsage: 150,
+          contextTokens: 100,
+          contextWindow: 1000,
+          costUsd: 0,
+          inputTokens: 80,
+          outputTokens: 50,
+          cacheReadTokens: 20,
+        },
+      }, { source: 'antigravity' }));
+      await microtasks();
+      await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'task',
+        agentKind: 'antigravity',
+        inputTokensDelta: 80,
+        outputTokensDelta: 50,
+        cacheReadTokensDelta: 20,
+        cacheCreateTokensDelta: 0,
+      }));
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'agy-msg-1',
+      }));
+      expect(effects.fn('rebroadcastTodaySpend')).toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('preserves ordinary Pi text without the Host recovery marker', async () => {
     const h = harness();
     const data = { isFinal: true, text: 'partial: restart-cindy-to-refresh-packages' };

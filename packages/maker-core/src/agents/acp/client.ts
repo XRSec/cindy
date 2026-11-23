@@ -19,6 +19,15 @@ export class AcpError extends Error {
       code === 429 ? 'Google 订阅额度已用尽；未切换 API 或使用额外 credits。' : `ACP 请求失败 (${code})`);
   }
 }
+export type AcpRequestTimeout = number | {
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+  maxTimeoutMs?: number;
+};
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_IDLE_MAX_TIMEOUT_MS = 5 * 60_000;
+
 export class AcpClient {
   private nextId = 0;
   private closed = false;
@@ -26,6 +35,8 @@ export class AcpClient {
     resolve: (v: AcpRecord) => void;
     reject: (e: Error) => void;
     timer: ReturnType<typeof setTimeout>;
+    idleTimer?: ReturnType<typeof setTimeout>;
+    resetIdle?: () => void;
     onResponse?: (response: AcpResponse) => void;
   }>();
   private unsub: Array<() => void>;
@@ -33,16 +44,51 @@ export class AcpClient {
   onRequest: (method: string, params: AcpRecord, signal: AbortSignal) => Promise<unknown> = async () => { throw new AcpError(-32601); };
   private requests = new Set<AbortController>();
   constructor(private transport: AcpTransport, private onClose?: () => void) {
-    this.unsub = [transport.onLine(line => { void this.receive(line).catch(() => this.ended()); }), transport.onClose(() => this.ended())];
+    this.unsub = [
+      transport.onLine(line => {
+        for (const pending of this.pending.values()) pending.resetIdle?.();
+        void this.receive(line).catch(() => this.ended());
+      }),
+      transport.onClose(() => this.ended()),
+    ];
   }
-  request(method: string, params: AcpRecord, timeoutMs = 30_000, onSent?: () => void, onResponse?: (response: AcpResponse) => void): Promise<AcpRecord> {
+  request(method: string, params: AcpRecord, timeout: AcpRequestTimeout = DEFAULT_REQUEST_TIMEOUT_MS, onSent?: () => void, onResponse?: (response: AcpResponse) => void): Promise<AcpRecord> {
     if (this.closed) return Promise.reject(new AcpError(-32001));
     const id = ++this.nextId;
+    const opts = typeof timeout === 'number' ? { timeoutMs: timeout } : timeout;
+    const idleMs = opts.idleTimeoutMs;
+    const hardMs = idleMs !== undefined ? (opts.maxTimeoutMs ?? DEFAULT_IDLE_MAX_TIMEOUT_MS) : (opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new AcpError(-32002)); }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, onResponse });
+      const clearTimers = (entry: { timer: ReturnType<typeof setTimeout>; idleTimer?: ReturnType<typeof setTimeout> }) => {
+        clearTimeout(entry.timer);
+        if (entry.idleTimer) clearTimeout(entry.idleTimer);
+      };
+      const failTimeout = () => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        clearTimers(entry);
+        this.pending.delete(id);
+        reject(new AcpError(-32002));
+      };
+      const timer = setTimeout(failTimeout, hardMs);
+      const entry: {
+        resolve: (v: AcpRecord) => void;
+        reject: (e: Error) => void;
+        timer: ReturnType<typeof setTimeout>;
+        idleTimer?: ReturnType<typeof setTimeout>;
+        resetIdle?: () => void;
+        onResponse?: (response: AcpResponse) => void;
+      } = { resolve, reject, timer, onResponse };
+      if (idleMs !== undefined) {
+        entry.resetIdle = () => {
+          if (entry.idleTimer) clearTimeout(entry.idleTimer);
+          entry.idleTimer = setTimeout(failTimeout, idleMs);
+        };
+        entry.resetIdle();
+      }
+      this.pending.set(id, entry);
       try { this.send({ jsonrpc: '2.0', id, method, params }); onSent?.(); }
-      catch { clearTimeout(timer); this.pending.delete(id); reject(new AcpError(-32001)); }
+      catch { clearTimers(entry); this.pending.delete(id); reject(new AcpError(-32001)); }
     });
   }
   notify(method: string, params: AcpRecord): void { this.send({ jsonrpc: '2.0', method, params }); }
@@ -58,7 +104,10 @@ export class AcpClient {
     if (msg.jsonrpc !== '2.0') { this.ended(); return; }
     if (typeof msg.method === 'string') {
       const params = record(msg.params);
-      if (msg.id === undefined) { this.onNotification(msg.method, params); return; }
+      if (msg.id === undefined) {
+        try { this.onNotification(msg.method, params); } catch { /* Isolate single notification failure from transport lifecycle. */ }
+        return;
+      }
       if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return;
       const controller = new AbortController(); this.requests.add(controller);
       try {
@@ -71,7 +120,7 @@ export class AcpClient {
     }
     if (typeof msg.id !== 'number') return;
     const pending = this.pending.get(msg.id); if (!pending) return;
-    clearTimeout(pending.timer); this.pending.delete(msg.id);
+    clearTimeout(pending.timer); if (pending.idleTimer) clearTimeout(pending.idleTimer); this.pending.delete(msg.id);
     if (msg.error) {
       const error = record(msg.error);
       const quota = typeof error.message === 'string' && /quota|resource.exhausted|rate.limit/i.test(error.message);
@@ -88,7 +137,7 @@ export class AcpClient {
   private ended(notify = true): void {
     if (this.closed) return;
     this.closed = true; this.cancelPermissions();
-    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new AcpError(-32001)); }
+    for (const p of this.pending.values()) { clearTimeout(p.timer); if (p.idleTimer) clearTimeout(p.idleTimer); p.reject(new AcpError(-32001)); }
     this.pending.clear();
     if (notify) this.onClose?.();
   }

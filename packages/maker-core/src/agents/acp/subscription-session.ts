@@ -71,9 +71,21 @@ export class AcpSubscriptionSession {
       if (!allow || !reject || signal.aborted) return { outcome: { outcome: 'cancelled' } };
       const controller = new AbortController(); this.permissions.add(controller);
       const abort = () => controller.abort(); signal.addEventListener('abort', abort, { once: true });
+      const toolCall = record(params.toolCall);
+      const rawWarning = record(params._meta)['agy.security.warning'];
+      const securityWarning = typeof rawWarning === 'string' && rawWarning.trim()
+        ? Array.from(rawWarning.trim()).slice(0, 512).join('')
+        : undefined;
+      const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : '';
+      const isInteraction = toolCallId.startsWith('interaction_');
+      const permissionInput: AcpRecord = {
+        ...toolCall,
+        ...(securityWarning ? { _securityWarning: securityWarning } : {}),
+        ...(isInteraction ? { _isInteraction: true } : {}),
+      };
       try {
         const allowed = await Promise.race([
-          options.requestPermission(record(params.toolCall), controller.signal),
+          options.requestPermission(permissionInput, controller.signal),
           new Promise<boolean>(resolve => controller.signal.addEventListener('abort', () => resolve(false), { once: true })),
         ]);
         return controller.signal.aborted ? { outcome: { outcome: 'cancelled' } } :
@@ -148,7 +160,13 @@ export class AcpSubscriptionSession {
     if (input.resumeId) {
       if (this.capabilities.loadSession !== true) throw new AcpError(-32601);
       this.sessionId = input.resumeId;
-      try { reply = await this.client.request(record(this.capabilities.sessionCapabilities).resume ? 'session/resume' : 'session/load', { ...params, sessionId: input.resumeId }); }
+      try {
+        reply = await this.client.request(
+          record(this.capabilities.sessionCapabilities).resume ? 'session/resume' : 'session/load',
+          { ...params, sessionId: input.resumeId },
+          { idleTimeoutMs: 30_000, maxTimeoutMs: 5 * 60_000 },
+        );
+      }
       catch (error) { this.sessionId = undefined; throw error; }
     } else {
       reply = await this.client.request('session/new', params);

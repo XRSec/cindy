@@ -75,6 +75,14 @@ export function getSubscriptionValuePriceFor(
       getClaudeSubscriptionValuePrice(model, pricing, at, overrides)
     );
   }
+  if (agentKind === 'antigravity') {
+    return (
+      getSubscriptionDirectValuePrice(model, 'antigravity', pricing, at, overrides) ??
+      getCodexProviderSubscriptionValuePrice('google', model, pricing, at, overrides) ??
+      getClaudeSubscriptionValuePrice(model, pricing, at, overrides) ??
+      getCodexSubscriptionValuePrice(model, pricing, at, overrides)
+    );
+  }
   return (
     getSubscriptionDirectValuePrice(model, 'claude-code', pricing, at, overrides) ??
     getClaudeSubscriptionValuePrice(model, pricing, at, overrides)

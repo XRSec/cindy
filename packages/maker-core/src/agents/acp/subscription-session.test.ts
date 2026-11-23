@@ -15,7 +15,7 @@ import { createConsoleLogger } from '../../interfaces/logger.js';
 import { TASK_SYSTEM_PROMPT } from '../base-agent.js';
 import { AcpSubscriptionSession } from './subscription-session.js';
 import { personalSubscriptionEnv } from './transport.js';
-import type { AcpTransport, AcpRecord } from './client.js';
+import { AcpClient, type AcpTransport, type AcpRecord } from './client.js';
 import { ANTIGRAVITY_NATIVE_TOOL_NAME, type AntigravityCommandExit } from '../../types/events.js';
 function setup(authFails = false, holdPrompt = false, version?: string, protocolVersion = 1, imageCapability = false) {
   const sent: AcpRecord[] = []; const received = new Set<(line: string) => void>();
@@ -966,6 +966,116 @@ describe('AntigravityAgent native Cindy contract', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('resets idleTimeoutMs on incoming ACP lines and isolates throwing notifications', async () => {
+    vi.useFakeTimers();
+    try {
+      const received = new Set<(line: string) => void>();
+      const onClose = vi.fn();
+      const transport: AcpTransport = {
+        write: () => {},
+        onLine: fn => { received.add(fn); return () => { received.delete(fn); }; },
+        onClose: () => () => {},
+        close: async () => {},
+      };
+      const client = new AcpClient(transport, onClose);
+      client.onNotification = () => { throw new Error('BAD_NOTIFICATION_FRAME'); };
+
+      const req = client.request('session/load', { sessionId: 's1' }, { idleTimeoutMs: 100, maxTimeoutMs: 500 });
+      await vi.advanceTimersByTimeAsync(60);
+      // Incoming notification throws, but must not close the client AND must reset idleTimeoutMs.
+      for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {} }));
+      expect(onClose).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60);
+      for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }));
+      await expect(req).resolves.toEqual({ ok: true });
+
+      const timedOut = client.request('session/load', { sessionId: 's2' }, { idleTimeoutMs: 100, maxTimeoutMs: 500 });
+      const assertion = expect(timedOut).rejects.toThrow('ACP 请求失败 (-32002)');
+      await vi.advanceTimersByTimeAsync(110);
+      await assertion;
+      await client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces agy.security.warning and interaction_* metadata on permission requests and fails on empty refusal', async () => {
+    const h = setup(false, true);
+    await h.session.close();
+
+    const received = new Set<(line: string) => void>();
+    const transport: AcpTransport = {
+      onLine: fn => { received.add(fn); return () => { received.delete(fn); }; },
+      onClose: () => () => {},
+      close: async () => {},
+      write(line) {
+        const req = JSON.parse(line);
+        if (req.id === undefined) return;
+        let result: unknown = {};
+        if (req.method === 'initialize') result = { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server' }, agentCapabilities: { loadSession: true, promptCapabilities: {} }, authMethods: [{ id: 'oauth-personal' }] };
+        if (req.method === 'authenticate') result = { _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } } };
+        if (req.method === 'session/new') result = { sessionId: 's-warn', _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } }, models: { currentModelId: 'gemini-3-flash', availableModels: [{ modelId: 'gemini-3-flash', name: 'Gemini 3 Flash' }] } };
+        if (req.method === 'session/prompt') {
+          queueMicrotask(() => {
+            for (const fn of received) fn(JSON.stringify({
+              jsonrpc: '2.0', id: 99, method: 'session/request_permission',
+              params: {
+                sessionId: 's-warn',
+                _meta: { 'agy.security.warning': 'High risk command!'.padEnd(600, '!') },
+                toolCall: { toolCallId: 'interaction_1', title: 'Run shell', rawInput: { cmd: 'rm -rf' } },
+                options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }],
+              },
+            }));
+          });
+          setTimeout(() => {
+            for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'refusal' } }));
+          }, 5);
+          return;
+        }
+        queueMicrotask(() => {
+          for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }));
+        });
+      },
+    };
+
+    const agent = new AntigravityAgent({
+      binaryPath: '/official/agy',
+      runtimeConfig: {},
+      logger: createConsoleLogger('test'),
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+    }, {
+      connect: async () => ({ transport, assertSubscriptionOnly: async () => {}, assertGenerationAllowed: async () => {} }),
+      assertGenerationAllowed: async () => {},
+      modelsChanged: vi.fn(),
+    });
+
+    const handle = await agent.startSession({ model: 'gemini-3-flash', providerId: 'google-antigravity-subscription', workingDir: '/workspace' });
+    const permissionSpy = vi.fn(async (_req: unknown) => ({ kind: 'permission' as const, behavior: 'deny' as const }));
+    handle.setInteractionResolver(permissionSpy);
+
+    const events: Array<{ type: string; data: unknown }> = [];
+    const draining = (async () => {
+      for await (const ev of handle.events()) {
+        events.push({ type: ev.type, data: ev.data });
+        if (ev.type === 'error' || ev.type === 'done') break;
+      }
+    })();
+
+    await handle.send({ type: 'user', content: 'test' });
+    await draining;
+
+    expect(permissionSpy).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'permission',
+      description: expect.stringMatching(/^High risk command!/),
+      metadata: { securityWarning: expect.any(String), isInteraction: true },
+    }), expect.any(AbortSignal));
+    expect(permissionSpy.mock.calls[0]?.[0]).toHaveProperty('description');
+    expect((permissionSpy.mock.calls[0]?.[0] as { description: string }).description.length).toBe(512);
+    expect(events.some(e => e.type === 'error')).toBe(true);
+    await handle.close();
   });
 
 });

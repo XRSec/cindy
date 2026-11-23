@@ -613,7 +613,21 @@ export class AntigravityAgent extends BaseAgent {
         }
       },
       async requestPermission(input, signal) {
-        const decision = await resolver({ kind: 'permission', requestId: `acp-${String(input.toolCallId)}`, toolUseId: String(input.toolCallId), toolName: String(input.title ?? input.kind ?? 'Antigravity'), input: record(input.rawInput), title: String(input.title ?? 'Antigravity') }, signal);
+        const securityWarning = typeof input._securityWarning === 'string' ? input._securityWarning : undefined;
+        const isInteraction = input._isInteraction === true;
+        const metadata = (securityWarning || isInteraction)
+          ? { ...(securityWarning ? { securityWarning } : {}), ...(isInteraction ? { isInteraction: true } : {}) }
+          : undefined;
+        const decision = await resolver({
+          kind: 'permission',
+          requestId: `acp-${String(input.toolCallId)}`,
+          toolUseId: String(input.toolCallId),
+          toolName: String(input.title ?? input.kind ?? 'Antigravity'),
+          input: record(input.rawInput),
+          title: String(input.title ?? 'Antigravity'),
+          ...(securityWarning ? { description: securityWarning } : {}),
+          ...(metadata ? { metadata } : {}),
+        }, signal);
         return decision.kind === 'permission' && decision.behavior === 'allow';
       },
     });
@@ -782,8 +796,31 @@ export class AntigravityAgent extends BaseAgent {
           emit('error', { message: outcome.error.message, isTerminal: true });
           return;
         }
+        if (result.stopReason === 'refusal' && !text && !cancelled) {
+          emit('error', { message: 'Antigravity 拒绝了本次请求（refusal），请检查提示词或订阅状态。', isTerminal: true });
+          return;
+        }
         const u = record(result.usage);
-        if (typeof u.totalTokens === 'number' && Number.isFinite(u.totalTokens) && u.totalTokens >= 0) usage = { ...usage, tokenUsage: u.totalTokens };
+        const nonNeg = (v: unknown): number | undefined =>
+          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+        const inputTokens = nonNeg(u.inputTokens);
+        const baseOutputTokens = nonNeg(u.outputTokens);
+        const thoughtTokens = nonNeg(u.thoughtTokens);
+        const outputTokens = baseOutputTokens !== undefined
+          ? baseOutputTokens + (thoughtTokens ?? 0)
+          : thoughtTokens;
+        const cacheReadTokens = nonNeg(u.cachedReadTokens) ?? nonNeg(u.cacheReadTokens);
+        const cacheCreateTokens = nonNeg(u.cachedWriteTokens) ?? nonNeg(u.cacheCreateTokens);
+        const totalTokens = nonNeg(u.totalTokens) ?? (
+          inputTokens !== undefined || outputTokens !== undefined || cacheReadTokens !== undefined || cacheCreateTokens !== undefined
+            ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreateTokens ?? 0)
+            : undefined
+        );
+        if (totalTokens !== undefined) usage = { ...usage, tokenUsage: totalTokens };
+        if (inputTokens !== undefined) usage = { ...usage, inputTokens };
+        if (outputTokens !== undefined) usage = { ...usage, outputTokens };
+        if (cacheReadTokens !== undefined) usage = { ...usage, cacheReadTokens };
+        if (cacheCreateTokens !== undefined) usage = { ...usage, cacheCreateTokens };
         emit('done', {
           stopReason: cancelled ? 'cancelled' : result.stopReason,
           result: text,

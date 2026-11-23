@@ -479,8 +479,14 @@ export interface UsageSnapshot {
   contextTokens: number;
   contextWindow: number;
   costUsd: number;
+  /** Turn-cumulative input tokens when reported by the provider. */
+  inputTokens?: number;
   /** Turn-cumulative output tokens (includes reasoning). */
   outputTokens?: number;
+  /** Turn-cumulative cache-read tokens when reported by the provider. */
+  cacheReadTokens?: number;
+  /** Turn-cumulative cache-write tokens when reported by the provider. */
+  cacheCreateTokens?: number;
   /** Generation-only milliseconds for this turn, including any open interval. */
   generationDurationMs?: number;
   /** True while the model currently owns the turn (renderer may tick locally). */
