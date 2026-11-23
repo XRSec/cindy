@@ -32,6 +32,8 @@ export interface CustomMcpConfig {
   headers: Record<string, string>;
   /** Required for stdio; encrypted as a unit at rest (arguments can contain secrets). */
   stdio?: StdioMcpConfig;
+  /** Optional owning Bot id; null/undefined means global across all sessions. */
+  botId?: string | null;
   /** Read-only Settings projection; never eligible for runtime registration. */
   readError?: 'stdio-unreadable';
 }

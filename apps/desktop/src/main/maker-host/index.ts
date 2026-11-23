@@ -924,10 +924,11 @@ export function isBotToolsetAvailable(input: BotToolsetContext & { toolsetId: st
 }
 
 /** Shared by Bot tools, settings and hydration; never infer registration from raw DB rows. */
-export async function listBotRuntimeMcpServers({ agentKind, remoteHostId }: { agentKind: AgentKind; remoteHostId?: string }) {
+export async function listBotRuntimeMcpServers({ agentKind, remoteHostId, botId }: { agentKind: AgentKind; remoteHostId?: string; botId?: string }) {
   return buildBotMcpCatalog({
     agentKind,
     remoteHostId,
+    botId,
     providers: _mcpProviders[agentKind] ?? [],
     builtinNames: getBuiltinMcpServerNames(),
     customServers: await listCustomMcpRuntimeGenerations(),

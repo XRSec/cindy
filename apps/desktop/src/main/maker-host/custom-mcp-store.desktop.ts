@@ -5,7 +5,7 @@ import { createCustomMcpStore } from './custom-mcp-store.js';
 export { MCP_TRANSPORTS, CUSTOM_MCP_ID_RE, isUnsafeMcpServerId, validateCustomMcpConfig } from './custom-mcp-store.js';
 export type { CustomMcpConfig, McpTransport, ValidationResult } from './custom-mcp-store.js';
 
-export const { listCustomMcpServers, listCustomMcpNamesForSetup, listCustomMcpRuntimeGenerations, getCustomMcpServer, customMcpServerExists, createCustomMcpServer, updateCustomMcpServer, deleteCustomMcpServer } = createCustomMcpStore({
+export const { listCustomMcpServers, listCustomMcpNamesForSetup, listCustomMcpRuntimeGenerations, getCustomMcpServer, customMcpServerExists, createCustomMcpServer, updateCustomMcpServer, deleteCustomMcpServer, deleteCustomMcpServersForBot } = createCustomMcpStore({
   getDbClient: () => getDbClient(),
   credentials: {
     assertAvailable() {

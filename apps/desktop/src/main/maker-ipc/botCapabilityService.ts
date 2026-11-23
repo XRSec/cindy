@@ -184,7 +184,7 @@ async function catalog(input: { callerSessionId: string; kind: Kind }, ctx: Pick
     items = [...byName.values()];
   } else if (input.kind === 'mcp') {
     const runtimeCatalog = await deps.listMcpServers({
-      agentKind, workingDir, remoteHostId: ctx.remoteHostId ?? undefined,
+      agentKind, workingDir, remoteHostId: ctx.remoteHostId ?? undefined, botId: ctx.botId,
     });
     const available = new Set(runtimeCatalog
       .filter((entry) => entry.source === 'custom' && entry.available !== false)
@@ -193,7 +193,7 @@ async function catalog(input: { callerSessionId: string; kind: Kind }, ctx: Pick
     // Legacy collisions remain in custom settings, but cannot replace or duplicate
     // the engine-owned capability in this selection list.
     // Project only display metadata. URLs, headers and tokens never enter tool results.
-    items = (await listCustomMcpServers()).filter((mcp) => !harness.some((entry) => entry.name === mcp.id)).map((mcp) => ({
+    items = (await listCustomMcpServers({ botId: ctx.botId })).filter((mcp) => !harness.some((entry) => entry.name === mcp.id)).map((mcp) => ({
       id: mcp.id,
       name: mcp.name,
       description: mcp.transport,

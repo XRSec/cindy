@@ -14,7 +14,7 @@
  * （测试用 `setCurrentDbClient` 注入内存 db，见 __tests__）。
  */
 
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import { HARNESS_MCP_SERVER_NAMES } from './harnessMcpCatalog.js';
 import { customMcpServers } from '../localDb/schema.js';
@@ -102,6 +102,10 @@ export function validateCustomMcpConfig(
   if (typeof c.name !== 'string' || c.name.trim().length === 0) return invalid('name required');
   if (c.name.length > MAX_NAME_LEN) return invalid(`name too long (max ${MAX_NAME_LEN})`);
 
+  if (c.botId !== undefined && c.botId !== null && (typeof c.botId !== 'string' || c.botId.trim().length === 0 || c.botId.length > 128)) {
+    return invalid('botId must be a non-empty string');
+  }
+
   if (typeof c.transport !== 'string' || !MCP_TRANSPORTS.includes(c.transport as McpTransport)) {
     return invalid(`transport must be one of ${MCP_TRANSPORTS.join('|')}`);
   }
@@ -162,6 +166,7 @@ function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
     ...(config.transport === 'stdio' && config.stdio
       ? { stdio: { command: config.stdio.command.trim(), args: [...config.stdio.args], env: { ...config.stdio.env } } }
       : {}),
+    ...(config.botId?.trim() ? { botId: config.botId.trim() } : {}),
   };
 }
 
@@ -264,15 +269,22 @@ async function rowToConfig(
     url: row.url,
     headers,
     ...(row.transport === 'stdio' ? { stdio: decodeStdio(row.stdio) } : {}),
+    ...(row.botId ? { botId: row.botId } : {}),
   };
 }
 
-/** 列出当前账号的全部自定义 MCP（按 sortOrder 升序，再按 createdAt）。 */
-async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
+/** 列出自定义 MCP（默认仅全局；传 botId 时含该伙伴私有；includeAll 时返回全部）。 */
+async function listCustomMcpServers(options?: { botId?: string | null; includeAll?: boolean }): Promise<CustomMcpConfig[]> {
   const db = getDbClient().drizzle;
-  const rows = await db
+  const whereClause = options?.includeAll
+    ? undefined
+    : options?.botId
+      ? or(isNull(customMcpServers.botId), eq(customMcpServers.botId, options.botId))
+      : isNull(customMcpServers.botId);
+  const query = db
     .select()
-    .from(customMcpServers)
+    .from(customMcpServers);
+  const rows = await (whereClause ? query.where(whereClause) : query)
     .orderBy(asc(customMcpServers.sortOrder), asc(customMcpServers.createdAt));
   return Promise.all(rows.map(async (row): Promise<CustomMcpConfig> => {
     try {
@@ -281,7 +293,15 @@ async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
       if (row.transport !== 'stdio') throw error;
       // Keep the row visible and deletable, without exposing secrets or admitting
       // an empty fallback command to runtime registration. Never modify the row.
-      return { id: row.id, name: row.name, transport: 'stdio', url: '', headers: {}, readError: 'stdio-unreadable' };
+      return {
+        id: row.id,
+        name: row.name,
+        transport: 'stdio',
+        url: '',
+        headers: {},
+        ...(row.botId ? { botId: row.botId } : {}),
+        readError: 'stdio-unreadable',
+      };
     }
   }));
 }
@@ -301,12 +321,14 @@ async function listCustomMcpRuntimeGenerations(): Promise<Array<{
   id: string;
   transport: McpTransport;
   updatedAt: number;
+  botId: string | null;
 }>> {
   const rows = await getDbClient().drizzle
     .select({
       id: customMcpServers.id,
       transport: customMcpServers.transport,
       updatedAt: customMcpServers.updatedAt,
+      botId: customMcpServers.botId,
     })
     .from(customMcpServers)
     .orderBy(asc(customMcpServers.sortOrder), asc(customMcpServers.createdAt));
@@ -316,6 +338,7 @@ async function listCustomMcpRuntimeGenerations(): Promise<Array<{
       ? row.transport
       : 'http') as McpTransport,
     updatedAt: row.updatedAt,
+    botId: row.botId ?? null,
   }));
 }
 
@@ -353,6 +376,7 @@ async function createCustomMcpServer(
     url: c.url,
     headers: encodeHeaders(c.headers),
     stdio: encodeStdio(c),
+    botId: c.botId ?? null,
     sortOrder: nextOrder,
     createdAt: now,
     updatedAt: now,
@@ -369,7 +393,6 @@ async function updateCustomMcpServer(
   config: CustomMcpConfig,
   now: number = Date.now(),
 ): Promise<CustomMcpConfig | null> {
-  const c = normalizeConfig({ ...config, id });
   const db = getDbClient().drizzle;
   const existing = await db
     .select()
@@ -377,6 +400,7 @@ async function updateCustomMcpServer(
     .where(eq(customMcpServers.id, id))
     .get();
   if (!existing) return null;
+  const c = normalizeConfig({ ...config, id, botId: existing.botId });
   await db
     .update(customMcpServers)
     .set({
@@ -397,5 +421,17 @@ async function deleteCustomMcpServer(id: string): Promise<void> {
   await db.delete(customMcpServers).where(eq(customMcpServers.id, id));
 }
 
-return { listCustomMcpServers, listCustomMcpNamesForSetup, listCustomMcpRuntimeGenerations, getCustomMcpServer, customMcpServerExists, createCustomMcpServer, updateCustomMcpServer, deleteCustomMcpServer };
+/** 删除指定伙伴名下的全部私有 MCP，返回被删的 id 列表供清理 token。 */
+async function deleteCustomMcpServersForBot(botId: string): Promise<string[]> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({ id: customMcpServers.id })
+    .from(customMcpServers)
+    .where(eq(customMcpServers.botId, botId));
+  if (rows.length === 0) return [];
+  await db.delete(customMcpServers).where(eq(customMcpServers.botId, botId));
+  return rows.map((row) => row.id);
+}
+
+return { listCustomMcpServers, listCustomMcpNamesForSetup, listCustomMcpRuntimeGenerations, getCustomMcpServer, customMcpServerExists, createCustomMcpServer, updateCustomMcpServer, deleteCustomMcpServer, deleteCustomMcpServersForBot };
 }

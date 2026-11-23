@@ -5,8 +5,11 @@ import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
-import { ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { McpServerDialog } from '@/components/settings/McpServerDialog';
+import { deleteCustomMcpServer } from '@/lib/customMcpServers';
+import type { CustomMcpConfig } from '../../../shared/customMcp';
 import { useBotTranslation } from './botPronounContext';
 import type { BotCapabilities, BotProfile } from './botStore';
 import type { BotCapabilityEntry as Entry, BotCapabilityKind as Kind } from './botSettingsTarget';
@@ -73,6 +76,7 @@ export function BotCapabilitySettings({
   const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
   const [view, setView] = useState<BotSkillPageView | null>(null);
   const [pendingSkill, setPendingSkill] = useState<string | null>(null);
+  const [mcpDialog, setMcpDialog] = useState<{ initial?: CustomMcpConfig } | null>(null);
   const selected = { skill: skills, mcp: capabilities.mcpServers, toolset: capabilities.toolsets };
   const target = useBotSettingsTarget();
   // Followed defaults can change when providers / available harnesses change, even
@@ -219,6 +223,25 @@ export function BotCapabilitySettings({
     const { canEdit, selectedIds } = rowsOf(kind, false);
     if (canEdit) onChange(kind, on ? [...selectedIds, id] : selectedIds.filter((value) => value !== id));
   };
+  const deletePrivateMcp = async (item: Row) => {
+    const ok = await confirm({
+      title: t('settings.mcp.deleteConfirm.title', { name: item.name }),
+      description: t('settings.mcp.deleteConfirm.message'),
+      confirmText: t('settings.mcp.deleteConfirm.confirm'),
+      cancelText: t('settings.mcp.cancel'),
+    });
+    if (!ok) return;
+    try {
+      await deleteCustomMcpServer(item.id);
+      if (capabilities.mcpMode === 'allowlist' && capabilities.mcpServers.includes(item.id)) {
+        onChange('mcp', capabilities.mcpServers.filter((id) => id !== item.id));
+      }
+      toast.success(t('settings.mcp.toast.deleted'));
+      refresh();
+    } catch {
+      toast.error(t('settings.mcp.toast.deleteFailed'));
+    }
+  };
 
   const groups: ReactNode[] = [];
 
@@ -277,7 +300,9 @@ export function BotCapabilitySettings({
       : t('bots.capabilities.selectedMeta', { count: checkedCount, total: data.total });
     const row = (item: Row) => (
       <ListRow key={item.id} title={item.name} hint={item.description} dim={!item.available}
-        note={item.cindyOfficial ? t('bots.capabilities.officialInherited') : item.available ? undefined : (
+        note={item.cindyOfficial ? t('bots.capabilities.officialInherited')
+          : item.botPrivate ? t('bots.capabilities.botPrivate', { defaultValue: '仅此伙伴' })
+          : item.available ? undefined : (
           <>
             {t(item.missing ? 'bots.capabilities.notOnThisComputer' : kind === 'toolset' ? 'bots.capabilities.notTurnedOn' : 'bots.capabilities.unavailableHint')}
             {kind === 'toolset' && !item.missing && onConfigure ? (
@@ -290,13 +315,46 @@ export function BotCapabilitySettings({
             ) : null}
           </>
         )}
-        control={<Switch aria-label={item.name} checked={item.checked} disabled={item.disabled}
-          onCheckedChange={(value) => toggleShared(kind, item.id, value === true)} />} />
+        control={
+          <span className="flex items-center gap-1.5">
+            {item.botPrivate && target.kind === 'local' ? (
+              <>
+                {item.customConfig && !item.customConfig.readError ? (
+                  <button
+                    type="button"
+                    aria-label={t('settings.mcp.editAria')}
+                    onClick={() => setMcpDialog({ initial: item.customConfig })}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Pencil size={14} />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label={t('settings.mcp.deleteAria')}
+                  onClick={() => void deletePrivateMcp(item)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </>
+            ) : null}
+            <Switch aria-label={item.name} checked={item.checked} disabled={item.disabled}
+              onCheckedChange={(value) => toggleShared(kind, item.id, value === true)} />
+          </span>
+        } />
     );
+    const addMcpAction = kind === 'mcp' && target.kind === 'local'
+      ? { label: t('settings.mcp.addCustom.title'), onClick: () => setMcpDialog({}), icon: <Plus size={12} /> }
+      : undefined;
     groups.push(
       <Group key={key} title={t(kind === 'skill' ? 'bots.capabilities.local.group' : `bots.capabilities.${kind}`)} meta={meta}
-        action={onConfigure ? {
+        action={addMcpAction ?? (onConfigure ? {
           label: t(kind === 'toolset' ? 'bots.capabilities.toolSettings' : 'bots.capabilities.manage'),
+          onClick: () => onConfigure(kind),
+        } : undefined)}
+        secondaryAction={addMcpAction && onConfigure ? {
+          label: t('bots.capabilities.manage'),
           onClick: () => onConfigure(kind),
         } : undefined}>
         {fold.shown.map(row)}
@@ -370,6 +428,22 @@ export function BotCapabilitySettings({
           <p className="py-12 text-center text-13 text-[var(--text-secondary)]">{t('bots.capabilities.empty')}</p>
         ) : null}
       </div>
+      {mcpDialog ? (
+        <McpServerDialog
+          teammate
+          botId={bot.id}
+          initial={mcpDialog.initial}
+          existingIds={(entries.mcp ?? []).map((item) => item.id)}
+          onSaved={(serverId) => {
+            setMcpDialog(null);
+            if (capabilities.mcpMode === 'allowlist' && !capabilities.mcpServers.includes(serverId)) {
+              onChange('mcp', [...capabilities.mcpServers, serverId]);
+            }
+            refresh();
+          }}
+          onClose={() => setMcpDialog(null)}
+        />
+      ) : null}
     </details>
   );
 }
@@ -378,10 +452,11 @@ const linkClass =
   'rounded-[4px] text-12 font-medium text-[var(--text-secondary)] outline-none hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
 /** One group: a quiet heading with its count, and the rows on one card (as on the Memory page). */
-function Group({ title, meta, action, children }: {
+function Group({ title, meta, action, secondaryAction, children }: {
   title: string;
   meta?: string;
-  action?: { label: string; onClick: () => void };
+  action?: { label: string; onClick: () => void; icon?: ReactNode };
+  secondaryAction?: { label: string; onClick: () => void };
   children: ReactNode;
 }) {
   return (
@@ -391,8 +466,18 @@ function Group({ title, meta, action, children }: {
           {title}
           {meta ? <span className="font-normal tabular-nums text-[var(--text-tertiary)]">{meta}</span> : null}
         </legend>
-        {action ? (
-          <button type="button" className={cn(linkClass, 'shrink-0')} onClick={action.onClick}>{action.label}</button>
+        {action || secondaryAction ? (
+          <span className="flex shrink-0 items-center gap-3">
+            {action ? (
+              <button type="button" className={cn(linkClass, 'inline-flex shrink-0 items-center gap-1')} onClick={action.onClick}>
+                {action.icon}
+                {action.label}
+              </button>
+            ) : null}
+            {secondaryAction ? (
+              <button type="button" className={cn(linkClass, 'shrink-0')} onClick={secondaryAction.onClick}>{secondaryAction.label}</button>
+            ) : null}
+          </span>
         ) : null}
       </div>
       <div className="clear-both overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">

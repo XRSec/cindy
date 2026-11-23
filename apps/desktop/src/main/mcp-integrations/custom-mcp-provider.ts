@@ -5,10 +5,11 @@
  * local commands require the facade and are never serialized to a remote agent.
  */
 
-import type {
-  CodexHttpMcpServerConfig,
-  McpProvider,
-  McpProviderContext,
+import {
+  buildBotMemoryScopeKey,
+  type CodexHttpMcpServerConfig,
+  type McpProvider,
+  type McpProviderContext,
 } from '@cindy/maker-core';
 
 import type { CustomMcpConfig } from '../maker-host/custom-mcp-store.desktop.js';
@@ -67,6 +68,7 @@ function hasAuthorizationHeader(headers: Record<string, string>): boolean {
 export class CustomMcpProvider implements McpProvider {
   readonly name: string;
   readonly displayName: string;
+  readonly botId: string | null;
   private readonly config: CustomMcpConfig;
   private readonly tokenReader: (id: string) => string | null;
   readonly supportsApps: boolean;
@@ -76,9 +78,15 @@ export class CustomMcpProvider implements McpProvider {
     this.config = config;
     this.name = config.id;
     this.displayName = config.name.trim();
+    this.botId = config.botId ?? null;
     this.tokenReader = tokenReader;
     this.appProxy = appProxy;
     this.supportsApps = Boolean(appProxy);
+  }
+
+  isEnabled(context: McpProviderContext): boolean {
+    if (!this.botId) return true;
+    return context.memoryScopeKey === buildBotMemoryScopeKey(this.botId);
   }
 
   appServerConfig(): AppServerConfig {

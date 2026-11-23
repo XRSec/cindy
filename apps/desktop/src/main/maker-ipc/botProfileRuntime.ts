@@ -122,6 +122,7 @@ export interface BotProfileRuntimeDeps {
     agentKind: MakerSessionCreateOpts['agentKind'];
     workingDir: string;
     remoteHostId?: string;
+    botId?: string;
   }) => Promise<BotMcpCatalogItem[]>;
   listToolsets?: (input: {
     botId: string;
@@ -861,6 +862,7 @@ export async function hydrateBotProfileRuntime(
         agentKind: opts.agentKind,
         workingDir: opts.workingDir,
         remoteHostId: opts.remoteHostId,
+        botId: row.botId,
       });
       const resolvedMcp = resolveBotMcpReferences({
         configured: configuredMcpServers,

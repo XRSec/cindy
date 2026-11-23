@@ -30,6 +30,8 @@ interface McpServerDialogProps {
   embedded?: boolean;
   /** 伙伴对话里打开：新工具在同一对话下一轮生效，不提示新建任务。 */
   teammate?: boolean;
+  /** 若传入则创建为仅属于该伙伴的私有 MCP。 */
+  botId?: string;
   /** 已占用的全部 MCP id;新建自动生成 id 时避让。 */
   existingIds?: string[];
   onSaved: (serverId: string) => void;
@@ -59,15 +61,19 @@ function slugify(name: string): string {
     .replace(/-+/g, '-');
   return s || 'mcp';
 }
-function uniqueId(name: string, existing: ReadonlySet<string>): string {
-  const base = `${CUSTOM_ID_PREFIX}${slugify(name).slice(0, MAX_SLUG_LEN)}`;
+function uniqueId(name: string, existing: ReadonlySet<string>, botId?: string): string {
+  const prefix = botId
+    ? `bot_${botId.replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 6) || 'bot'}_`
+    : CUSTOM_ID_PREFIX;
+  const maxSlug = Math.max(8, 40 - prefix.length - 3);
+  const base = `${prefix}${slugify(name).slice(0, maxSlug)}`;
   if (!existing.has(base)) return base;
   let i = 2;
   while (existing.has(`${base}-${i}`)) i += 1;
   return `${base}-${i}`;
 }
 
-export function McpServerDialog({ initial, proposal, embedded, teammate, existingIds, onSaved, onClose }: McpServerDialogProps) {
+export function McpServerDialog({ initial, proposal, embedded, teammate, botId, existingIds, onSaved, onClose }: McpServerDialogProps) {
   const { t } = useTranslation();
   const editing = !!initial;
 
@@ -154,7 +160,8 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       if (n) headerMap[n] = h.value.trim();
     }
     const configId =
-      editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
+      editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []), botId);
+    const ownerBotId = botId ?? initial?.botId;
     const config: CustomMcpConfig = {
       id: configId,
       name: trimmedName,
@@ -162,6 +169,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       url: transport === 'stdio' ? '' : trimmedUrl,
       headers: transport === 'stdio' ? {} : headerMap,
       ...(stdio ? { stdio } : {}),
+      ...(ownerBotId ? { botId: ownerBotId } : {}),
     };
     savingRef.current = true;
     setSaving(true);
@@ -194,6 +202,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     headers,
     editing,
     initial,
+    botId,
     existingIds,
     onSaved,
     t,
