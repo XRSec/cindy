@@ -6,7 +6,7 @@
  * Tier: unit (in-memory protocol peer; no process, credentials or network).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -920,6 +920,51 @@ describe('AntigravityAgent native Cindy contract', () => {
       expect(h.sent.some(x => x.method === 'session/cancel')).toBe(true);
       expect(closeSpy).toHaveBeenCalled();
       expect(disposeSpy).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('discovers workspace and managed skills via listAgentSkills and logs probe warnings', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'antigravity-skills-'));
+    const skillDir = join(dir, '.agents', 'skills', 'demo-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: demo-skill\ndescription: Demo skill for agy\n---\nBody\n');
+    try {
+      const h = setup();
+      await h.session.close();
+      const logger = createConsoleLogger('test');
+      const warnSpy = vi.spyOn(logger, 'warn');
+      const agent = new AntigravityAgent({
+        binaryPath: '/official/agy',
+        runtimeConfig: {},
+        logger,
+        getManagedSkills: async () => [{
+          kind: 'agent-skill',
+          name: 'managed-skill',
+          description: 'Managed',
+          source: 'skill',
+          path: '/managed/SKILL.md',
+          scope: 'user',
+          enabled: true,
+          claudeCommandName: 'managed-skill',
+        }],
+        auth: { getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: false }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      }, {
+        connect: async () => { throw new Error('PROBE_FAILED_TEST'); },
+        assertGenerationAllowed: async () => {},
+        modelsChanged: vi.fn(),
+      });
+
+      const listed = await agent.listAgentSkills({ workingDir: dir });
+      expect(listed.skills).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'managed-skill', runtimeCommandName: 'skill:managed-skill' }),
+        expect.objectContaining({ name: 'demo-skill', scope: 'repo', runtimeCommandName: 'skill:demo-skill' }),
+      ]));
+      await expect(agent.listAgentSkills({ workingDir: dir, remoteHostId: 'ssh-1' })).resolves.toEqual({ skills: [] });
+
+      await expect(agent.getAuthState()).resolves.toMatchObject({ authenticated: false });
+      expect(warnSpy).toHaveBeenCalledWith('antigravity cached auth probe failed', { error: 'PROBE_FAILED_TEST' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

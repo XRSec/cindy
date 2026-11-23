@@ -2,6 +2,7 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isAntigravitySubscriptionModel } from './model-policy.js';
 export { isAntigravitySubscriptionModel } from './model-policy.js';
 import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, type AgentDeps, type AgentSessionHandle, type OneShotOptions, type StartSessionOptions, type SendOptions } from '../base-agent.js';
+import { scanPiCustomizations } from '../pi/customization-scanner.js';
 import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
 import type { Capabilities } from '../../types/capabilities.js';
 import type { AgentEvent, AntigravityCommandExit, AntigravityToolActivity, InteractionResolver, UsageSnapshot } from '../../types/events.js';
@@ -185,6 +186,32 @@ export class AntigravityAgent extends BaseAgent {
   private nativeModels: AcpDiscoveredModel[] = [];
   constructor(deps: AgentDeps, private host: AntigravityHost) { super(deps); }
   override async getAuthState(): Promise<AuthState> { await this.refreshCachedState(); return { ...this.authState }; }
+  override async listAgentSkills(opts: Parameters<BaseAgent['listAgentSkills']>[0]): ReturnType<BaseAgent['listAgentSkills']> {
+    if (opts.remoteHostId) return { skills: [] };
+    const { items, errors } = await scanPiCustomizations({
+      workingDirs: opts.workingDir ? [opts.workingDir] : [],
+    });
+    return {
+      skills: [
+        ...(await this.deps.getManagedSkills?.() ?? []).map(({ claudeCommandName: _command, ...skill }) =>
+          ({ ...skill, runtimeCommandName: `skill:${skill.name}` })),
+        ...items
+          .filter((it) => it.kind === 'skill' && it.enabled !== false)
+          .map((it) => ({
+            kind: 'agent-skill' as const,
+            name: it.name,
+            description: it.description,
+            source: 'skill' as const,
+            path: it.mdPath ?? path.join(it.absolutePath, 'SKILL.md'),
+            scope: (it.scope === 'repo' ? 'repo' : 'user') as 'user' | 'repo',
+            enabled: it.enabled ?? true,
+            runtimeStatus: it.runtimeStatus,
+            runtimeCommandName: `skill:${it.name}`,
+          })),
+      ],
+      ...(errors.length > 0 ? { warnings: errors } : {}),
+    };
+  }
   /** A profile change discards auth/model state and fences work from the prior connection. */
   resetConnection(): void {
     this.cancelLogin();
@@ -212,7 +239,11 @@ export class AntigravityAgent extends BaseAgent {
         if (this.locallyDisconnected || version !== this.connectionVersion || connection.isCurrent?.() === false || !session.tier) return;
         this.publishModels(session);
         this.authState = { authenticated: true, authSource: 'oauth', subscriptionTier: { ...session.tier } };
-      } catch { /* Discovery failure leaves the regular sign-in entry available. */ }
+      } catch (err) {
+        this.deps.logger?.warn('antigravity cached auth probe failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       finally { try { await session?.close(); } finally { connection?.dispose?.(); } }
     })().catch(() => {}).finally(() => {
       if (version === this.connectionVersion && !this.authState.authenticated) {
