@@ -105,13 +105,13 @@ export function BotCapabilitySettings({
     confirmText: t('bots.capabilities.learned.discard'),
     cancelText: t('bots.capabilities.learned.continueEditing'),
   }), [confirm, t]);
-  const editing = view?.type === 'learned' && view.editing === true;
+  const editing = (view?.type === 'learned' && view.editing === true) || view?.type === 'create';
   useEffect(() => {
     if (!backRef) return;
     backRef.current = async () => {
       if (!view) return false;
       if (editing && !(await confirmDiscard())) return true;
-      setView(editing ? { ...view, editing: false } : null);
+      setView(view.type === 'learned' && view.editing ? { ...view, editing: false } : null);
       return true;
     };
     return () => {
@@ -277,7 +277,8 @@ export function BotCapabilitySettings({
       );
     };
     groups.push(
-      <Group key="learned" title={t('bots.capabilities.learned.group')} meta={String(learned.total)}>
+      <Group key="learned" title={t('bots.capabilities.learned.group')} meta={String(learned.total)}
+        action={target.skills ? { label: t('settings.mcp.addCustom.title'), icon: <Plus size={12} />, onClick: () => setView({ type: 'create' }) } : undefined}>
         {fold.shown.map(row)}
         <Fold hidden={fold.hidden.map(row)} count={fold.hidden.length} open={Boolean(unfolded.learned)}
           onToggle={() => setUnfolded((value) => ({ ...value, learned: !value.learned }))} />
