@@ -289,15 +289,21 @@ export function BotCapabilitySettings({
   }
 
   // Shared references: Skills on this computer, built-in tools, MCP.
-  for (const kind of projectMode ? [] : ['skill', 'toolset', 'mcp'] as const) {
-    const data = rowsOf(kind, false);
+  // In V2 (projectMode), global skills/toolsets/MCPs follow ordinary task settings;
+  // keep the MCP group visible for managing bot-private MCPs.
+  for (const kind of projectMode ? ['mcp'] as const : ['skill', 'toolset', 'mcp'] as const) {
+    const raw = rowsOf(kind, false);
+    const rows = projectMode && kind === 'mcp' ? raw.rows.filter((item) => item.botPrivate) : raw.rows;
+    const data = projectMode && kind === 'mcp' ? { ...raw, rows, total: rows.length } : raw;
     if (!data.rows.length && (needle || !entries[kind])) continue;
     const key = `shared-${kind}`;
     const fold = folded(data.rows, Boolean(unfolded[key]), Boolean(needle));
     const checkedCount = data.rows.filter((item) => item.checked).length;
-    const meta = !entries[kind] ? undefined : data.mode === 'inherit'
-      ? t('bots.capabilities.followMeta', { count: data.rows.filter((item) => item.available).length })
-      : t('bots.capabilities.selectedMeta', { count: checkedCount, total: data.total });
+    const meta = !entries[kind] ? undefined : projectMode && kind === 'mcp'
+      ? String(data.total)
+      : data.mode === 'inherit'
+        ? t('bots.capabilities.followMeta', { count: data.rows.filter((item) => item.available).length })
+        : t('bots.capabilities.selectedMeta', { count: checkedCount, total: data.total });
     const row = (item: Row) => (
       <ListRow key={item.id} title={item.name} hint={item.description} dim={!item.available}
         note={item.cindyOfficial ? t('bots.capabilities.officialInherited')
@@ -348,7 +354,7 @@ export function BotCapabilitySettings({
       ? { label: t('settings.mcp.addCustom.title'), onClick: () => setMcpDialog({}), icon: <Plus size={12} /> }
       : undefined;
     groups.push(
-      <Group key={key} title={t(kind === 'skill' ? 'bots.capabilities.local.group' : `bots.capabilities.${kind}`)} meta={meta}
+      <Group key={key} title={projectMode && kind === 'mcp' ? t('bots.capabilities.privateMcp', { defaultValue: '此伙伴专属 MCP' }) : t(kind === 'skill' ? 'bots.capabilities.local.group' : `bots.capabilities.${kind}`)} meta={meta}
         action={addMcpAction ?? (onConfigure ? {
           label: t(kind === 'toolset' ? 'bots.capabilities.toolSettings' : 'bots.capabilities.manage'),
           onClick: () => onConfigure(kind),
