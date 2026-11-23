@@ -90,7 +90,7 @@ async function refreshCustomMcpProviders(): Promise<void> {
   // 按名字去重统计：同一个撞名配置会在每个已注册数组各命中一次，累加会虚报。
   const skippedNames = new Set<string>();
   try {
-    const configs = await listCustomMcpServers();
+    const configs = await listCustomMcpServers({ includeAll: true });
     if (getCurrentDbClientSnapshot() !== owner) return;
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {

@@ -15,6 +15,10 @@ export type BotCapabilityEntry = {
   available: boolean;
   personal?: boolean;
   cindyOfficial?: boolean;
+  /** True when this custom MCP belongs exclusively to this companion. */
+  botPrivate?: boolean;
+  /** Full custom MCP config when editable from the companion capability page. */
+  customConfig?: import('../../../shared/customMcp').CustomMcpConfig;
   /** Kept from the companion's setup but not present on this computer. */
   missing?: boolean;
 };

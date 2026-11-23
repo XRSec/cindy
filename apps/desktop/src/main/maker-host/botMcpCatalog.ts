@@ -33,15 +33,18 @@ function isCustomMcpAvailable(input: {
 export function buildBotMcpCatalog(input: {
   agentKind: McpProviderContext['agentKind'];
   remoteHostId?: string | null;
+  botId?: string | null;
   providers: readonly McpProvider[];
   builtinNames: readonly string[];
-  customServers: readonly { id: string; transport: McpTransport; updatedAt: number }[];
+  customServers: readonly { id: string; transport: McpTransport; updatedAt: number; botId?: string | null }[];
 }) {
   const builtinNames = new Set(input.builtinNames);
   const customServers = new Map(input.customServers.map((entry) => [entry.id, entry]));
-  const providers = [...new Map(input.providers.map((provider) => {
+  const providers = [...new Map(input.providers.flatMap((provider) => {
     const builtin = builtinNames.has(provider.name) && provider.name !== 'companion_connections';
     const custom = customServers.get(provider.name);
+    const providerBotId = (provider as McpProvider & { botId?: string | null }).botId ?? custom?.botId ?? null;
+    if (providerBotId && providerBotId !== input.botId) return [];
     // Builtins retain their SDK bridge path and are not instantiated by catalog queries.
     const available = builtin || isCustomMcpAvailable({
       agentKind: input.agentKind,
@@ -49,13 +52,13 @@ export function buildBotMcpCatalog(input: {
       provider,
       custom,
     });
-    return [provider.name, {
+    return [[provider.name, {
       name: provider.name,
       source: builtin ? 'builtin' as const : 'custom' as const,
       available,
       generation: builtin ? 'builtin:1'
         : custom ? `${custom.transport}:${custom.updatedAt}` : 'custom:unknown',
-    }];
+    }] as const];
   })).values()];
   const harness = getHarnessMcpCatalog(input);
   return [...providers.filter((provider) => !harness.some((entry) => entry.name === provider.name)), ...harness];

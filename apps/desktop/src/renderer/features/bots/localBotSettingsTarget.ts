@@ -93,7 +93,14 @@ async function loadCatalog(
       ...personalResult.value.map((item) => ({ id: `personal:${item.slug}`, name: item.name, description: item.description || undefined, available: item.enabled !== false, personal: true })),
       ...(next.skill ?? []),
     ];
-  next.mcp = mcpResult.servers.map((item) => ({ id: item.id, name: item.name, available: item.available === true }));
+  next.mcp = mcpResult.servers.map((item) => ({
+    id: item.id,
+    name: item.name,
+    description: item.botId ? item.transport : undefined,
+    available: item.available === true,
+    botPrivate: item.botId === bot.id,
+    customConfig: item.botId === bot.id ? item : undefined,
+  }));
   if (toolsetResult.status === 'fulfilled')
     next.toolset = toolsetResult.value
       .filter((item) => !['memory', 'xdt_helper', 'scheduler', 'lsp'].includes(item.id))

@@ -36,10 +36,12 @@ export interface McpHandlerDeps {
   listDuplicates?(): Promise<McpDuplicateReport>;
   chooseDuplicate?(id: string, choice: McpDuplicateChoice | null): Promise<boolean>;
   /** Same registered runtime catalog used by Bot capability tools and hydration. */
-  listMcpServers(context: { agentKind: CustomMcpListContext['agentKind']; remoteHostId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
+  listMcpServers(context: { agentKind: CustomMcpListContext['agentKind']; remoteHostId?: string; botId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
   resolveBotContext(sessionId: string, chain?: BotModelRoute[]): Promise<{
-    agentKind: CustomMcpListContext['agentKind']; remoteHostId?: string;
+    agentKind: CustomMcpListContext['agentKind']; remoteHostId?: string; botId?: string;
   } | null>;
+  /** Verify target Bot exists when creating a Bot-private MCP. */
+  botExists?(botId: string): Promise<boolean>;
   /** CRUD 成功后刷新 agent mcpProviders 数组（生产 = refreshCustomMcpProviders）。 */
   refreshProviders(): Promise<void>;
   /** CRUD 成功后广播变更（生产 = 向所有窗口 send MCP_CHANGED）。 */
@@ -126,7 +128,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       ? await deps.resolveBotContext(input.botSessionId, input.modelChain)
       : input ? { agentKind: input.agentKind } : undefined;
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
-    const servers = await listCustomMcpServers();
+    const servers = await listCustomMcpServers(runtime?.botId ? { botId: runtime.botId } : undefined);
     if (!runtime) return { servers };
     const { agentKind } = runtime;
     const catalog = await deps.listMcpServers(runtime);
@@ -153,6 +155,9 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
     const config = input as CustomMcpConfig;
+    if (config.botId && deps.botExists && !await deps.botExists(config.botId)) {
+      throwIpcError('NOT_FOUND', `bot '${config.botId}' not found`);
+    }
     if (await customMcpServerExists(config.id)) {
       throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
     }

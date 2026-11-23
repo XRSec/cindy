@@ -47,7 +47,7 @@ const CREATE_SQL = `
   CREATE TABLE custom_mcp_servers (
     id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, transport TEXT NOT NULL, url TEXT NOT NULL,
     headers TEXT NOT NULL DEFAULT '{}',
-    stdio TEXT, sort_order INTEGER NOT NULL DEFAULT 0,
+    stdio TEXT, bot_id TEXT, sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
   CREATE INDEX idx_custom_mcp_servers_sort_order ON custom_mcp_servers (sort_order);
@@ -210,6 +210,24 @@ describe('mcp:custom:* CRUD handlers', () => {
     })).toEqual({ agentKind: 'antigravity', servers: [] });
     expect(deps.resolveBotContext).toHaveBeenCalledWith('canonical', chain);
     expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: 'antigravity' });
+  });
+
+  it('scopes bot-private MCPs to the owning bot and rejects unknown botId on create', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const deps = makeDeps({
+      resolveBotContext: vi.fn(async () => ({ agentKind: 'claude-code' as const, botId: 'bot-a' })),
+      botExists: vi.fn(async (id: string) => id === 'bot-a'),
+    });
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'bot_a_only', name: 'Bot A Only', botId: 'bot-a' });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'bot_missing', botId: 'bot-missing' })).rejects.toThrow(/NOT_FOUND/);
+
+    const globalList = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as { servers: CustomMcpConfig[] };
+    expect(globalList.servers.map((s) => s.id)).toEqual(['mytools']);
+    const botList = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'claude-code', botSessionId: 'canonical' }) as { servers: CustomMcpConfig[] };
+    expect(botList.servers.map((s) => s.id)).toEqual(['mytools', 'bot_a_only']);
   });
 
   it('does not fall back to a renderer hint for a missing canonical task', async () => {

@@ -40,6 +40,7 @@ import * as schema from '../../localDb/schema.js';
 import {
   createCustomMcpServer,
   deleteCustomMcpServer,
+  deleteCustomMcpServersForBot,
   getCustomMcpServer,
   listCustomMcpServers,
   listCustomMcpNamesForSetup,
@@ -59,6 +60,7 @@ const CREATE_SQL = `
     url TEXT NOT NULL,
     headers TEXT NOT NULL DEFAULT '{}',
     stdio TEXT,
+    bot_id TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -506,5 +508,21 @@ describe('local MCP persistence', () => {
     { command: 'node', args: [], env: {}, cwd: '/project' },
   ])('rejects malformed or unsupported local options before persistence', stdio => {
     expect(validateCustomMcpConfig({ ...local, stdio }).ok).toBe(false);
+  });
+});
+
+describe('bot-scoped custom MCPs', () => {
+  it('isolates bot-private MCPs from global listings and deletes them by botId', async () => {
+    mountDb();
+    await createCustomMcpServer(valid);
+    await createCustomMcpServer({ ...valid, id: 'bot_a_tool', name: 'Bot A Tool', botId: 'bot-a' });
+    await createCustomMcpServer({ ...valid, id: 'bot_b_tool', name: 'Bot B Tool', botId: 'bot-b' });
+
+    expect((await listCustomMcpServers()).map((s) => s.id)).toEqual(['mytools']);
+    expect((await listCustomMcpServers({ botId: 'bot-a' })).map((s) => s.id)).toEqual(['mytools', 'bot_a_tool']);
+    expect((await listCustomMcpServers({ includeAll: true })).map((s) => s.id)).toEqual(['mytools', 'bot_a_tool', 'bot_b_tool']);
+
+    expect(await deleteCustomMcpServersForBot('bot-a')).toEqual(['bot_a_tool']);
+    expect((await listCustomMcpServers({ includeAll: true })).map((s) => s.id)).toEqual(['mytools', 'bot_b_tool']);
   });
 });

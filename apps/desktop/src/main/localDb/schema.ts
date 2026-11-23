@@ -2234,6 +2234,8 @@ export const customMcpServers = sqliteTable(
     headers: text('headers').notNull().default('{}'),
     /** Local command, arguments and environment encrypted with safeStorage. */
     stdio: text('stdio'),
+    /** Optional owning Bot id (`bot_profiles.id`); null means global custom MCP. */
+    botId: text('bot_id'),
     /** 列表展示排序（升序）。 */
     sortOrder: integer('sort_order').notNull().default(0),
     createdAt: integer('created_at').notNull(),

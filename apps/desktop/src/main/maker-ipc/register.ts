@@ -7958,8 +7958,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const route = await reconcileBotModelRoute.preview(sessionId, chain);
       if (!route) return null;
       const meta = await maker.getSessionMeta(sessionId);
-      return meta ? { agentKind: route.agentKind === 'acp' ? 'pi' : route.agentKind, remoteHostId: meta.remoteHostId } : null;
+      if (!meta) return null;
+      const link = await getDbClient().drizzle
+        .select({ botId: botSessionLinks.botId })
+        .from(botSessionLinks)
+        .where(and(eq(botSessionLinks.sessionId, sessionId), isNull(botSessionLinks.archivedAt)))
+        .get();
+      return {
+        agentKind: route.agentKind === 'acp' ? 'pi' : route.agentKind,
+        remoteHostId: meta.remoteHostId,
+        ...(link ? { botId: link.botId } : {}),
+      };
     },
+    botExists: async (botId) => Boolean(
+      await getDbClient().drizzle
+        .select({ id: botProfiles.id })
+        .from(botProfiles)
+        .where(eq(botProfiles.id, botId))
+        .get(),
+    ),
     refreshProviders: () => refreshCustomMcpProviders(),
     broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {}),
     // 内置 server 名对自定义 MCP 是保留名：撞名会在装配层顶替内置 server 并继承
@@ -13834,6 +13851,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Deleted on its home: other devices stop showing it. Started first and independently, so a
       // local cleanup failure below never skips it; it records retirePending and retries itself.
       // A demoted copy never retires the cloud companion.
+      const deletedMcpIds = await import('../maker-host/custom-mcp-store.desktop.js')
+        .then(({ deleteCustomMcpServersForBot }) => deleteCustomMcpServersForBot(botId))
+        .catch(() => [] as string[]);
+      if (deletedMcpIds.length > 0) {
+        await refreshCustomMcpProviders().catch(() => undefined);
+      }
       settleCompanionOwner();
       void activeCompanionCloud()?.retire(botId).catch((error: unknown) => {
         log.warn('companion cloud retire failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' });
