@@ -27,6 +27,9 @@ describe('Bot-aware plugin catalog IPC', () => {
     );
     expect(h.assertBotQuery).toHaveBeenCalledTimes(1);
     expect(h.isBotToolsetAvailable).toHaveBeenCalledWith({ ...context, workingDir: '/workspace', toolsetId: 'lsp' });
+    await expect(h.ipc.invoke(MAKER_INVOKE.PLUGINS_LIST, '/workspace', true, { botId: 'bot-1', agentKind: 'antigravity' })).resolves.toEqual(
+      h.items.map((item) => ({ ...item, available: item.id === 'docs' })),
+    );
     h.items[2].effectiveEnabled = false;
     await expect(h.ipc.invoke(MAKER_INVOKE.PLUGINS_LIST, '/workspace', true, context)).resolves.toEqual(
       h.items.map((item) => ({ ...item, available: false })),
