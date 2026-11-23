@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2033a7b8-b897-4d7c-b6c1-cd4138aa115e",
-  "prevId": "97c1cc6e-f0be-44fa-933c-9f9951fb52be",
+  "id": "97c1cc6e-f0be-44fa-933c-9f9951fb52be",
+  "prevId": "b11f478d-1cd5-4aec-bebb-423047da9fe0",
   "tables": {
     "account_usage_snapshots": {
       "name": "account_usage_snapshots",
@@ -2102,20 +2102,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "bot_id": {
-          "name": "bot_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -2136,6 +2122,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "stdio": {
+          "name": "stdio",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         }
       },
@@ -5271,6 +5264,13 @@
         },
         "effort": {
           "name": "effort",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "model_group": {
+          "name": "model_group",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

@@ -10,6 +10,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   }),
 }));
 vi.mock('@/hooks/useAgentCapabilities', () => ({
+  getDeviceCapabilitiesGeneration: () => 0,
   getInterestedDeviceCapabilityTargets: () => [],
   prefetchDeviceCapabilities: vi.fn(),
   evictDeviceCapabilities: vi.fn(),
@@ -822,6 +823,9 @@ describe('stale device directory', () => {
   // setTimeout 溢出成「立刻触发」,退避变成对目录读的紧追循环。超过上限的等待必须按上限
   // 分片,每片到点按墙上时钟重新核对(Codex review #9360)。
   it('chunks a retry deadline beyond the 32-bit timer limit instead of tight-looping', async () => {
+    // Advance the retry timeouts without simulating weeks of periodic reconciliation.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     try {

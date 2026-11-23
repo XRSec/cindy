@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "97c1cc6e-f0be-44fa-933c-9f9951fb52be",
+  "id": "b11f478d-1cd5-4aec-bebb-423047da9fe0",
   "prevId": "0f15935b-db8f-4d08-9709-9ce774d036e8",
   "tables": {
     "account_usage_snapshots": {
@@ -2122,13 +2122,6 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         }
       },
@@ -5264,6 +5257,13 @@
         },
         "effort": {
           "name": "effort",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "model_group": {
+          "name": "model_group",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
