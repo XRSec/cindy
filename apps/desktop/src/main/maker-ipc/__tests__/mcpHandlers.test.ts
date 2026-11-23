@@ -191,6 +191,27 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.refreshProviders).not.toHaveBeenCalled();
   });
 
+  it('accepts antigravity agentKind and modelChain when loading capability catalogs', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const chain = [{
+      harness: 'antigravity' as const,
+      model: 'gemini-4-hydrogen',
+      providerId: 'google-antigravity-subscription',
+      effort: 'medium',
+      fastMode: false,
+    }];
+    const deps = makeDeps({ resolveBotContext: vi.fn(async () => ({ agentKind: 'antigravity' as const })) });
+    registerMcpHandlers(harness, deps);
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'antigravity',
+      botSessionId: 'canonical',
+      modelChain: chain,
+    })).toEqual({ agentKind: 'antigravity', servers: [] });
+    expect(deps.resolveBotContext).toHaveBeenCalledWith('canonical', chain);
+    expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: 'antigravity' });
+  });
+
   it('does not fall back to a renderer hint for a missing canonical task', async () => {
     mountDb();
     const harness = new IpcHarness();

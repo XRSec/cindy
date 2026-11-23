@@ -23,6 +23,9 @@ function isCustomMcpAvailable(input: {
   if (input.agentKind === 'pi' && input.custom) {
     return isPiCustomMcpProviderAvailable(input.provider, { remoteHostId: input.remoteHostId });
   }
+  if (input.agentKind === 'antigravity') {
+    return !input.remoteHostId;
+  }
   return true;
 }
 
