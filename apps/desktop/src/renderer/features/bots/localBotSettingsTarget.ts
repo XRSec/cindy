@@ -45,7 +45,9 @@ async function loadCatalog(
     agentKind:
       session.runtimePending?.profile.agentKind ??
       session.runtimeEffective?.agentKind ??
-      (session.agentKind === 'codex' || session.agentKind === 'pi' ? session.agentKind : 'claude-code'),
+      (session.agentKind === 'codex' || session.agentKind === 'pi' || session.agentKind === 'antigravity'
+        ? session.agentKind
+        : 'claude-code'),
     botSessionId: bot.canonicalSessionId,
     modelChain: modelChain as never,
   });
@@ -111,7 +113,7 @@ function useHiddenVendors(): MakerVendor[] {
   const { availableVendors, loaded } = useAvailableAgents();
   return useMemo<MakerVendor[]>(() => {
     if (!loaded) return [];
-    return (['cc', 'codex', 'pi'] as const).filter((item) => !availableVendors.has(item));
+    return (['cc', 'codex', 'pi', 'antigravity'] as const).filter((item) => !availableVendors.has(item));
   }, [loaded, availableVendors]);
 }
 
