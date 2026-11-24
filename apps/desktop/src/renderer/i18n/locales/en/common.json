@@ -9504,13 +9504,31 @@
         "addHeader": "Add header",
         "removeRow": "Remove row",
         "localConfig": "Local program (JSON)",
-        "localHelp": "Saving allows Cindy to run this command on this computer under your account, starting in your home folder. Enter command, args (an array) and env (an object). Enter secrets here only. Saving is not a connection test."
+        "localHelp": "Saving allows Cindy to run this command on this computer under your account, starting in your home folder. Enter command, args (an array) and env (an object). Enter secrets here only. Saving is not a connection test.",
+        "editMode": "Configuration mode",
+        "localConfigTitle": "Local command",
+        "remoteConfigTitle": "Remote endpoint",
+        "command": "Command",
+        "commandPlaceholder": "e.g. npx",
+        "args": "Arguments (optional)",
+        "argPlaceholder": "Argument, e.g. -y",
+        "addArg": "Add argument",
+        "env": "Environment variables (optional)",
+        "envNamePlaceholder": "Variable name, e.g. API_KEY",
+        "envValuePlaceholder": "Value",
+        "addEnv": "Add variable",
+        "remoteJsonConfig": "Remote config (JSON)",
+        "remoteJsonHelp": "JSON with url (http/https) and optional headers object; set Bearer Token in Visual mode."
       },
       "errors": {
         "nameRequired": "Display name is required",
         "urlInvalid": "Enter a valid http(s) URL",
         "localConfigInvalid": "Enter valid JSON with a nonempty command, a string array args and a string-to-string object env.",
-        "localUnreadable": "Configuration could not be read and is not loaded. Check system key storage or delete it and add it again."
+        "localUnreadable": "Configuration could not be read and is not loaded. Check system key storage or delete it and add it again.",
+        "commandRequired": "Command is required",
+        "envInvalid": "Variable names must start with a letter or underscore and contain only letters, numbers, and underscores",
+        "remoteJsonInvalid": "Enter valid JSON with a valid http(s) url and string-valued headers object.",
+        "jsonSwitchInvalid": "Fix the JSON syntax before switching back to Visual mode."
       },
       "toast": {
         "created": "MCP server added",
@@ -9543,6 +9561,10 @@
         "saveFailed": "Could not save. The connections may have changed. Choose again from the current list.",
         "keepThis": "Keep this connection",
         "keepThese": "Keep these connections"
+      },
+      "editMode": {
+        "form": "Visual",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -12430,7 +12452,8 @@
         "discard": "Discard Changes",
         "continueEditing": "Keep Editing",
         "descriptionLabel": "When to use it",
-        "bodyLabel": "How to do it"
+        "bodyLabel": "How to do it",
+        "add": "Add skill"
       },
       "local": {
         "group": "Skills on this computer"
@@ -14435,7 +14458,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "Next: {{agent}}"
+          "pending": "Next: {{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {

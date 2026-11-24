@@ -658,6 +658,10 @@ describe('project automation explicit Harness reconciliation', () => {
   it.each([
     { override: {}, valid: true },
     { override: { modelAgentKind: 'pi', model: 'test-model' }, valid: true },
+    { override: { agentKind: 'antigravity', modelAgentKind: 'antigravity', model: 'gemini-2.5-pro' }, valid: true },
+    { override: { agentKind: 'acp', modelAgentKind: 'acp', providerId: 'acp-plugin:antigravity:antigravity', model: 'gemini-2.5-pro' }, valid: true },
+    { override: { agentKind: 'acp', modelAgentKind: 'acp', model: 'gemini-2.5-pro' }, valid: false },
+    { override: { agentKind: 'acp', modelAgentKind: 'claude-code', providerId: 'acp-plugin:antigravity:antigravity', model: 'gemini-2.5-pro' }, valid: false },
     { override: { modelAgentKind: 'invalid', model: 'test-model' }, valid: false },
     { override: { modelAgentKind: 'pi' }, valid: false },
     { override: { agentDeviceId: 'studio', model: 'remote-model' }, valid: true },

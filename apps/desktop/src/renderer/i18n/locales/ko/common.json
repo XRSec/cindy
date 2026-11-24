@@ -9461,13 +9461,31 @@
         "addHeader": "헤더 추가",
         "removeRow": "이 행 삭제",
         "localConfig": "로컬 프로그램(JSON)",
-        "localHelp": "저장하면 Cindy가 이 컴퓨터에서 사용자 계정으로 홈 폴더를 시작 위치로 명령을 실행하도록 허용합니다. command, 배열 args, 객체 env를 입력하세요. 비밀 값은 여기에만 입력하세요. 저장은 연결 테스트가 아닙니다."
+        "localHelp": "저장하면 Cindy가 이 컴퓨터에서 사용자 계정으로 홈 폴더를 시작 위치로 명령을 실행하도록 허용합니다. command, 배열 args, 객체 env를 입력하세요. 비밀 값은 여기에만 입력하세요. 저장은 연결 테스트가 아닙니다.",
+        "editMode": "설정 모드",
+        "localConfigTitle": "로컬 명령",
+        "remoteConfigTitle": "원격 엔드포인트",
+        "command": "명령",
+        "commandPlaceholder": "예: npx",
+        "args": "인수(선택)",
+        "argPlaceholder": "인수(예: -y)",
+        "addArg": "인수 추가",
+        "env": "환경 변수(선택)",
+        "envNamePlaceholder": "변수 이름(예: API_KEY)",
+        "envValuePlaceholder": "값",
+        "addEnv": "변수 추가",
+        "remoteJsonConfig": "원격 설정(JSON)",
+        "remoteJsonHelp": "http(s) url과 선택적 headers 객체가 포함된 JSON을 입력하세요. Bearer Token은 시각화 모드에서 설정합니다."
       },
       "errors": {
         "nameRequired": "표시 이름을 입력하세요",
         "urlInvalid": "유효한 http(s) URL을 입력하세요",
         "localConfigInvalid": "비어 있지 않은 command, 문자열 배열 args, 문자열 키와 값의 객체 env가 포함된 올바른 JSON을 입력하세요.",
-        "localUnreadable": "설정을 읽을 수 없어 로드하지 않았습니다. 시스템 키 저장소를 확인하거나 삭제 후 다시 추가하세요."
+        "localUnreadable": "설정을 읽을 수 없어 로드하지 않았습니다. 시스템 키 저장소를 확인하거나 삭제 후 다시 추가하세요.",
+        "commandRequired": "실행 명령을 입력하세요",
+        "envInvalid": "환경 변수 이름은 영문자 또는 밑줄로 시작하고 영문자, 숫자, 밑줄만 포함해야 합니다",
+        "remoteJsonInvalid": "유효한 http(s) url과 문자열 값의 headers 객체가 포함된 올바른 JSON을 입력하세요.",
+        "jsonSwitchInvalid": "시각화 모드로 돌아가기 전에 JSON 구문 오류를 수정하세요."
       },
       "toast": {
         "created": "MCP 서버가 추가되었습니다",
@@ -9500,6 +9518,10 @@
         "saveFailed": "저장하지 못했습니다. 연결이 변경되었을 수 있습니다. 현재 목록에서 다시 선택하세요.",
         "keepThis": "이 연결 유지",
         "keepThese": "이 연결들 유지"
+      },
+      "editMode": {
+        "form": "시각화",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -12385,7 +12407,8 @@
         "discard": "변경 사항 버리기",
         "continueEditing": "계속 편집",
         "descriptionLabel": "언제 쓰는지",
-        "bodyLabel": "방법"
+        "bodyLabel": "방법",
+        "add": "스킬 추가"
       },
       "local": {
         "group": "이 컴퓨터의 스킬"
@@ -14381,7 +14404,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "다음: {{agent}}"
+          "pending": "다음: {{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {

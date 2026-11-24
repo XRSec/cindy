@@ -278,7 +278,7 @@ export function BotCapabilitySettings({
     };
     groups.push(
       <Group key="learned" title={t('bots.capabilities.learned.group')} meta={String(learned.total)}
-        action={target.skills ? { label: t('settings.mcp.addCustom.title'), icon: <Plus size={12} />, onClick: () => setView({ type: 'create' }) } : undefined}>
+        action={target.skills ? { label: t('bots.capabilities.learned.add'), icon: <Plus size={12} />, onClick: () => setView({ type: 'create' }) } : undefined}>
         {fold.shown.map(row)}
         <Fold hidden={fold.hidden.map(row)} count={fold.hidden.length} open={Boolean(unfolded.learned)}
           onToggle={() => setUnfolded((value) => ({ ...value, learned: !value.learned }))} />

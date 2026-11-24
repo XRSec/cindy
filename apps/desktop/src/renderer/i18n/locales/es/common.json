@@ -9578,13 +9578,31 @@
         "addHeader": "Agregar encabezado",
         "removeRow": "Quitar fila",
         "localConfig": "Programa local (JSON)",
-        "localHelp": "Guardar autoriza a Cindy a ejecutar este comando en este ordenador con tu cuenta, desde tu carpeta personal. Introduce command, el array args y el objeto env. Introduce secretos solo aquí. Guardar no comprueba la conexión."
+        "localHelp": "Guardar autoriza a Cindy a ejecutar este comando en este ordenador con tu cuenta, desde tu carpeta personal. Introduce command, el array args y el objeto env. Introduce secretos solo aquí. Guardar no comprueba la conexión.",
+        "editMode": "Modo de configuración",
+        "localConfigTitle": "Comando local",
+        "remoteConfigTitle": "Punto de conexión remoto",
+        "command": "Comando",
+        "commandPlaceholder": "p. ej., npx",
+        "args": "Argumentos (opcional)",
+        "argPlaceholder": "Argumento, p. ej., -y",
+        "addArg": "Añadir argumento",
+        "env": "Variables de entorno (opcional)",
+        "envNamePlaceholder": "Nombre de variable, p. ej., API_KEY",
+        "envValuePlaceholder": "Valor",
+        "addEnv": "Añadir variable",
+        "remoteJsonConfig": "Configuración remota (JSON)",
+        "remoteJsonHelp": "JSON con url (http/https) y objeto headers opcional; configura el Bearer Token en modo Visual."
       },
       "errors": {
         "nameRequired": "El nombre para mostrar es obligatorio",
         "urlInvalid": "Introduce una URL http(s) válida",
         "localConfigInvalid": "Introduce JSON válido con command no vacío, args como array de cadenas y env como objeto de claves y valores de texto.",
-        "localUnreadable": "No se pudo leer la configuración y no se ha cargado. Revisa el almacén de claves del sistema o elimínala y vuelve a añadirla."
+        "localUnreadable": "No se pudo leer la configuración y no se ha cargado. Revisa el almacén de claves del sistema o elimínala y vuelve a añadirla.",
+        "commandRequired": "El comando es obligatorio",
+        "envInvalid": "Los nombres de variable deben empezar por una letra o guion bajo y contener solo letras, números y guiones bajos",
+        "remoteJsonInvalid": "Introduce un JSON válido con una url http(s) válida y un objeto headers con valores de texto.",
+        "jsonSwitchInvalid": "Corrige la sintaxis JSON antes de volver al modo Visual."
       },
       "toast": {
         "created": "Servidor MCP agregado",
@@ -9617,6 +9635,10 @@
         "saveFailed": "No se pudo guardar. Las conexiones pueden haber cambiado. Elige de nuevo en la lista actual.",
         "keepThis": "Conservar esta conexión",
         "keepThese": "Conservar estas conexiones"
+      },
+      "editMode": {
+        "form": "Visual",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -12531,7 +12553,8 @@
         "discard": "Descartar cambios",
         "continueEditing": "Seguir editando",
         "descriptionLabel": "Cuándo usarla",
-        "bodyLabel": "Cómo hacerlo"
+        "bodyLabel": "Cómo hacerlo",
+        "add": "Añadir habilidad"
       },
       "local": {
         "group": "Habilidades de esta computadora"
@@ -14552,7 +14575,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "Siguiente: {{agent}}"
+          "pending": "Siguiente: {{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {

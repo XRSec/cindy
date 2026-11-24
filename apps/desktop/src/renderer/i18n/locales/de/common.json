@@ -9504,13 +9504,31 @@
         "addHeader": "Header hinzufügen",
         "removeRow": "Zeile entfernen",
         "localConfig": "Lokales Programm (JSON)",
-        "localHelp": "Speichern erlaubt Cindy, diesen Befehl auf diesem Computer unter deinem Konto aus deinem Benutzerordner auszuführen. Gib command, das Array args und das Objekt env ein. Geheimnisse nur hier eingeben. Speichern testet die Verbindung nicht."
+        "localHelp": "Speichern erlaubt Cindy, diesen Befehl auf diesem Computer unter deinem Konto aus deinem Benutzerordner auszuführen. Gib command, das Array args und das Objekt env ein. Geheimnisse nur hier eingeben. Speichern testet die Verbindung nicht.",
+        "editMode": "Konfigurationsmodus",
+        "localConfigTitle": "Lokaler Befehl",
+        "remoteConfigTitle": "Remote-Endpunkt",
+        "command": "Befehl",
+        "commandPlaceholder": "z. B. npx",
+        "args": "Argumente (optional)",
+        "argPlaceholder": "Argument, z. B. -y",
+        "addArg": "Argument hinzufügen",
+        "env": "Umgebungsvariablen (optional)",
+        "envNamePlaceholder": "Variablenname, z. B. API_KEY",
+        "envValuePlaceholder": "Wert",
+        "addEnv": "Variable hinzufügen",
+        "remoteJsonConfig": "Remote-Konfiguration (JSON)",
+        "remoteJsonHelp": "JSON mit url (http/https) und optionalem headers-Objekt; Bearer-Token im visuellen Modus festlegen."
       },
       "errors": {
         "nameRequired": "Anzeigename ist erforderlich",
         "urlInvalid": "Gib eine gültige http(s)-URL ein",
         "localConfigInvalid": "Gib gültiges JSON mit nicht leerem command, einem Zeichenfolgen-Array args und einem env-Objekt mit Zeichenfolgen als Schlüssel und Werten ein.",
-        "localUnreadable": "Die Konfiguration konnte nicht gelesen werden und wurde nicht geladen. Prüfe den Systemschlüsselspeicher oder lösche sie und füge sie erneut hinzu."
+        "localUnreadable": "Die Konfiguration konnte nicht gelesen werden und wurde nicht geladen. Prüfe den Systemschlüsselspeicher oder lösche sie und füge sie erneut hinzu.",
+        "commandRequired": "Befehl ist erforderlich",
+        "envInvalid": "Variablennamen müssen mit einem Buchstaben oder Unterstrich beginnen und dürfen nur Buchstaben, Ziffern und Unterstriche enthalten",
+        "remoteJsonInvalid": "Geben Sie gültiges JSON mit einer gültigen http(s)-URL und einem headers-Objekt mit Zeichenketten ein.",
+        "jsonSwitchInvalid": "Beheben Sie den JSON-Syntaxfehler, bevor Sie zum visuellen Modus zurückwechseln."
       },
       "toast": {
         "created": "MCP-Server hinzugefügt",
@@ -9543,6 +9561,10 @@
         "saveFailed": "Speichern fehlgeschlagen. Die Verbindungen könnten sich geändert haben. Wähle erneut aus der aktuellen Liste.",
         "keepThis": "Diese Verbindung behalten",
         "keepThese": "Diese Verbindungen behalten"
+      },
+      "editMode": {
+        "form": "Visuell",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -12430,7 +12452,8 @@
         "discard": "Änderungen verwerfen",
         "continueEditing": "Weiter bearbeiten",
         "descriptionLabel": "Wann nutzen",
-        "bodyLabel": "Vorgehen"
+        "bodyLabel": "Vorgehen",
+        "add": "Skill hinzufügen"
       },
       "local": {
         "group": "Skills auf diesem Computer"
@@ -14435,7 +14458,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "Als Nächstes: {{agent}}"
+          "pending": "Als Nächstes: {{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {

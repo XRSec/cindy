@@ -9461,13 +9461,31 @@
         "addHeader": "增请求头",
         "removeRow": "删此行",
         "localConfig": "本机程序（JSON）",
-        "localHelp": "保存即允 Cindy 以汝账号于本机执行命令，始于用户主目录。填 command、args 数组及 env 对象；密钥仅填于此。保存不验连接。"
+        "localHelp": "保存即允 Cindy 以汝账号于本机执行命令，始于用户主目录。填 command、args 数组及 env 对象；密钥仅填于此。保存不验连接。",
+        "editMode": "配置之式",
+        "localConfigTitle": "本机命令配置",
+        "remoteConfigTitle": "远端连接配置",
+        "command": "命令",
+        "commandPlaceholder": "若 npx",
+        "args": "参数（可选）",
+        "argPlaceholder": "参数，若 -y",
+        "addArg": "添参数",
+        "env": "环境变量（可选）",
+        "envNamePlaceholder": "变量名，若 API_KEY",
+        "envValuePlaceholder": "值",
+        "addEnv": "添环境变量",
+        "remoteJsonConfig": "远端配置（JSON）",
+        "remoteJsonHelp": "填含 url（http/https）与可选 headers 之 JSON；Bearer Token 请于「可视化」式填之。"
       },
       "errors": {
         "nameRequired": "请填显名",
         "urlInvalid": "请填合法之 http(s) URL",
         "localConfigInvalid": "请填有效 JSON：command 不可空，args 为字符串数组，env 之名与值皆为字符串。",
-        "localUnreadable": "配置不可读，未载入。请查系统密钥存储，或删而重添。"
+        "localUnreadable": "配置不可读，未载入。请查系统密钥存储，或删而重添。",
+        "commandRequired": "请填启动命令",
+        "envInvalid": "环境变量名须以字母或下划线启，且仅含字母、数字与下划线",
+        "remoteJsonInvalid": "请填有效 JSON：含合法 http(s) url，headers 为字串键值对。",
+        "jsonSwitchInvalid": "今 JSON 格式有误，请正之再切回可视化式。"
       },
       "toast": {
         "created": "MCP 服务器已增",
@@ -9500,6 +9518,10 @@
         "saveFailed": "未能存之，连接或已变更。请依今之清单重择。",
         "keepThis": "留此连接",
         "keepThese": "留此诸连接"
+      },
+      "editMode": {
+        "form": "可视化",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -12385,7 +12407,8 @@
         "discard": "弃其修改",
         "continueEditing": "续修",
         "descriptionLabel": "何时用之",
-        "bodyLabel": "行法"
+        "bodyLabel": "行法",
+        "add": "添技能"
       },
       "local": {
         "group": "本机技艺"
@@ -14380,7 +14403,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "下则：{{agent}}"
+          "pending": "下则：{{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {

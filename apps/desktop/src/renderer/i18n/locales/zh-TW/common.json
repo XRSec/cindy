@@ -9461,13 +9461,31 @@
         "addHeader": "新增請求頭",
         "removeRow": "刪除此行",
         "localConfig": "本機程式（JSON）",
-        "localHelp": "儲存即允許 Cindy 以你的帳號在這台電腦執行命令，初始目錄為使用者家目錄。填寫 command、args 陣列和 env 物件；金鑰僅在此填寫。儲存不會測試連線。"
+        "localHelp": "儲存即允許 Cindy 以你的帳號在這台電腦執行命令，初始目錄為使用者家目錄。填寫 command、args 陣列和 env 物件；金鑰僅在此填寫。儲存不會測試連線。",
+        "editMode": "設定模式",
+        "localConfigTitle": "本機命令設定",
+        "remoteConfigTitle": "遠端連線設定",
+        "command": "命令",
+        "commandPlaceholder": "例如 npx",
+        "args": "參數（選填）",
+        "argPlaceholder": "參數，例如 -y",
+        "addArg": "新增參數",
+        "env": "環境變數（選填）",
+        "envNamePlaceholder": "變數名稱，例如 API_KEY",
+        "envValuePlaceholder": "值",
+        "addEnv": "新增環境變數",
+        "remoteJsonConfig": "遠端設定（JSON）",
+        "remoteJsonHelp": "填寫包含 url（http/https）與選填 headers 物件的 JSON；Bearer Token 請在「視覺化」模式填寫。"
       },
       "errors": {
         "nameRequired": "請填寫顯示名稱",
         "urlInvalid": "請填寫合法的 http(s) URL",
         "localConfigInvalid": "請填寫有效 JSON：command 為非空命令，args 為字串陣列，env 為名稱和值皆為字串的物件。",
-        "localUnreadable": "設定無法讀取，未載入。請檢查系統金鑰儲存，或刪除後重新新增。"
+        "localUnreadable": "設定無法讀取，未載入。請檢查系統金鑰儲存，或刪除後重新新增。",
+        "commandRequired": "請填寫啟動命令",
+        "envInvalid": "環境變數名稱須以字母或底線開頭，且僅包含字母、數字與底線",
+        "remoteJsonInvalid": "請填寫有效 JSON：包含合法的 http(s) url，headers 為字串鍵值對物件。",
+        "jsonSwitchInvalid": "目前 JSON 格式有誤，請修正後再切換回視覺化模式。"
       },
       "toast": {
         "created": "MCP 伺服器已新增",
@@ -9500,6 +9518,10 @@
         "saveFailed": "未能儲存，連線可能已變更。請依目前清單重新選擇。",
         "keepThis": "保留此連線",
         "keepThese": "保留這些連線"
+      },
+      "editMode": {
+        "form": "視覺化",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -12385,7 +12407,8 @@
         "discard": "放棄修改",
         "continueEditing": "繼續編輯",
         "descriptionLabel": "什麼時候用",
-        "bodyLabel": "做法"
+        "bodyLabel": "做法",
+        "add": "新增技能"
       },
       "local": {
         "group": "本機技能"
@@ -14380,7 +14403,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "下條：{{agent}}"
+          "pending": "下條：{{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {
