@@ -104,4 +104,13 @@ describe('history action runtime preparation', () => {
     await expect(h.prepare('s', action)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(h.resume).not.toHaveBeenCalled();
   });
+
+  // Unit: real createSessionActionRuntime('s', 'rewind');
+  // gap: cold or detached Antigravity tasks attempted native ACP resume or failed when sdkSessionId was null;
+  // minimal failing input: prepare('s', 'rewind') with agentKind='antigravity' and sdkSessionId=null.
+  it.each(['agy-native-1', null])('keeps cold Antigravity rewind savepoint/DB-driven without spawning ACP (sdkSessionId=%s)', async (sdkSessionId) => {
+    const h = harness({ agentKind: 'antigravity', sdkSessionId, remoteHostId: null });
+    await expect(h.prepare('s', 'rewind')).resolves.toBeNull();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
 });

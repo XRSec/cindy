@@ -773,6 +773,63 @@ describe('makerChatStore 意图修订号（ABA 识别的真源）', () => {
     makerChatStore.clearAgentSwitchIntent(s);
     expect(makerChatStore.getAgentSwitchIntentRev(s)).toBe(cleared);
   });
+
+  // Unit: real makerChatStore.mirrorSessionFields + builtinAgentSwitchIntent + resolveComposerModelSelection;
+  // gap: normalizeAgentSwitchIntent omitted targetAgentKind='antigravity', dropping staged model switches to null so a subsequent setEffort runtimeEffective projection reverted the displayed model;
+  // minimal failing input: mirrorSessionFields with agentSwitchIntent={targetAgentKind:'antigravity',model:'gemini-4-hydrogen'} followed by runtimeEffective={model:'gemini-3.8-flash'}.
+  it('保留 antigravity 的同引擎切换意图，调 think level 回流 runtimeEffective 时不跳回旧模型', async () => {
+    const { builtinAgentSwitchIntent, makerChatStore } = await import('@/lib/makerChatStore');
+    const { resolveComposerModelSelection } = await import('@/components/new-chat/composerModelSelection');
+    const s = sid();
+
+    makerChatStore.mirrorSessionFields(s, {
+      agentSwitchIntent: {
+        targetAgentKind: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        providerId: 'google-antigravity-subscription',
+        effort: 'medium',
+        fastMode: false,
+      },
+    });
+    expect(builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(s))).toEqual({
+      target: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      providerId: 'google-antigravity-subscription',
+      effort: 'medium',
+      fastMode: false,
+    });
+
+    // 调整 think level 后 main 先更新 agentSwitchIntent.effort，再广播未落库旧模型的 runtimeEffective
+    makerChatStore.mirrorSessionFields(s, {
+      agentSwitchIntent: {
+        targetAgentKind: 'antigravity',
+        model: 'gemini-4-hydrogen',
+        providerId: 'google-antigravity-subscription',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(s));
+    const resolved = resolveComposerModelSelection({
+      current: {
+        agentKind: 'antigravity',
+        model: 'gemini-3.8-flash',
+        providerId: 'google-antigravity-subscription',
+        effort: 'low',
+        fastMode: false,
+      },
+      effective: {
+        agentKind: 'antigravity',
+        model: 'gemini-3.8-flash',
+        providerId: 'google-antigravity-subscription',
+        effort: 'low',
+        fastMode: false,
+      },
+      intent,
+    });
+    expect(resolved.display.model).toBe('gemini-4-hydrogen');
+    expect(resolved.display.effort).toBe('high');
+  });
 });
 
 describe('makerChatStore 共享发送边界', () => {

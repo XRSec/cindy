@@ -195,9 +195,12 @@ interface RewindContext {
   savepointRewind?: true;
   /**
    * Claude 任务当前没有活动会话也没有原生会话 id(上一次无续接点的回退已关闭会话,下次发送
-   * 才会开新会话)。此时没有文件检查点可用,只裁剪对话。
+   * 才会开新会话),或 Antigravity 冷会话(回退走保存点链 + context_rebuild 交接)。
    */
   detached?: true;
+  /** 冷会话文件回退使用的工作目录与远端标记(Antigravity 无需为回退专门拉起 ACP 进程)。 */
+  workDir?: string;
+  remoteHostId?: string | null;
 }
 
 /** target 及其之后仍可见的 user 消息(按时间线)；不含 target 时说明它已不在当前时间线。 */
@@ -239,16 +242,33 @@ async function loadRewindContext(
   const maker = getMaker();
   const makerSession = maker.getSession(sessionId);
   let detached = false;
+  let sessionRow:
+    | {
+        agentKind: string;
+        sdkSessionId: string | null;
+        workingDir: string | null;
+        remoteHostId: string | null;
+      }
+    | undefined;
   if (!makerSession) {
     // session 不在内存中:app 刚启动 / 这条 session 还没在新链路激活过。
-    // 例外:Claude 任务上一次回退没有续接点,已关闭会话并清掉原生会话 id——没有原生
-    // 会话可回滚,继续回退只需要裁剪对话,不必先发一条无关消息把会话叫起来。
+    // 例外:Claude 任务上一次回退没有续接点已清空 sdkSessionId,或 Antigravity 任务
+    // (文件按本机保存点链回退、对话经 context_rebuild 交接重建,无需先拉起 ACP 进程)。
     const [row] = await db
-      .select({ agentKind: sessions.agentKind, sdkSessionId: sessions.sdkSessionId })
+      .select({
+        agentKind: sessions.agentKind,
+        sdkSessionId: sessions.sdkSessionId,
+        workingDir: sessions.workingDir,
+        remoteHostId: sessions.remoteHostId,
+      })
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
-    if (row?.agentKind !== 'cc' || activeSdkSessionId(row.sdkSessionId ?? undefined)) {
+    sessionRow = row;
+    const isDetachedClaude =
+      row?.agentKind === 'cc' && !activeSdkSessionId(row.sdkSessionId ?? undefined);
+    const isColdAntigravity = row?.agentKind === 'antigravity';
+    if (!isDetachedClaude && !isColdAntigravity) {
       throw rewindError(
         'NO_LIVE_QUERY',
         '任务运行环境未能恢复，无法回退',
@@ -263,7 +283,9 @@ async function loadRewindContext(
     ? 'codex'
     : makerSession?.agentKind === 'pi'
       ? 'pi'
-      : 'claude-code';
+      : makerSession?.agentKind === 'antigravity' || sessionRow?.agentKind === 'antigravity'
+        ? 'antigravity'
+        : 'claude-code';
 
   // 2. 取 target user 消息
   const [target] = await db
@@ -304,7 +326,7 @@ async function loadRewindContext(
   // context_rebuild 的写入契约是 rewind_at 固定非 NULL(schema.ts),与 fork.ts 的
   // 边界查询一样对它豁免可见性过滤,否则守卫永远不命中(review P2)。
   const boundaryRole =
-    agentKind === 'claude-code'
+    agentKind === 'claude-code' || agentKind === 'antigravity'
       ? and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt))
       : or(
           and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
@@ -349,6 +371,26 @@ async function loadRewindContext(
       agentKind,
       tailTurnsToDrop: tailTurns.length,
       codexUserMessages,
+    };
+  }
+
+  if (agentKind === 'antigravity') {
+    const clearedAt = await readSessionClearedAt(sessionId);
+    assertTargetVisibleAfterClear(target.createdAt, clearedAt);
+    const tailTurns = await loadTailUserTurns(sessionId, target);
+    if (!tailTurns.some((row) => row.rowid === target.rowid)) {
+      throw rewindError('MESSAGE_NOT_FOUND', `Message ${clientId} 不在当前 agent turn 时间线`);
+    }
+    return {
+      targetCreatedAt: target.createdAt,
+      targetRowid: target.rowid,
+      targetMessageId: target.id,
+      targetClientId: target.clientId,
+      agentKind,
+      codexUserMessages: tailTurns.map((row) => ({ clientId: row.clientId, createdAt: row.createdAt })),
+      workDir: makerSession?.workDir ?? sessionRow?.workingDir ?? undefined,
+      remoteHostId: makerSession?.remoteHostId ?? sessionRow?.remoteHostId ?? null,
+      ...(detached ? { detached: true as const } : {}),
     };
   }
 
@@ -469,6 +511,18 @@ export async function previewRewindAtMessage(
   const ctx = await loadRewindContext(sessionId, clientId);
 
   const makerSession = getMaker().getSession(sessionId);
+  if (ctx.agentKind === 'antigravity') {
+    const workDir = makerSession?.workDir ?? ctx.workDir;
+    if (!workDir) {
+      return { canRewind: true, conversationOnly: true, filesChanged: [], insertions: 0, deletions: 0 };
+    }
+    return previewCodexFileRewindPlan(
+      await buildCodexFilePlanForSession(sessionId, clientId, ctx.codexUserMessages ?? [], {
+        workDir,
+        remoteHostId: makerSession?.remoteHostId ?? ctx.remoteHostId,
+      }),
+    );
+  }
   if (!makerSession) {
     if (ctx.detached) {
       // 没有原生会话也就没有文件检查点:只裁剪对话。
@@ -817,7 +871,14 @@ async function buildNativeContextReset(
   const history = await listMessagesForAgentHandoff(sessionId, null, undefined, 'replay');
   const targetIndex = history.findIndex((message) => message.clientId === ctx.targetClientId);
   const kept = targetIndex >= 0 ? history.slice(0, targetIndex) : [];
-  const label = ctx.agentKind === 'codex' ? 'Codex' : ctx.agentKind === 'pi' ? 'Pi' : 'Claude Code';
+  const label =
+    ctx.agentKind === 'codex'
+      ? 'Codex'
+      : ctx.agentKind === 'pi'
+        ? 'Pi'
+        : ctx.agentKind === 'antigravity'
+          ? 'Antigravity'
+          : 'Claude Code';
   const hasUserHistory = kept.some((message) => message.role === 'user');
   const route = hasUserHistory ? await getMaker().getSessionMeta(sessionId) : null;
   const replay = hasUserHistory ? buildHandoff(kept, {
@@ -872,7 +933,45 @@ export async function commitRewindAtMessage(
   let nativeForkAnchorSessionMap: Array<[string, string]> | undefined;
   let nativeContextReset: RewindCommitArgs['nativeContextReset'];
   let expectedClearedAt: number | null = null;
-  if (!makerSession) {
+  if (ctx.agentKind === 'antigravity') {
+    expectedClearedAt = await rereadSessionClearedAt(sessionId);
+    await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
+    nativeContextReset = await buildNativeContextReset(sessionId, ctx);
+    const commitConversationRewind = async () => {
+      await assertTaskActionCurrent();
+      return makerSession ? closeSessionForNativeRestart(sessionId, clientId) : undefined;
+    };
+    const workDir = makerSession?.workDir ?? ctx.workDir;
+    if (opts?.allowFileRestore === false || !workDir) {
+      rewindResult = await commitConversationRewind();
+    } else {
+      const filePlan = await buildCodexFilePlanForSession(
+        sessionId,
+        clientId,
+        ctx.codexUserMessages ?? [],
+        { workDir, remoteHostId: makerSession?.remoteHostId ?? ctx.remoteHostId },
+      );
+      await assertTaskActionCurrent();
+      const onCompensationError = (compErr: unknown, execution: { rollbackCommit: string | null }) => {
+        log.error('[rewind commit] antigravity file rewind compensation failed', {
+          sessionId,
+          rollbackCommit: execution.rollbackCommit,
+          error: compErr instanceof Error ? compErr.message : String(compErr),
+        });
+      };
+      const result =
+        filePlan.mode === 'file-restore'
+          ? await executeCodexFileRestorePlanWithThreadRollback(filePlan, sessionId, {
+              commitThreadRollback: commitConversationRewind,
+              onCompensationError,
+            })
+          : await executeCodexFileRewindPlanWithThreadRollback(filePlan, sessionId, {
+              commitThreadRollback: commitConversationRewind,
+              onCompensationError,
+            });
+      rewindResult = result.threadRollback;
+    }
+  } else if (!makerSession) {
     // 脱离会话(见 RewindContext.detached):没有原生会话和文件检查点,只裁剪对话并留下交接。
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);

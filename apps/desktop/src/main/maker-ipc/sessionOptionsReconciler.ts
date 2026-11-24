@@ -78,9 +78,8 @@ export function createSessionOptionsReconciler(deps: {
           Object.keys(freshVendorOptions).length > 0 ? freshVendorOptions : undefined;
       }
       co.providerId = row.providerId;
-      co.effort = deps.normalizeEffort
-        ? deps.normalizeEffort(row)
-        : ((row.effort ?? undefined) as CreateOpts['effort']);
+      co.effort = (row.effort ?? undefined) as CreateOpts['effort'];
+      if (deps.normalizeEffort) co.effort = deps.normalizeEffort(row);
       co.fastMode = (row.fastMode ?? false);
       co.permissionMode = permissionModeOrAsk(row.permissionMode);
       // 新建会话的计划模式按落库状态起档：排队项的 createOpts.planMode 是那一条消息的

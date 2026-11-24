@@ -65,7 +65,7 @@ const writeWorktreeTreeForPathsMock = vi.fn();
 const gitExecMock = vi.fn();
 
 type FakeSession = {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'antigravity';
   sdkSessionId: string;
   workDir: string;
   remoteHostId: string | null;
@@ -88,7 +88,7 @@ const getSessionMock = vi.fn(() => fakeSession);
 const getSessionMetaMock = vi.fn(async () =>
   fakeSession ? { sdkSessionId: fakeSession.sdkSessionId } : null,
 );
-function useFakeSession(agentKind: 'claude-code' | 'codex' | 'pi') {
+function useFakeSession(agentKind: 'claude-code' | 'codex' | 'pi' | 'antigravity') {
   fakeSession = {
     agentKind,
     sdkSessionId:
@@ -96,7 +96,9 @@ function useFakeSession(agentKind: 'claude-code' | 'codex' | 'pi') {
         ? 'codex-thread-old'
         : agentKind === 'pi'
           ? 'pi-session-old'
-          : 'sdk-uuid-old',
+          : agentKind === 'antigravity'
+            ? 'agy-session-old'
+            : 'sdk-uuid-old',
     workDir: '/repo',
     remoteHostId: null,
     isTurnRunning: isTurnRunningMock,
@@ -1894,5 +1896,61 @@ describe('commitRewindAtMessage', () => {
 
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
     expect(txCalls).toHaveLength(0);
+  });
+
+  // Unit: real previewRewindAtMessage + commitRewindAtMessage for Antigravity;
+  // gap: loadRewindContext misclassified antigravity as claude-code and called BaseAgent.previewRewindFiles/commitRewindFiles (throwing NotSupportedError);
+  // minimal failing input: commitRewindAtMessage('sess-1', 'client-id') on an antigravity session.
+  it('Antigravity preview & commit: 按保存点回滚文件、关闭活动会话并写入 context_rebuild 交接而不调用 SDK rewindFiles', async () => {
+    useFakeSession('antigravity');
+    executeCodexFileRestorePlanWithThreadRollbackMock.mockImplementationOnce(
+      async (_plan: unknown, _sid: string, hooks: { commitThreadRollback: () => Promise<unknown> }) => ({
+        threadRollback: await hooks.commitThreadRollback(),
+      }),
+    );
+    listMessagesForAgentHandoffMock.mockResolvedValueOnce([
+      { clientId: 'earlier-user', role: 'user', content: 'first question', createdAt: 1000 },
+      { clientId: 'earlier-asst', role: 'assistant', content: 'first answer', createdAt: 2000 },
+      { clientId: 'client-id', role: 'user', content: 'second question', createdAt: 3000 },
+    ]);
+    detectCwdMock.mockResolvedValueOnce({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false });
+    listShadowSavepointsMock.mockResolvedValueOnce([
+      {
+        commit: 'sc1',
+        sessionId: 'sess-1',
+        kind: 'after-edit',
+        source: 'cindy',
+        parentCount: 1,
+        anchor: 'client-id',
+        baselineCommit: 'base1',
+        label: '本轮修改',
+        time: '2026-08-04T00:00:00+08:00',
+      },
+    ]);
+    selectQueue.push(
+      [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })], // target user msg
+      [], // agent_switch boundary
+      [{ clearedAt: null }], // readSessionClearedAt
+      [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })], // loadTailUserTurns
+      [makeSessionRow({ agentKind: 'antigravity' })], // returned session row
+    );
+
+    await commitRewindAtMessage('sess-1', 'client-id');
+
+    expect(previewRewindFilesMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(executeCodexFileRestorePlanWithThreadRollbackMock).toHaveBeenCalledTimes(1);
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    expect(txCalls).toHaveLength(1);
+    expect(txCalls[0]).toMatchObject({
+      name: 'rewind.commit',
+      args: expect.objectContaining({
+        sessionId: 'sess-1',
+        targetClientId: 'client-id',
+        nativeContextReset: expect.objectContaining({
+          markerContent: expect.stringContaining('first question'),
+        }),
+      }),
+    });
   });
 });

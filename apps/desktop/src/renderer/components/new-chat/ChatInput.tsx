@@ -6917,7 +6917,7 @@ export function ChatInput({
             ? [targetAgentKind]
             : currentModelAgentKind
               ? [currentModelAgentKind]
-              : ['claude-code', 'codex', 'pi'];
+              : ['claude-code', 'codex', 'pi', 'antigravity'];
           for (const kind of kinds) {
             const scoped = resolveProviderModelEfforts({
               providers,
@@ -6928,11 +6928,11 @@ export function ChatInput({
             if (scoped) return scoped;
           }
         }
-        // 镜像（首帧/旧被控端兑底）只聚合 cc/codex，pi 恒查不到——再补三份被控端
-        // 能力缓存清单，避免把 pi 模型误判成空档位「固定档」。
+        // 镜像（首帧/旧被控端兑底）只聚合 cc/codex，pi/antigravity 恒查不到——再补被控端
+        // 能力缓存清单，避免把 pi/antigravity 模型误判成空档位「固定档」。
         const m =
           getModelById(modelId, catalogDeviceId) ??
-          (['cc', 'codex', 'pi'] as const)
+          (['cc', 'codex', 'pi', 'antigravity'] as const)
             .flatMap((vendorKey) => getModelsForVendor(vendorKey, catalogDeviceId))
             .find((candidate) => candidate.id === modelId);
         return { efforts: m?.efforts ?? [], defaultEffort: m?.defaultEffort ?? null };
@@ -6941,7 +6941,7 @@ export function ChatInput({
         ? [targetAgentKind]
         : currentModelAgentKind
           ? [currentModelAgentKind]
-          : ['claude-code', 'codex', 'pi'];
+          : ['claude-code', 'codex', 'pi', 'antigravity'];
       if (providerId) {
         for (const kind of kinds) {
           const scoped = resolveProviderModelEfforts({
