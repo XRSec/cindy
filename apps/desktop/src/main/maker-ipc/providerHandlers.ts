@@ -2163,7 +2163,7 @@ export function registerProviderHandlers(
     return { ok: true };
   });
 
-  const parsePriceTarget = (value: unknown, allowAntigravity = false): ModelPriceOverrideTarget => {
+  const parsePriceTarget = (value: unknown, allowAntigravity = true): ModelPriceOverrideTarget => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throwIpcError('INVALID_PARAMS', 'price override target must be an object');
     }

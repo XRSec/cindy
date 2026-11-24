@@ -4401,6 +4401,38 @@ describe('model price override handlers', () => {
     expect(deps.broadcastPricingChanged).toHaveBeenCalledTimes(1);
   });
 
+  // Unit: real IPC handler (registerProviderHandlers); gap: antigravity target was rejected by parsePriceTarget(allowAntigravity=false);
+  // minimal failing input: { providerId: 'google-antigravity-subscription', agent: 'antigravity', modelId: 'gemini-3.8-flash' }.
+  it('reads, sets, and resets price overrides for antigravity models', async () => {
+    const harness = new IpcHarness();
+    const antigravityTarget = {
+      providerId: 'google-antigravity-subscription',
+      agent: 'antigravity' as const,
+      modelId: 'gemini-3.8-flash',
+    };
+    const deps = makeDeps({
+      listProviders: async () => [
+        catalogView('google-antigravity-subscription', { antigravity: ['gemini-3.8-flash'] }),
+      ],
+    });
+    registerProviderHandlers(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.MODEL_PRICE_OVERRIDE_GET, antigravityTarget);
+    expect(deps.readModelPriceOverride).toHaveBeenCalledWith(antigravityTarget);
+
+    const desired = {
+      currency: 'USD' as const,
+      inputPerMtok: 0.5,
+      outputPerMtok: 3,
+      cacheReadPerMtok: null,
+    };
+    await harness.invoke(MAKER_INVOKE.MODEL_PRICE_OVERRIDE_SET, antigravityTarget, desired);
+    expect(deps.writeModelPriceOverride).toHaveBeenCalledWith(antigravityTarget, desired);
+
+    await harness.invoke(MAKER_INVOKE.MODEL_PRICE_OVERRIDE_RESET, antigravityTarget);
+    expect(deps.clearModelPriceOverride).toHaveBeenCalledWith(antigravityTarget);
+  });
+
   it('rejects unknown models, malformed prices, and XD sale-price overrides', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({

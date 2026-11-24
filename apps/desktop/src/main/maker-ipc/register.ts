@@ -11437,7 +11437,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // GET_CONTEXT_USAGE 的 lazy 分支共用(后者无校正曾是审计实锤缺口)。
   // 权限档同样是会话级设置:forceQueue 入队快照不能锁死排队期间的切档,冷启动必须
   // 再读一次当前落库值,否则降档后仍免确认、升档后仍重复询问。
-  const reconcileCreateOptsAgainstDb = createSessionOptionsReconciler({ log });
+  const reconcileCreateOptsAgainstDb = createSessionOptionsReconciler({
+    log,
+    normalizeEffort: (row) => {
+      const rawEffort = (row.effort ?? undefined) as CreateOpts['effort'];
+      const kind = row.agentKind ? builtinAgentKindOrNull(dbToMakerEngineKind(row.agentKind)) : null;
+      if (!kind || !row.model) return rawEffort;
+      const providerId = row.providerId ?? null;
+      const provider = getActiveCatalog().providers.find((candidate) => candidate.id === providerId);
+      const catalogModel = findCatalogModel(provider, row.model, kind);
+      if (!catalogModel) return rawEffort;
+      return resolveCompatibleSessionRuntimeEffort(catalogModel, (row.effort || null) as Effort | null) ?? undefined;
+    },
+  });
 
   // 冷 Pi 切模核实前的运行时恢复（#5508）：流程在 coldPiRehydration.ts 内，每条失败
   // 路径都带类别；这里只接 DB、工作目录探测与 bootstrap。

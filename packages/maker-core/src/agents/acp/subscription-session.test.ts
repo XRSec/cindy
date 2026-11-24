@@ -1078,4 +1078,119 @@ describe('AntigravityAgent native Cindy contract', () => {
     await handle.close();
   });
 
+  // Unit: real AntigravityAgent.startSession + send + steer; gap: Antigravity hardcoded sameTurnSteer=false and threw ANTIGRAVITY_STEER_NOT_IMPLEMENTED;
+  // minimal failing input: handle.steer({ type: 'user', content: 'follow-up' }) during an in-flight session/prompt.
+  it('steers an in-flight turn by superseding session/prompt, preserving one Cindy turn and summing usage, while rejecting idle or rejected steers cleanly', async () => {
+    const received: Array<(line: string) => void> = [];
+    let activePromptId: number | undefined;
+    let rejectNextSteer = false;
+    const notify = (update: Record<string, unknown>) => {
+      for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer', update } }));
+    };
+    const reply = (id: number, result?: Record<string, unknown>, error?: Record<string, unknown>) => {
+      for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id, ...(error ? { error } : { result }) }));
+    };
+    const transport: AcpTransport = {
+      onLine: fn => { received.push(fn); return () => {}; },
+      onClose: () => () => {},
+      close: async () => {},
+      write: line => {
+        const req = JSON.parse(line) as { id?: number; method: string; params?: Record<string, unknown> };
+        if (req.id === undefined) return;
+        if (req.method === 'initialize') {
+          queueMicrotask(() => reply(req.id!, {
+            protocolVersion: 1,
+            agentInfo: { name: 'Antigravity ACP Server', version: '1.5.16' },
+            agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, _meta: { antigravity: { systemPrompt: { append: true } } } },
+            authMethods: [{ id: 'oauth-personal' }],
+          }));
+          return;
+        }
+        if (req.method === 'authenticate') {
+          queueMicrotask(() => reply(req.id!, {}));
+          return;
+        }
+        if (req.method === 'session/new') {
+          queueMicrotask(() => reply(req.id!, {
+            sessionId: 'sess-steer',
+            configOptions: [{ id: 'model', category: 'model', currentValue: 'gemini-4-carbon', options: [{ value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }] }],
+            _meta: { antigravity: { tier: { id: 'g1-pro-tier', name: 'Google AI Pro' } } },
+          }));
+          return;
+        }
+        if (req.method === 'session/prompt') {
+          if (activePromptId === undefined) {
+            activePromptId = req.id;
+            queueMicrotask(() => notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First part. ' } }));
+            return;
+          }
+          if (rejectNextSteer) {
+            rejectNextSteer = false;
+            queueMicrotask(() => reply(req.id!, undefined, { code: -32603, message: 'the running prompt is waiting for a permission or question answer' }));
+            return;
+          }
+          // Second session/prompt supersedes the active prompt (which resolves with end_turn + usage so far)
+          const supersededId = activePromptId;
+          activePromptId = req.id;
+          queueMicrotask(() => {
+            reply(supersededId, { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 20 } });
+            notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Steered answer.' } });
+            activePromptId = undefined;
+            reply(req.id!, { stopReason: 'end_turn', usage: { inputTokens: 150, outputTokens: 30 } });
+          });
+          return;
+        }
+        queueMicrotask(() => reply(req.id!, {}));
+      },
+    };
+
+    const agent = new AntigravityAgent({
+      binaryPath: '/official/agy',
+      runtimeConfig: {},
+      logger: createConsoleLogger('test'),
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+    }, {
+      connect: async () => ({ transport, assertSubscriptionOnly: async () => {}, assertGenerationAllowed: async () => {} }),
+      assertGenerationAllowed: async () => {},
+      modelsChanged: vi.fn(),
+    });
+
+    expect(agent.capabilities.sameTurnSteer.supported).toBe(true);
+    const handle = await agent.startSession({ model: 'gemini-4-carbon', providerId: 'google-antigravity-subscription', workingDir: '/workspace' });
+    await expect(handle.steer!({ type: 'user', content: 'too early' })).rejects.toThrow(/NO_ACTIVE_TURN/);
+
+    const events: Array<{ type: string; data: unknown }> = [];
+    const draining = (async () => {
+      for await (const ev of handle.events()) {
+        events.push({ type: ev.type, data: ev.data });
+        if (ev.type === 'done' || ev.type === 'error') break;
+      }
+    })();
+
+    await handle.send({ type: 'user', content: 'initial prompt' });
+    await new Promise(r => setTimeout(r, 5));
+
+    // Rejected steer keeps the running turn alive without emitting done/error
+    rejectNextSteer = true;
+    await expect(handle.steer!({ type: 'user', content: 'blocked steer' })).rejects.toThrow('ACP 请求失败 (-32603)');
+    expect(handle.isTurnRunning?.()).toBe(true);
+
+    // Accepted steer supersedes leg 1, flushes prior text, and finishes as a single turn with combined usage
+    await handle.steer!({ type: 'user', content: 'actual steer' });
+    await draining;
+
+    const doneEvents = events.filter(e => e.type === 'done');
+    expect(doneEvents).toHaveLength(1);
+    expect(doneEvents[0]?.data).toMatchObject({
+      status: 'completed',
+      result: 'Steered answer.',
+      usage: { inputTokens: 250, outputTokens: 50, tokenUsage: 300 },
+    });
+    const finalTexts = events
+      .filter(e => e.type === 'text' && (e.data as { isFinal?: boolean }).isFinal === true)
+      .map(e => (e.data as { text: string }).text);
+    expect(finalTexts).toEqual(['First part. ', 'Steered answer.']);
+    await handle.close();
+  });
+
 });

@@ -28,7 +28,8 @@ export class AcpSubscriptionSession {
   private authenticated = false;
   private sessionId: string | undefined;
   private capabilities: AcpRecord = {};
-  private busy = false;
+  private activePrompts = 0;
+  private get busy(): boolean { return this.activePrompts > 0; }
   private ready = false;
   private cancelEpoch = 0;
   private permissions = new Set<AbortController>();
@@ -237,8 +238,16 @@ export class AcpSubscriptionSession {
     content: string | AcpRecord[],
     signal?: AbortSignal,
     lifecycle?: { beforeSend?(): void; sent(): void; response(outcome: AcpResponse): void },
+    opts?: { steer?: boolean },
   ): Promise<{ completion: Promise<AcpRecord> }> {
-    if (!this.ready || !this.authenticated || !this.sessionId || this.busy) throw new AcpError(-32000);
+    const steer = opts?.steer === true;
+    if (!this.ready || !this.authenticated || !this.sessionId) throw new AcpError(-32000);
+    if (steer) {
+      if (!this.busy) throw new Error('[NO_ACTIVE_TURN] No active Antigravity turn to steer');
+      if (this.permissions.size > 0) throw new Error('Antigravity turn is waiting for permission approval');
+    } else if (this.busy) {
+      throw new AcpError(-32000);
+    }
     const epoch = this.cancelEpoch;
     signal?.throwIfAborted();
     await this.options.assertSubscriptionOnly();
@@ -246,8 +255,13 @@ export class AcpSubscriptionSession {
     if (!this.ready || epoch !== this.cancelEpoch) throw new Error('ANTIGRAVITY_CANCELLED_BEFORE_DISPATCH');
     // Preflight must not block a real user prompt from superseding an idle wake.
     lifecycle?.beforeSend?.();
-    if (this.busy) throw new AcpError(-32000);
-    this.busy = true;
+    if (steer) {
+      if (!this.busy) throw new Error('[NO_ACTIVE_TURN] No active Antigravity turn to steer');
+      if (this.permissions.size > 0) throw new Error('Antigravity turn is waiting for permission approval');
+    } else if (this.busy) {
+      throw new AcpError(-32000);
+    }
+    this.activePrompts++;
     try {
       let sent = false;
       const completion = this.client.request(
@@ -261,8 +275,8 @@ export class AcpSubscriptionSession {
         },
       );
       if (!sent) await completion; // A transport rejection is not an accepted provider turn.
-      return { completion: completion.finally(() => { this.busy = false; }) };
-    } catch (error) { this.busy = false; throw error; }
+      return { completion: completion.finally(() => { this.activePrompts = Math.max(0, this.activePrompts - 1); }) };
+    } catch (error) { this.activePrompts = Math.max(0, this.activePrompts - 1); throw error; }
   }
   async prompt(text: string, signal?: AbortSignal): Promise<AcpRecord> {
     return (await this.dispatchPrompt(text, signal)).completion;

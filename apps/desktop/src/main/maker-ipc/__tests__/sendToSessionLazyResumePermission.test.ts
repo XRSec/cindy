@@ -882,6 +882,31 @@ describe('queued cold start keeps the persisted Plan', () => {
     await reconcile('child', co);
     expect(co).toMatchObject({ permissionMode: 'auto', planMode: planModeEnabled });
   });
+
+  // Unit: real createSessionOptionsReconciler; gap: fixed-effort model switch leaves historical effort in SQLite,
+  // which must be normalized away before lazy-create; minimal failing input: row.model='gemini-pro-orchestrator', row.effort='medium'.
+  it('clears stale DB effort via normalizeEffort when reconciling a fixed-effort model', async () => {
+    const reconcile = createSessionOptionsReconciler({
+      log: { warn() {} },
+      readSession: async () => ({
+        agentKind: 'antigravity',
+        model: 'gemini-pro-orchestrator',
+        sdkSessionId: null,
+        providerId: 'google-antigravity-subscription',
+        effort: 'medium',
+        fastMode: false,
+        permissionMode: 'auto',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+      }),
+      normalizeEffort: (row) => (row.model === 'gemini-pro-orchestrator' ? undefined : (row.effort ?? undefined) as MakerSessionCreateOpts['effort']),
+    });
+    const co = { agentKind: 'antigravity', workingDir: '/workspace', model: 'gemini-3.8-flash', effort: 'medium' } as unknown as MakerSessionCreateOpts;
+    await reconcile('orch-1', co);
+    expect(co.model).toBe('gemini-pro-orchestrator');
+    expect(co.effort).toBeUndefined();
+  });
 });
 
 // #10692, guard-tier wiring: the real shared send preparation must pass the same
