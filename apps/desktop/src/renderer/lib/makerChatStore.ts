@@ -6783,9 +6783,29 @@ export function handleStreamEvent(
       });
 
       const terminalData = event.data as
-        | { cancelled?: unknown; reason?: unknown; plan?: unknown; raw?: { id?: unknown; status?: unknown } }
+        | {
+            cancelled?: unknown;
+            reason?: unknown;
+            plan?: unknown;
+            raw?: { id?: unknown; status?: unknown };
+            usage?: { tokenUsage?: unknown; contextTokens?: unknown; contextWindow?: unknown };
+          }
         | null
         | undefined;
+      const doneUsage = terminalData?.usage;
+      const doneTokenUsage =
+        typeof doneUsage?.tokenUsage === 'number' &&
+        Number.isFinite(doneUsage.tokenUsage) &&
+        doneUsage.tokenUsage > 0
+          ? doneUsage.tokenUsage
+          : undefined;
+      const doneHasContextSnapshot =
+        typeof doneUsage?.contextWindow === 'number' &&
+        Number.isFinite(doneUsage.contextWindow) &&
+        doneUsage.contextWindow > 0 &&
+        typeof doneUsage?.contextTokens === 'number' &&
+        Number.isFinite(doneUsage.contextTokens) &&
+        doneUsage.contextTokens >= 0;
       const terminalTurnId = typeof terminalData?.raw?.id === 'string' ? terminalData.raw.id : null;
       const terminalTurnStatus =
         typeof terminalData?.raw?.status === 'string' ? terminalData.raw.status : null;
@@ -6849,6 +6869,14 @@ export function handleStreamEvent(
         turnStoppedByUser: state.turnStoppedByUser || terminalCancelled,
         agentStatus: {
           ...state.agentStatus,
+          ...(doneTokenUsage !== undefined ? { tokenUsage: doneTokenUsage } : {}),
+          ...(doneHasContextSnapshot
+            ? {
+                contextTokens: doneUsage!.contextTokens as number,
+                contextWindow: doneUsage!.contextWindow as number,
+                contextWindowFromRuntime: true,
+              }
+            : {}),
           isRunning: false,
           startedAt: null,
           ...stoppedTurnClock(state.agentStatus),

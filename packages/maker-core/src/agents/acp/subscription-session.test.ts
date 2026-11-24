@@ -1084,6 +1084,8 @@ describe('AntigravityAgent native Cindy contract', () => {
     const received: Array<(line: string) => void> = [];
     let activePromptId: number | undefined;
     let rejectNextSteer = false;
+    let resolveFirstPrompt!: () => void;
+    const firstPromptDispatched = new Promise<void>(resolve => { resolveFirstPrompt = resolve; });
     const notify = (update: Record<string, unknown>) => {
       for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer', update } }));
     };
@@ -1121,7 +1123,10 @@ describe('AntigravityAgent native Cindy contract', () => {
         if (req.method === 'session/prompt') {
           if (activePromptId === undefined) {
             activePromptId = req.id;
-            queueMicrotask(() => notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First part. ' } }));
+            queueMicrotask(() => {
+              notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First part. ' } });
+              resolveFirstPrompt();
+            });
             return;
           }
           if (rejectNextSteer) {
@@ -1168,7 +1173,7 @@ describe('AntigravityAgent native Cindy contract', () => {
     })();
 
     await handle.send({ type: 'user', content: 'initial prompt' });
-    await new Promise(r => setTimeout(r, 5));
+    await firstPromptDispatched;
 
     // Rejected steer keeps the running turn alive without emitting done/error
     rejectNextSteer = true;
@@ -1191,6 +1196,157 @@ describe('AntigravityAgent native Cindy contract', () => {
       .map(e => (e.data as { text: string }).text);
     expect(finalTexts).toEqual(['First part. ', 'Steered answer.']);
     await handle.close();
+  });
+
+  // Unit: real AntigravityAgent.startSession + send + steer + MCP tool_call/request_permission;
+  // gap: steer blocked waiting for leg 1 during slow tool calls, and agy MCP tool calls (mcp_<srv>_<tool> / call_mcp_tool) stayed unnormalized with synthetic toolSummary;
+  // minimal failing input: steer while leg 1 settles 120ms later + tool_call name="mcp_cindy_helper_list_tools" with toolSummary.
+  it('resolves steer within grace window during long-running leg and normalizes direct and call_mcp_tool Cindy MCP calls', async () => {
+    vi.useFakeTimers();
+    try {
+      const received: Array<(line: string) => void> = [];
+      const promptIds: number[] = [];
+      let resolveFirstLegTools!: () => void;
+      const firstLegToolsEmitted = new Promise<void>(resolve => { resolveFirstLegTools = resolve; });
+      const notify = (update: Record<string, unknown>) => {
+        for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-mcp', update } }));
+      };
+      const reply = (id: number, result?: Record<string, unknown>) => {
+        for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      };
+      const transport: AcpTransport = {
+        onLine: fn => { received.push(fn); return () => {}; },
+        onClose: () => () => {},
+        close: async () => {},
+        write: line => {
+          const req = JSON.parse(line) as { id?: number; method: string };
+          if (req.id === undefined) return;
+          if (req.method === 'initialize') {
+            queueMicrotask(() => reply(req.id!, {
+              protocolVersion: 1,
+              agentInfo: { name: 'Antigravity ACP Server', version: '1.5.16' },
+              agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+              authMethods: [{ id: 'oauth-personal' }],
+            }));
+            return;
+          }
+          if (req.method === 'authenticate') { queueMicrotask(() => reply(req.id!, {})); return; }
+          if (req.method === 'session/new') {
+            queueMicrotask(() => reply(req.id!, {
+              sessionId: 'sess-mcp',
+              configOptions: [{ id: 'model', category: 'model', currentValue: 'gemini-4-carbon', options: [{ value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }] }],
+              _meta: { antigravity: { tier: { id: 'g1-pro-tier', name: 'Google AI Pro' } } },
+            }));
+            return;
+          }
+          if (req.method === 'session/prompt') {
+            promptIds.push(req.id);
+            if (promptIds.length === 1) {
+              queueMicrotask(() => {
+                notify({
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'tc_direct',
+                  name: 'mcp_cindy_helper_list_tools',
+                  title: 'List helper tools',
+                  rawInput: { category: 'github', toolSummary: 'List helper tools' },
+                });
+                notify({
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'tc_nested',
+                  name: 'call_mcp_tool',
+                  title: 'Call helper tool',
+                  rawInput: {
+                    ServerName: 'cindy_helper',
+                    ToolName: 'call_tool',
+                    Arguments: { name: 'get_capabilities', args: {} },
+                    toolSummary: 'Check capabilities',
+                  },
+                });
+                resolveFirstLegTools();
+              });
+              return;
+            }
+            // Leg 1 settles AFTER the 80ms grace window (at 120ms), followed by leg 2 at 140ms
+            setTimeout(() => {
+              reply(promptIds[0]!, { stopReason: 'end_turn', usage: { inputTokens: 80, outputTokens: 20 } });
+            }, 120);
+            setTimeout(() => {
+              notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final after delayed leg.' } });
+              reply(req.id!, { stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 30 } });
+            }, 140);
+            return;
+          }
+          queueMicrotask(() => reply(req.id!, {}));
+        },
+      };
+
+      const agent = new AntigravityAgent({
+        binaryPath: '/official/agy',
+        runtimeConfig: {},
+        logger: createConsoleLogger('test'),
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      }, {
+        connect: async () => ({
+          transport,
+          mcpServers: [{ name: 'cindy_helper', command: 'node', args: [] }],
+          assertSubscriptionOnly: async () => {},
+          assertGenerationAllowed: async () => {},
+        }),
+        assertGenerationAllowed: async () => {},
+        modelsChanged: vi.fn(),
+      });
+
+      const handle = await agent.startSession({ model: 'gemini-4-carbon', providerId: 'google-antigravity-subscription', workingDir: '/workspace' });
+      const events: Array<{ type: string; data: unknown; nativeToolName?: string }> = [];
+      const draining = (async () => {
+        for await (const ev of handle.events()) {
+          events.push({ type: ev.type, data: ev.data, nativeToolName: ev[ANTIGRAVITY_NATIVE_TOOL_NAME] });
+          if (ev.type === 'done' || ev.type === 'error') break;
+        }
+      })();
+
+      await handle.send({ type: 'user', content: 'run tools' });
+      await firstLegToolsEmitted;
+
+      let steerSettled = false;
+      const steerPromise = handle.steer!({ type: 'user', content: 'steer while tool is still running' }).then(() => {
+        steerSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(79);
+      expect(steerSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await steerPromise;
+      expect(steerSettled).toBe(true);
+      expect(handle.isTurnRunning?.()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(70);
+      await draining;
+
+      const toolUseEvents = events.filter(e => e.type === 'tool_use').map(e => ({
+        data: e.data as { toolUseId: string; toolName: string; input: Record<string, unknown> },
+        nativeToolName: e.nativeToolName,
+      }));
+      expect(toolUseEvents).toEqual([
+        {
+          data: { toolUseId: 'tc_direct', toolName: 'mcp__cindy_helper__list_tools', input: { category: 'github' } },
+          nativeToolName: 'mcp_cindy_helper_list_tools',
+        },
+        {
+          data: { toolUseId: 'tc_nested', toolName: 'mcp__cindy_helper__call_tool', input: { name: 'get_capabilities', args: {} } },
+          nativeToolName: 'call_mcp_tool',
+        },
+      ]);
+      const doneEvents = events.filter(e => e.type === 'done');
+      expect(doneEvents).toHaveLength(1);
+      expect(doneEvents[0]?.data).toMatchObject({
+        status: 'completed',
+        result: 'Final after delayed leg.',
+        usage: { inputTokens: 200, outputTokens: 50, tokenUsage: 250 },
+      });
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });

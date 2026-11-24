@@ -2,6 +2,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GoogleSubscriptionUsageChip, GOOGLE_QUOTA_GUIDE } from '../GoogleSubscriptionUsageChip';
+import { TodaySpendChip } from '../TodaySpendChip';
+import { ChatDisplaySnapshotProvider } from '@/components/chat/ChatDisplaySnapshotContext';
+import { EMPTY_SESSION_STATE, handleStreamEvent } from '@/lib/makerChatStore';
 import en from '@/i18n/locales/en/common.json';
 import { registerStatusBarCard, resetStatusBarCardsForTest } from '@/lib/statusBarCards';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -9,13 +12,16 @@ import type { AntigravityAccountsView } from '../../../../shared/antigravityAcco
 
 const { openExternal } = vi.hoisted(() => ({ openExternal: vi.fn(async () => {}) }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [{ id: 'google-antigravity-subscription', access: { kind: 'subscription', product: 'Google AI Pro' } }] }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({
-  i18n: { language: 'en', resolvedLanguage: 'en' },
-  t: (key: string, values?: Record<string, string | number>) => {
-    const text = key.split('.').reduce((value: any, part) => value?.[part], en) ?? key;
-    return text.replace(/{{(\w+)}}/g, (_: string, name: string) => String(values?.[name] ?? ''));
-  },
-}) }));
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
+  useTranslation: () => ({
+    i18n: { language: 'en', resolvedLanguage: 'en' },
+    t: (key: string, values?: Record<string, string | number>) => {
+      const text = key.split('.').reduce((value: any, part) => value?.[part], en) ?? key;
+      return text.replace(/{{(\w+)}}/g, (_: string, name: string) => String(values?.[name] ?? ''));
+    },
+  }),
+}));
 
 afterEach(() => { cleanup(); setDataOwnerGeneration(null, 0); resetStatusBarCardsForTest(); vi.clearAllMocks(); });
 
@@ -106,5 +112,75 @@ describe('Google usage presentation', () => {
     act(() => other.request());
     expect(screen.queryByText('Account quota is currently unavailable')).toBeNull();
     other.unregister();
+  });
+
+  // Renderer unit: real handleStreamEvent('done') + TodaySpendChip(vendorKey='antigravity');
+  // gap: Antigravity emits turn usage on 'done' rather than 'status', leaving agentStatus.tokenUsage=0, and reloading/starting a turn reset tokenUsage to 0;
+  // minimal failing input: 'done' event with usage.tokenUsage=4321 or session history message with turnUsageDetails.totalTokens=8900 when turnTokens=0.
+  it('populates last-turn tokens from Antigravity done usage and falls back to persisted turnUsageDetails across reloads', () => {
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { openExternal } });
+    const afterDone = handleStreamEvent(EMPTY_SESSION_STATE, {
+      sessionId: 's-agy-live',
+      source: 'antigravity',
+      type: 'done',
+      data: {
+        status: 'completed',
+        usage: { tokenUsage: 4321, contextTokens: 164800, contextWindow: 1048576 },
+      },
+    });
+    expect(afterDone.agentStatus.tokenUsage).toBe(4321);
+    expect(afterDone.agentStatus.contextTokens).toBe(164800);
+    expect(afterDone.agentStatus.contextWindow).toBe(1048576);
+    expect(afterDone.agentStatus.contextWindowFromRuntime).toBe(true);
+
+    const liveView = render(
+      <TodaySpendChip
+        vendorKey="antigravity"
+        providerId="google-antigravity-subscription"
+        sessionId="s-agy-live"
+        contextUsage={{ used: afterDone.agentStatus.contextTokens, size: afterDone.agentStatus.contextWindow }}
+        turnTokens={afterDone.agentStatus.tokenUsage}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Google usage' }));
+    expect(screen.getByText('164.8k / 1.0M')).toBeTruthy();
+    expect(screen.getByText('4.3k')).toBeTruthy();
+    liveView.unmount();
+
+    render(
+      <ChatDisplaySnapshotProvider
+        value={{
+          sessionId: 's-agy-reloaded',
+          historyLoaded: true,
+          hasMoreMessages: false,
+          chatRealtime: true,
+          messages: [{
+            id: 'm1',
+            clientId: 'm1',
+            role: 'assistant',
+            content: 'Done.',
+            turnUsageDetails: {
+              inputTokens: 8000,
+              outputTokens: 900,
+              cacheReadTokens: 0,
+              cacheCreateTokens: 0,
+              totalTokens: 8900,
+              cacheHitRate: 0,
+            },
+          }],
+        }}
+      >
+        <TodaySpendChip
+          vendorKey="antigravity"
+          providerId="google-antigravity-subscription"
+          sessionId="s-agy-reloaded"
+          contextUsage={{ used: 164800, size: 1048576 }}
+          turnTokens={0}
+        />
+      </ChatDisplaySnapshotProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Google usage' }));
+    expect(screen.getByText('8.9k')).toBeTruthy();
+    expect(screen.queryByText('Unavailable')).toBeNull();
   });
 });

@@ -917,12 +917,22 @@ interface TodaySpendChipProps {
   usageAccount?: UsageAccountLocation;
 }
 
+function AntigravityTodaySpendChip(props: TodaySpendChipProps) {
+  const latestTurnUsage = useLatestTurnUsageSummary(props.sessionId);
+  const location = props.usageAccount ?? TASK_USAGE_ACCOUNT;
+  const readLocalQuota = !props.remoteHostId &&
+    (location.kind === 'local' || (location.kind === 'task' && !props.deviceLinkDeviceId));
+  const persistedTurnTokens = latestTurnUsage?.details.totalTokens;
+  const turnTokens =
+    typeof props.turnTokens === 'number' && Number.isFinite(props.turnTokens) && props.turnTokens > 0
+      ? props.turnTokens
+      : persistedTurnTokens;
+  return <GoogleSubscriptionUsageChip context={props.contextUsage} turnTokens={turnTokens} readLocalQuota={readLocalQuota} />;
+}
+
 export function TodaySpendChip(props: TodaySpendChipProps) {
   if (props.vendorKey === 'antigravity' && props.providerId === ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID) {
-    const location = props.usageAccount ?? TASK_USAGE_ACCOUNT;
-    const readLocalQuota = !props.remoteHostId &&
-      (location.kind === 'local' || (location.kind === 'task' && !props.deviceLinkDeviceId));
-    return <GoogleSubscriptionUsageChip context={props.contextUsage} turnTokens={props.turnTokens} readLocalQuota={readLocalQuota} />;
+    return <AntigravityTodaySpendChip {...props} />;
   }
   return <LegacyTodaySpendChip {...props} />;
 }

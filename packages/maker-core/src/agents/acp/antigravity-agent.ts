@@ -389,6 +389,72 @@ export class AntigravityAgent extends BaseAgent {
     let cancelTurn: (() => void) | undefined;
     const openTools = new Map<string, OpenAntigravityTool>();
     const settledTools = new Map<string, { background: boolean; awaitingOutput: boolean }>();
+    const seenMcpTools = new Map<string, { mcpName: string; sourceName: string | undefined }>();
+    const mcpServerNames = (current: typeof connection): string[] =>
+      (current.mcpServers ?? [])
+        .map(server => (typeof server.name === 'string' ? server.name : ''))
+        .filter(Boolean);
+    const normalizeAntigravityMcpTool = (
+      rawName: string | undefined,
+      rawInput: unknown,
+      serverNames: readonly string[],
+      toolCallId?: string,
+    ): { mcpName: string; input: AcpRecord } | null => {
+      const inputObj = record(rawInput);
+      let known = toolCallId ? seenMcpTools.get(toolCallId) : undefined;
+      const name = rawName ?? known?.sourceName;
+      const nested =
+        typeof inputObj.ServerName === 'string' &&
+        typeof inputObj.ToolName === 'string' &&
+        name === 'call_mcp_tool' &&
+        serverNames.includes(inputObj.ServerName)
+          ? { server: inputObj.ServerName, tool: inputObj.ToolName }
+          : null;
+      let direct: { server: string; tool: string } | null = null;
+      if (!nested && typeof name === 'string' && name.startsWith('mcp_')) {
+        for (const server of serverNames) {
+          const prefix = `mcp_${server.replace(/[^A-Za-z0-9_]/g, '_')}_`;
+          if (name.startsWith(prefix) && name.length > prefix.length && (!direct || server.length > direct.server.length)) {
+            direct = { server, tool: name.slice(prefix.length) };
+          }
+        }
+      }
+      const matched = nested ?? direct;
+      if (matched) {
+        known = { mcpName: `mcp__${matched.server}__${matched.tool}`, sourceName: name };
+        if (toolCallId) {
+          if (seenMcpTools.size >= RECENT_TOOL_RESULTS_LIMIT && !seenMcpTools.has(toolCallId)) {
+            const oldest = seenMcpTools.keys().next().value;
+            if (oldest !== undefined) seenMcpTools.delete(oldest);
+          }
+          seenMcpTools.set(toolCallId, known);
+        }
+      }
+      if (!known || (rawName !== undefined && rawName !== known.sourceName)) return null;
+      if (nested) {
+        const argsVal = inputObj.Arguments;
+        if (argsVal !== null && typeof argsVal === 'object' && !Array.isArray(argsVal)) {
+          return { mcpName: known.mcpName, input: argsVal as AcpRecord };
+        }
+        if (typeof argsVal === 'string' && argsVal.trim()) {
+          try {
+            const parsed = JSON.parse(argsVal) as unknown;
+            return {
+              mcpName: known.mcpName,
+              input: parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as AcpRecord) : { value: parsed },
+            };
+          } catch {
+            return { mcpName: known.mcpName, input: { value: argsVal } };
+          }
+        }
+        return { mcpName: known.mcpName, input: {} };
+      }
+      if (direct) {
+        const { toolSummary: _summary, ...rest } = inputObj;
+        return { mcpName: known.mcpName, input: rest };
+      }
+      return { mcpName: known.mcpName, input: inputObj };
+    };
     const watchedCommandCalls = new Set<string>();
     let stopWatchingCommandExits: (() => void) | undefined;
     let commandWake: CommandWake | undefined;
@@ -578,10 +644,16 @@ export class AntigravityAgent extends BaseAgent {
               emit('text', { text: currentText, isFinal: true, isFullText: true });
               currentText = '';
             }
-            const content = {
-              toolName: acpToolDisplayName({ ...tool, kind: tool.kind ?? 'Antigravity' }),
-              input: type === 'tool_call' || tool.title || tool.name ? record(tool.rawInput) : {},
-            };
+            const mcpTool = normalizeAntigravityMcpTool(tool.name, tool.rawInput, mcpServerNames(current), toolUseId);
+            const content = mcpTool
+              ? {
+                  toolName: mcpTool.mcpName,
+                  input: type === 'tool_call' || tool.title || tool.name ? mcpTool.input : {},
+                }
+              : {
+                  toolName: acpToolDisplayName({ ...tool, kind: tool.kind ?? 'Antigravity' }),
+                  input: type === 'tool_call' || tool.title || tool.name ? record(tool.rawInput) : {},
+                };
             call = { background };
             openTools.set(toolUseId, call);
             emit('tool_use', { toolUseId, ...parseMessageToolUse({ role: 'tool_use', toolUseId, content }) }, background, tool.name);
@@ -618,13 +690,20 @@ export class AntigravityAgent extends BaseAgent {
         const metadata = (securityWarning || isInteraction)
           ? { ...(securityWarning ? { securityWarning } : {}), ...(isInteraction ? { isInteraction: true } : {}) }
           : undefined;
+        const toolCallId = typeof input.toolCallId === 'string' ? input.toolCallId : undefined;
+        const mcpTool = normalizeAntigravityMcpTool(
+          typeof input.name === 'string' ? input.name : undefined,
+          input.rawInput,
+          mcpServerNames(current),
+          toolCallId,
+        );
         const decision = await resolver({
           kind: 'permission',
           requestId: `acp-${String(input.toolCallId)}`,
           toolUseId: String(input.toolCallId),
-          toolName: String(input.title ?? input.kind ?? 'Antigravity'),
-          input: record(input.rawInput),
-          title: String(input.title ?? 'Antigravity'),
+          toolName: mcpTool ? mcpTool.mcpName : String(input.title ?? input.kind ?? 'Antigravity'),
+          input: mcpTool ? mcpTool.input : record(input.rawInput),
+          title: mcpTool ? mcpTool.mcpName : String(input.title ?? 'Antigravity'),
           ...(securityWarning ? { description: securityWarning } : {}),
           ...(metadata ? { metadata } : {}),
         }, signal);
@@ -739,13 +818,16 @@ export class AntigravityAgent extends BaseAgent {
       wake?: CommandWake;
       cancelledByCaller: boolean;
       settled: boolean;
-      activeLegId: number;
+      pendingLegs: number;
+      latestLegId: number;
+      latestOutcome?: AcpResponse;
       nextLegId: number;
       settledLegs: Set<number>;
       accumulatedUsage: TurnUsageTotals;
       steerInFlight: boolean;
       pendingSteer?: {
         legId: number;
+        previousLatestLegId: number;
         accept(): void;
         reject(error: Error): void;
       };
@@ -797,7 +879,8 @@ export class AntigravityAgent extends BaseAgent {
         wake,
         cancelledByCaller: false,
         settled: false,
-        activeLegId: 1,
+        pendingLegs: 1,
+        latestLegId: 1,
         nextLegId: 1,
         settledLegs: new Set<number>(),
         accumulatedUsage: {},
@@ -873,9 +956,7 @@ export class AntigravityAgent extends BaseAgent {
           emit('error', { message: 'Antigravity 拒绝了本次请求（refusal），请检查提示词或订阅状态。', isTerminal: true });
           return;
         }
-        const mergedUsage = 'result' in outcome
-          ? mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(result))
-          : turn.accumulatedUsage;
+        const mergedUsage = turn.accumulatedUsage;
         if (mergedUsage.totalTokens !== undefined) usage = { ...usage, tokenUsage: mergedUsage.totalTokens };
         if (mergedUsage.inputTokens !== undefined) usage = { ...usage, inputTokens: mergedUsage.inputTokens };
         if (mergedUsage.outputTokens !== undefined) usage = { ...usage, outputTokens: mergedUsage.outputTokens };
@@ -894,44 +975,49 @@ export class AntigravityAgent extends BaseAgent {
       turn.settleLeg = (legId: number, outcome: AcpResponse) => {
         if (turn.settled || turn.settledLegs.has(legId)) return;
         turn.settledLegs.add(legId);
+        turn.pendingLegs = Math.max(0, turn.pendingLegs - 1);
         const pending = turn.pendingSteer;
         if (pending) {
-          if (legId === turn.activeLegId) {
-            if ('result' in outcome && !turn.cancelledByCaller && outcome.result.stopReason !== 'cancelled') {
-              // Antigravity ACP steers a running turn by sending another session/prompt:
-              // the superseded prompt resolves as end_turn with usage so far while the
-              // new prompt continues streaming the same Cindy turn.
-              turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
-              turn.activeLegId = pending.legId;
-              turn.pendingSteer = undefined;
-              pending.accept();
-              return;
-            }
-            turn.pendingSteer = undefined;
-            const reason = 'error' in outcome ? outcome.error.message : 'turn cancelled';
-            pending.reject(new Error(`Antigravity steer delivery uncertain: ${reason}`));
-            finish(outcome);
-            return;
-          }
           if (legId === pending.legId) {
             turn.pendingSteer = undefined;
-            if ('result' in outcome && !turn.cancelledByCaller && outcome.result.stopReason !== 'cancelled') {
-              turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
-              pending.accept();
+            if ('error' in outcome) {
+              if (turn.pendingLegs > 0) turn.latestLegId = pending.previousLatestLegId;
+              else turn.latestOutcome = outcome;
+              const err = outcome.error;
+              const uncertain = err instanceof AcpError && (err.code === -32001 || err.code === -32002);
+              pending.reject(uncertain ? new Error(`Antigravity steer delivery uncertain: ${err.message}`) : err);
+              if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
               return;
             }
-            if ('result' in outcome) {
+            turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
+            if (legId === turn.latestLegId) turn.latestOutcome = outcome;
+            if (turn.cancelledByCaller || outcome.result.stopReason === 'cancelled') {
               pending.reject(new Error('Antigravity steer delivery uncertain: turn cancelled'));
-              return;
+            } else {
+              pending.accept();
             }
-            const err = outcome.error;
-            const uncertain = err instanceof AcpError && (err.code === -32001 || err.code === -32002);
-            pending.reject(uncertain ? new Error(`Antigravity steer delivery uncertain: ${err.message}`) : err);
+            if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
             return;
           }
+          if ('result' in outcome && !turn.cancelledByCaller && outcome.result.stopReason !== 'cancelled') {
+            turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
+            turn.pendingSteer = undefined;
+            pending.accept();
+            if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
+            return;
+          }
+          turn.pendingSteer = undefined;
+          const reason = 'error' in outcome ? outcome.error.message : 'turn cancelled';
+          pending.reject(new Error(`Antigravity steer delivery uncertain: ${reason}`));
+          if (legId === turn.latestLegId) turn.latestOutcome = outcome;
+          if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
+          return;
         }
-        if (legId !== turn.activeLegId) return;
-        finish(outcome);
+        if ('result' in outcome) {
+          turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
+        }
+        if (legId === turn.latestLegId) turn.latestOutcome = outcome;
+        if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
       };
       try {
         sendOpts?.signal?.throwIfAborted(); controller.signal.throwIfAborted();
@@ -1004,12 +1090,15 @@ export class AntigravityAgent extends BaseAgent {
         rejectSteer = reject;
       });
       try {
+        const previousLatestLegId = turn.latestLegId;
         const dispatched = await session.dispatchPrompt(
           content,
           turn.controller.signal,
           {
             sent() {
-              turn.pendingSteer = { legId, accept: acceptSteer, reject: rejectSteer };
+              turn.pendingLegs++;
+              turn.latestLegId = legId;
+              turn.pendingSteer = { legId, previousLatestLegId, accept: acceptSteer, reject: rejectSteer };
               turn.epoch = inputEpoch;
               turn.wake = undefined;
               if (currentText) {
@@ -1024,7 +1113,21 @@ export class AntigravityAgent extends BaseAgent {
         void dispatched.completion.catch(error => {
           turn.settleLeg(legId, { error: error instanceof Error ? error : new Error('ACP 请求失败') });
         });
-        await handoff;
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            handoff,
+            new Promise<void>(resolve => {
+              graceTimer = setTimeout(() => {
+                if (turn.pendingSteer?.legId === legId) turn.pendingSteer = undefined;
+                resolve();
+              }, 80);
+              graceTimer.unref?.();
+            }),
+          ]);
+        } finally {
+          if (graceTimer) clearTimeout(graceTimer);
+        }
       } finally {
         turn.steerInFlight = false;
       }
