@@ -8,6 +8,7 @@
 
 import type { BotProfile } from './botStore';
 import type { RemoteBot } from './remoteBotRoster';
+import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
 
 /** The durable registry has exactly one canonical link; kind is only presentation. */
 export function canonicalBotSession<T extends { role?: unknown }>(bot: { sessions: readonly T[] }): T | undefined {
@@ -52,6 +53,18 @@ export function botRouteForOwnedSession(
   const canonicalSessionId = canonicalBotSession(bot)?.id;
   // Keep the original id even if the cached link becomes history before the click lands.
   if (canonicalSessionId === sessionId) return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
+  const threadSession = bot.sessions.find((session) => session.id === sessionId);
+  if (
+    canonicalSessionId
+    && threadSession?.role === 'thread'
+    && threadSession.status !== 'deleted'
+    && threadSession.threadRoot?.rootSessionId === canonicalSessionId
+  ) {
+    return {
+      route: `${botRoute}/session/${encodeURIComponent(canonicalSessionId)}?${BOT_DM_THREAD_PARAM}=${encodeURIComponent(sessionId)}`,
+      consumesAlert: false,
+    };
+  }
   return { route: `/cc-agent/${encodeURIComponent(sessionId)}`, consumesAlert: false };
 }
 

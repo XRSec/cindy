@@ -101,6 +101,7 @@ import {
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
 import { BotGroupDateDivider, BotGroupTimelineItem } from './BotGroupTimelineItem';
+import { buildChatMessageDeepLink } from '@/lib/deepLink';
 import {
   botGroupHandoffStepNumbers,
   botGroupMemberDisplayName,
@@ -1531,6 +1532,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   onLocateQuote={onLocateQuote}
                   onQuote={quotable ? onQuote : undefined}
                   onOpenThread={group.serverBacked && !direct ? onOpenThread : undefined}
+                  copyLinkText={message.kind === 'message' && !message.pending
+                    ? buildChatMessageDeepLink(group.id, message.id, direct ? { conversationKind: 'direct' } : undefined)
+                    : undefined}
                   onChanged={onChanged}
                   highlighted={highlightId === message.id}
                   focusable={jumpTarget === message.id || highlightId === message.id}

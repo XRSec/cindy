@@ -182,3 +182,19 @@ it('delivers device-bound settings through the live bridge and cold-start buffer
   handleIncomingDeepLink(href, 'argv');
   expect(takePendingDeepLink()).toEqual(expected);
 });
+
+it('preserves conversationKind and threadRootId for chat-message links through the preload bridge', () => {
+  const { received, deliver } = connect();
+  const groupId = '11111111-1111-4111-8111-111111111111';
+  const messageId = '22222222-2222-4222-8222-222222222222';
+  const threadRootId = '33333333-3333-4333-8333-333333333333';
+  const href = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}&conversationKind=direct`;
+  const expected = { type: 'chat-message', groupId, messageId, threadRootId, conversationKind: 'direct' };
+  handleIncomingDeepLink(href, 'open-url');
+  expect(received).toEqual([expected]);
+  deliver({ ...expected, conversationKind: 'group' });
+  expect(received).toEqual([expected, { type: 'chat-message', groupId, messageId, threadRootId }]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink(href, 'argv');
+  expect(takePendingDeepLink()).toEqual(expected);
+});

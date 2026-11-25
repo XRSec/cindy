@@ -27,7 +27,7 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { parseSessionDeepLinkHref } from '@/lib/deepLink';
+import { parseChatMessageDeepLinkHref, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import * as sessionService from '@/lib/sessionService';
@@ -63,6 +63,7 @@ export function useSessionLinkTarget(href: string) {
   const navigationMode = useSessionNavigationMode();
   const reportSessionNavigation = useSessionNavigationIntent();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);
+  const chatTarget = useMemo(() => (target ? null : parseChatMessageDeepLinkHref(href)), [href, target]);
   const navigationRequestVersionRef = useRef(0);
   const sessionId = target?.sessionId ?? null;
   const messageClientId = target?.messageClientId ?? null;
@@ -71,9 +72,16 @@ export function useSessionLinkTarget(href: string) {
     () => () => {
       navigationRequestVersionRef.current += 1;
     },
-    [sessionId, messageClientId, targetDeviceId, navigationMode],
+    [sessionId, messageClientId, targetDeviceId, chatTarget, navigationMode],
   );
   const openTarget = async (separate: boolean) => {
+    if (chatTarget) {
+      const search = new URLSearchParams({ messageId: chatTarget.messageId });
+      if (chatTarget.threadRootId) search.set('threadRootId', chatTarget.threadRootId);
+      if (chatTarget.conversationKind === 'direct') search.set('conversationKind', 'direct');
+      navigate(`/bots/groups/${encodeURIComponent(chatTarget.groupId)}?${search}`);
+      return;
+    }
     if (!target || !sessionId) return;
     const navigationRequestVersion = ++navigationRequestVersionRef.current;
     const owner = getDataOwnerGeneration();
@@ -139,6 +147,7 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
   const { t } = useTranslation();
   const localDeviceId = useOptionalAuthDeviceId();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);
+  const chatTarget = useMemo(() => (target ? null : parseChatMessageDeepLinkHref(href)), [href, target]);
   const remoteSessions = useRemoteProjectSessions();
   const [fetchedTitle, setFetchedTitle] = useState<string | null>(null);
   const [messageText, setMessageText] = useState<string | null>(null);
@@ -201,7 +210,7 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
     );
   };
   const linkMenu = useLinkContextMenu(href, [
-    ...(navigationMode === 'sidebar-embedded'
+    ...(navigationMode === 'sidebar-embedded' && !chatTarget
       ? []
       : [
           {
@@ -210,14 +219,45 @@ export function SessionLinkChip({ href, label }: SessionLinkChipProps) {
             run: () => openTarget(false),
           },
         ]),
-    {
-      label: t('ccAgent.sidebar.sessionMenu.openInNewWindow'),
-      shortcut: t('chat.markdownRenderer.shiftClick'),
-      icon: <AppWindow className="mr-2 h-4 w-4" />,
-      run: () => openTarget(true),
-    },
+    ...(chatTarget
+      ? []
+      : [
+          {
+            label: t('ccAgent.sidebar.sessionMenu.openInNewWindow'),
+            shortcut: t('chat.markdownRenderer.shiftClick'),
+            icon: <AppWindow className="mr-2 h-4 w-4" />,
+            run: () => openTarget(true),
+          },
+        ]),
   ]);
-  if (!target || !sessionId) return <span>{label ?? href}</span>;
+  if ((!target || !sessionId) && !chatTarget) return <span>{label ?? href}</span>;
+  if (chatTarget) {
+    const visibleMessageLabel = explicitLabel ?? t('chat.userMessage.messageLinkFallback');
+    return (
+      <>
+        <button
+          type="button"
+          data-session-message-link=""
+          data-split-pane-route-action=""
+          aria-label={visibleMessageLabel}
+          title={visibleMessageLabel}
+          onClick={handleClick}
+          onMouseDown={handleMouseDown}
+          onAuxClick={(event) => {
+            if (event.button === 1) handleClick(event);
+          }}
+          onKeyDown={activateInlineLinkFromKeyboard}
+          onContextMenu={linkMenu.onContextMenu}
+          className="inline-flex max-w-full cursor-pointer items-center align-middle"
+        >
+          <span className="inline-flex min-w-0 max-w-[min(240px,55vw)]">
+            <QuoteChip quote={{ text: visibleMessageLabel }} className="underline underline-offset-2" />
+          </span>
+        </button>
+        {linkMenu.menu}
+      </>
+    );
+  }
   // 未起名会话过投影再显示:chip 直接摆在消息流里,原样会露出内部哨兵 "New Maker"。
   const resolvedTitle = fetchedTitle ?? remoteTitle;
   const display =

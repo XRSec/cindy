@@ -70,6 +70,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       setOpen({ rootClientId, state: { kind: 'ready', sessionId: result.sessionId } });
       handledLink.current = result.sessionId;
       setSearchParams((params) => {
+        if (params.get(BOT_DM_THREAD_PARAM) === result.sessionId) return params;
         const next = new URLSearchParams(params);
         next.set(BOT_DM_THREAD_PARAM, result.sessionId);
         return next;
