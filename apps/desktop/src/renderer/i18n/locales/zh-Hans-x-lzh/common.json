@@ -11579,7 +11579,9 @@
       "description": "关乎同伴之通用规制。单一同伴之设，在{{pronoun}}自家页中。",
       "rosterNote": "预置阵容随版本而增。",
       "showReplyTarget": "显回复所应之讯",
-      "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。"
+      "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。",
+      "defaultPermission": "新同伴预设权柄",
+      "defaultPermissionHint": "仅施于新设同伴，与新差事预设权柄不相涉。旧有同伴各依其旧制。"
     },
     "session": {
       "ownedByBot": "{{name}} 所开",

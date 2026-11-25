@@ -11624,7 +11624,9 @@
       "description": "Settings shared by all buddies. Anything about one buddy lives on their own page.",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
-      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
+      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
+      "defaultPermission": "Default permission for new buddies",
+      "defaultPermissionHint": "For newly created buddies, independent of new-task defaults. Existing buddies keep their own permission settings."
     },
     "session": {
       "ownedByBot": "Opened by {{name}}",

@@ -686,6 +686,65 @@ describe('Bot global model restore IPC', () => {
   });
 });
 
+describe('Bot global default permission IPC', () => {
+  it('validates input, checks sender/owner boundary, and applies default permission to newly created bots', async () => {
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
+    await expect(invoke('local-db:bots:default-permission-settings-get', undefined)).rejects.toThrow('untrusted');
+
+    h.ownerBoundaryPending = true;
+    await expect(invoke('local-db:bots:default-permission-settings-set', { permissions: 'trusted' })).rejects.toThrow('PRECONDITION_FAILED');
+    h.ownerBoundaryPending = false;
+
+    await expect(invoke('local-db:bots:default-permission-settings-set', { permissions: 'bad-mode' })).rejects.toThrow('INVALID_PARAMS');
+
+    try {
+      await expect(invoke('local-db:bots:default-permission-settings-get', undefined)).resolves.toEqual({
+        permissions: 'auto',
+        isCustomized: false,
+      });
+      await expect(invoke('local-db:bots:default-permission-settings-set', { permissions: 'trusted' })).resolves.toEqual({
+        permissions: 'trusted',
+        isCustomized: true,
+      });
+
+      const createdDefault = await invoke('local-db:bots:create', {
+        id: 'bot-default-perm-1',
+        name: 'Default Perm One',
+      });
+      expect(createdDefault.capabilities.permissions).toBe('trusted');
+
+      const createdWithModelOverride = await invoke('local-db:bots:create', {
+        id: 'bot-default-perm-2',
+        name: 'Default Perm Two',
+        capabilities: {
+          harness: 'pi',
+          model: 'z-ai/glm-5.3-flash',
+          providerId: 'xd',
+          effort: 'high',
+          fastMode: false,
+          modelChain: [{ harness: 'pi', model: 'z-ai/glm-5.3-flash', providerId: 'xd', effort: 'high', fastMode: false }],
+          modelChainOverride: [{ harness: 'pi', model: 'z-ai/glm-5.3-flash', providerId: 'xd', effort: 'high', fastMode: false }],
+        },
+      });
+      expect(createdWithModelOverride.capabilities.permissions).toBe('trusted');
+
+      await expect(invoke('local-db:bots:default-permission-settings-reset', undefined)).resolves.toEqual({
+        permissions: 'auto',
+        isCustomized: false,
+      });
+      const createdAfterReset = await invoke('local-db:bots:create', {
+        id: 'bot-default-perm-3',
+        name: 'Default Perm Three',
+      });
+      expect(createdAfterReset.capabilities.permissions).toBe('auto');
+      const keptExisting = await invoke('local-db:bots:get', 'bot-default-perm-1');
+      expect(keptExisting.capabilities.permissions).toBe('trusted');
+    } finally {
+      await invoke('local-db:bots:default-permission-settings-reset', undefined).catch(() => undefined);
+    }
+  });
+});
+
 describe('Bot canonical Session lifecycle', () => {
   // DB regression: an unanswered host write is not cancelled by the UI timeout.
   // Prior persistence tests always awaited its receipt; unit form tests use a

@@ -11579,7 +11579,9 @@
       "description": "和夥伴有關的通用設定。單個夥伴的設定在{{pronoun}}自己的頁面裡。",
       "rosterNote": "預置陣容會隨版本更新。",
       "showReplyTarget": "顯示回覆對應的訊息",
-      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。"
+      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。",
+      "defaultPermission": "新夥伴預設權限",
+      "defaultPermissionHint": "僅用於新建夥伴，與新任務預設權限獨立。既有夥伴保留各自的權限設定。"
     },
     "session": {
       "ownedByBot": "{{name}} 開的",

@@ -56,6 +56,12 @@ import {
   readEffectiveBotPrimaryRoute,
   writeBotModelChainSettings,
 } from '../../maker-host/bot-model-chain-settings-store.js';
+import {
+  readBotDefaultPermission,
+  readBotDefaultPermissionSettingsState,
+  resetBotDefaultPermissionSettings,
+  writeBotDefaultPermissionSettings,
+} from '../../maker-host/bot-default-permission-settings-store.js';
 import { extractMessagePreview, sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
@@ -83,8 +89,11 @@ import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { ownTeammateProjectState } from '../../scheduler-host/ownTeammateProject.js';
 import { readBotResponsibilityScope } from '../../maker-ipc/botTaskCreation.js';
 import {
+  isExplicitBotPermissionMode,
+  NEW_BOT_DEFAULT_PERMISSIONS,
   NEW_BOT_DEFAULT_PI_MODEL,
   NEW_BOT_DEFAULT_PI_PROVIDER,
+  type BotPermissionMode,
 } from '../../../shared/botDefaults.js';
 import { normalizeBotModelChain } from '../../../shared/botModelChain.js';
 import { validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
@@ -1769,11 +1778,14 @@ export function setNewTeammateSetup(setup: NewTeammateSetup | null): void {
   newTeammateSetup = setup;
 }
 
-async function defaultNewBotCapabilities(): Promise<Record<string, unknown>> {
-  const modelChain = await readEffectiveBotModelChain({
-    modelChainOverride: null,
-    modelOverride: null,
-  });
+async function defaultNewBotCapabilities(defaultPermissions?: BotPermissionMode): Promise<Record<string, unknown>> {
+  const [modelChain, permissions] = await Promise.all([
+    readEffectiveBotModelChain({
+      modelChainOverride: null,
+      modelOverride: null,
+    }),
+    defaultPermissions !== undefined ? Promise.resolve(defaultPermissions) : readBotDefaultPermission(),
+  ]);
   const primary = modelChain[0] ?? {
     harness: 'pi' as const,
     model: '',
@@ -1794,7 +1806,7 @@ async function defaultNewBotCapabilities(): Promise<Record<string, unknown>> {
     mcpMode: 'inherit',
     mcpServers: [],
     memory: true,
-    permissions: 'auto',
+    permissions,
   };
 }
 
@@ -1968,11 +1980,17 @@ export async function createBotProfile(raw: unknown, restored?: RestoredBotOrigi
   if (isAppSessionBoundaryPending()) {
     throwIpcError('PRECONDITION_FAILED', '账号正在切换，请稍后重试');
   }
+  const explicitPermissionsProvided =
+    hasRequestedCapabilities && Object.prototype.hasOwnProperty.call(requestedCapabilities, 'permissions');
+  const defaultPermissions = explicitPermissionsProvided
+    ? NEW_BOT_DEFAULT_PERMISSIONS
+    : await readBotDefaultPermission();
+  assertCreationOwnerStillCurrent();
   const persistedCapabilities = normalizeBotModelCapabilitiesOrThrow({
-    permissions: 'auto',
+    permissions: defaultPermissions,
     toolsetMode: 'inherit',
     mcpMode: 'inherit',
-    ...(hasRequestedCapabilities ? {} : await defaultNewBotCapabilities()),
+    ...(hasRequestedCapabilities ? {} : await defaultNewBotCapabilities(defaultPermissions)),
     ...requestedCapabilities,
     toolCapabilityVersion: 1,
     skills,
@@ -2526,6 +2544,38 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     } catch {
       owner.assertCurrent();
       throwIpcError('INTERNAL', 'Could not restore Bot model defaults');
+    }
+  });
+
+  ipcMain.handle('local-db:bots:default-permission-settings-get', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const state = await readBotDefaultPermissionSettingsState();
+    return { permissions: state.value.permissions, isCustomized: state.isCustomized };
+  });
+
+  ipcMain.handle('local-db:bots:default-permission-settings-set', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    if (!isExplicitBotPermissionMode(body.permissions)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid default permission mode');
+    }
+    const owner = captureBotOperationOwner();
+    const state = await writeBotDefaultPermissionSettings(body.permissions);
+    owner.assertCurrent();
+    return { permissions: state.value.permissions, isCustomized: state.isCustomized };
+  });
+
+  ipcMain.handle('local-db:bots:default-permission-settings-reset', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const owner = captureBotOperationOwner();
+    try {
+      const state = await resetBotDefaultPermissionSettings();
+      owner.assertCurrent();
+      return { permissions: state.value.permissions, isCustomized: state.isCustomized };
+    } catch {
+      owner.assertCurrent();
+      throwIpcError('INTERNAL', 'Could not restore Bot permission defaults');
     }
   });
 

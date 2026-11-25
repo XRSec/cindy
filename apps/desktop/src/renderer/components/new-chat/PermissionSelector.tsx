@@ -31,6 +31,8 @@ import {
 import type { PermissionMode } from '@/lib/userPreferences.types';
 
 interface PermissionSelectorProps {
+  /** Settings search anchor identifier when rendered in a settings section. */
+  'data-setting-id'?: string;
   /** Optional Host task action, mounted only while the menu is visible. */
   footer?: ReactNode;
   permissionMode: PermissionMode;
@@ -119,6 +121,7 @@ function normalizeMode(mode: PermissionMode, options: PermissionModeDescriptor[]
  *     中性呈现只此一份,设置页不得再私搭一套下拉。
  */
 export function PermissionSelector({
+  'data-setting-id': dataSettingId,
   footer,
   permissionMode,
   onPermissionModeChange,
@@ -242,6 +245,7 @@ export function PermissionSelector({
         >
           <button
             type="button"
+            data-setting-id={dataSettingId}
             disabled={disabled}
             // Radix Popover 的开合交给 PopoverTrigger;chip 的 morph 自管点击。
             onClick={anchoredPopover ? undefined : () => setOpen((prev) => (disabled ? false : !prev))}

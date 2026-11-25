@@ -24,7 +24,12 @@ export { canonicalBotSession } from './botSessionOwners';
 import type { BotGender } from '../../../shared/botGender';
 import { BOT_FAILURE_REASONS, type BotFailureReason } from '../../../shared/botFailureReason';
 import type { BotCapabilityBaseline } from '../../../shared/botCapabilitySelection';
-import { NEW_BOT_DEFAULT_PERMISSIONS, normalizeBotPermissions } from './botCapabilityDefaults';
+import {
+  isExplicitBotPermissionMode,
+  NEW_BOT_DEFAULT_PERMISSIONS,
+  normalizeBotPermissions,
+  type BotPermissionMode,
+} from './botCapabilityDefaults';
 import {
   BOT_MODEL_CHAIN_MAX,
   normalizeBotHarness,
@@ -274,6 +279,11 @@ let globalModelChainCustomized: boolean | null = null;
 // reapply an old override, and a migration must finish before a requested reset.
 let modelSettingsQueue: Promise<unknown> = Promise.resolve();
 
+const botDefaultPermissionListeners = new Set<() => void>();
+let globalDefaultPermissionsCache: BotPermissionMode | null = null;
+let globalDefaultPermissionsCustomized: boolean | null = null;
+let permissionSettingsQueue: Promise<unknown> = Promise.resolve();
+
 function queueModelSettings<T>(operation: () => Promise<T>): Promise<T> {
   ensureProfileOwner();
   const owner = getDataOwnerGeneration();
@@ -285,9 +295,47 @@ function queueModelSettings<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+function queuePermissionSettings<T>(operation: () => Promise<T>): Promise<T> {
+  ensureProfileOwner();
+  const owner = getDataOwnerGeneration();
+  const result = permissionSettingsQueue.then(async () => {
+    assertCurrentOwner(owner);
+    return operation();
+  });
+  permissionSettingsQueue = result.catch(() => undefined);
+  return result;
+}
+
 export function isBotGlobalModelChainCustomized(): boolean | null {
   ensureProfileOwner();
   return globalModelChainCustomized;
+}
+
+export function getNewBotDefaultPermissions(): BotPermissionMode {
+  ensureProfileOwner();
+  return globalDefaultPermissionsCache ?? NEW_BOT_DEFAULT_PERMISSIONS;
+}
+
+export function isNewBotDefaultPermissionsCustomized(): boolean | null {
+  ensureProfileOwner();
+  return globalDefaultPermissionsCustomized;
+}
+
+export function subscribeBotDefaultPermissions(listener: () => void): () => void {
+  botDefaultPermissionListeners.add(listener);
+  return () => botDefaultPermissionListeners.delete(listener);
+}
+
+function applyDefaultPermissionSettings(state: {
+  permissions: unknown;
+  isCustomized: boolean;
+}): void {
+  globalDefaultPermissionsCache = isExplicitBotPermissionMode(state.permissions)
+    ? state.permissions
+    : NEW_BOT_DEFAULT_PERMISSIONS;
+  globalDefaultPermissionsCustomized = state.isCustomized;
+  for (const listener of botDefaultPermissionListeners) listener();
+  emit();
 }
 
 function readGlobalModelOverrides(): Partial<Record<BotModelVendor, BotModelOverride>> {
@@ -468,6 +516,65 @@ export function resetBotGlobalModelChain(): Promise<void> {
   });
 }
 
+export async function setBotGlobalDefaultPermissions(permissions: BotPermissionMode): Promise<void> {
+  if (!isExplicitBotPermissionMode(permissions)) {
+    throw new Error('Invalid default permission mode');
+  }
+  return queuePermissionSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.setDefaultPermissionSettings !== 'function') {
+      throw new Error('Bot permission settings are not ready');
+    }
+    const state = await api.setDefaultPermissionSettings({ permissions });
+    assertCurrentOwner(owner);
+    applyDefaultPermissionSettings(state);
+  });
+}
+
+export function resetBotGlobalDefaultPermissions(): Promise<void> {
+  return queuePermissionSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.resetDefaultPermissionSettings !== 'function') {
+      throw new Error('Bot permission settings are not ready');
+    }
+    const state = await api.resetDefaultPermissionSettings();
+    assertCurrentOwner(owner);
+    applyDefaultPermissionSettings(state);
+  });
+}
+
+/** Load global companion defaults (model chain & new-buddy permissions) for Settings UI. */
+export async function ensureBotGlobalSettingsLoaded(): Promise<void> {
+  ensureProfileOwner();
+  const owner = getDataOwnerGeneration();
+  const api = botsApi();
+  if (!api) return;
+  const tasks: Promise<unknown>[] = [];
+  if (typeof api.getModelChainSettings === 'function') {
+    tasks.push(queueModelSettings(async () => {
+      const defaultInputs = getDefaultModelInputs();
+      let state = await api.getModelChainSettings();
+      assertCurrentOwner(owner);
+      const legacy = readLegacyBotGlobalModelChain();
+      if (!state.isCustomized && legacy && typeof api.setModelChainSettings === 'function') {
+        state = await api.setModelChainSettings({ modelChain: legacy });
+        assertCurrentOwner(owner);
+      }
+      applyGlobalModelChain(state, defaultInputs);
+    }).catch(() => undefined));
+  }
+  if (typeof api.getDefaultPermissionSettings === 'function') {
+    tasks.push(queuePermissionSettings(async () => {
+      const state = await api.getDefaultPermissionSettings!();
+      assertCurrentOwner(owner);
+      applyDefaultPermissionSettings(state);
+    }).catch(() => undefined));
+  }
+  await Promise.all(tasks);
+}
+
 function defaultCapabilities(
   harness: BotCapabilities['harness'] = NEW_BOT_DEFAULT_HARNESS,
 ): BotCapabilities {
@@ -492,10 +599,10 @@ function defaultCapabilities(
     mcpServers: [],
     memory: true,
     inputHandoff: true,
-    // 新建伙伴默认放手做(产品裁决 2026-08-18)。**只作用于「新建」**:读取既有
+    // 新建伙伴读取全局默认权限（未自定义时为自动审批）。**只作用于「新建」**:读取既有
     // profile 的两条路径都显式跑 normalizeBotPermissions,缺字段的历史数据仍落
     // 'ask',与 main 侧投影一致,不会因为默认值变了就把老伙伴悄悄升成信任。
-    permissions: NEW_BOT_DEFAULT_PERMISSIONS,
+    permissions: getNewBotDefaultPermissions(),
   };
 }
 
@@ -551,6 +658,9 @@ function ensureProfileOwner(): void {
   globalModelChainCache = null;
   globalModelChainCustomized = null;
   modelSettingsQueue = Promise.resolve();
+  globalDefaultPermissionsCache = null;
+  globalDefaultPermissionsCustomized = null;
+  permissionSettingsQueue = Promise.resolve();
   profileWriteGenerations.clear();
   hydrationPromises.clear();
   activeHydration = null;
@@ -820,6 +930,18 @@ async function hydrateFromDatabase(): Promise<void> {
         // unavailable. A later explicit refresh retries the Main-owned source.
       }
     }
+    if (typeof api.getDefaultPermissionSettings === 'function') {
+      try {
+        await queuePermissionSettings(async () => {
+          if (!isCurrent()) return;
+          const state = await api.getDefaultPermissionSettings!();
+          if (!isCurrent()) return;
+          applyDefaultPermissionSettings(state);
+        });
+      } catch {
+        // Profile hydration remains usable if the settings file is temporarily unavailable.
+      }
+    }
     if (!isCurrent()) return;
     const rows = await api.list({ lastReadAtByBotId: getBotLastReadAtMap(), welcomeContext: readCachedBotWelcomeContext(), locale: getEffectiveLocale() });
     if (!isCurrent()) return;
@@ -1023,6 +1145,13 @@ export async function addBotProfileAndWait(input: CreateBotProfileInput): Promis
       assertCurrentOwner(owner);
       applyGlobalModelChain(state, defaultInputs);
     });
+  }
+  if (settingsApi?.getDefaultPermissionSettings) {
+    await queuePermissionSettings(async () => {
+      const state = await settingsApi.getDefaultPermissionSettings!();
+      assertCurrentOwner(owner);
+      applyDefaultPermissionSettings(state);
+    }).catch(() => undefined);
   }
   assertCurrentOwner(owner);
   const requested = input.capabilities;

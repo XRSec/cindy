@@ -6432,6 +6432,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }> => ipcRenderer.invoke('local-db:bots:model-chain-settings-set', body),
+      getDefaultPermissionSettings: (): Promise<{
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:default-permission-settings-get'),
+      resetDefaultPermissionSettings: (): Promise<{
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:default-permission-settings-reset'),
+      setDefaultPermissionSettings: (body: {
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+      }): Promise<{
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+        isCustomized: boolean;
+      }> => ipcRenderer.invoke('local-db:bots:default-permission-settings-set', body),
       ownsProject: (workingDir: string): Promise<boolean> =>
         ipcRenderer.invoke('local-db:bots:owns-project', workingDir),
       list: (body?: {

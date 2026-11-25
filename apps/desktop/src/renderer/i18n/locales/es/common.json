@@ -11710,7 +11710,9 @@
       "description": "Configuración compartida por todos los amigos. Todo lo relacionado con un amigo en particular está en su propia página.",
       "rosterNote": "La lista de amigos incluidos crece con cada versión.",
       "showReplyTarget": "Mostrar a qué mensaje responde cada respuesta",
-      "showReplyTargetHint": "Muestra encima de la respuesta de un amigo a cuál de tus mensajes responde. Las respuestas anteriores no lo muestran."
+      "showReplyTargetHint": "Muestra encima de la respuesta de un amigo a cuál de tus mensajes responde. Las respuestas anteriores no lo muestran.",
+      "defaultPermission": "Permiso predeterminado para nuevos amigos",
+      "defaultPermissionHint": "Solo se aplica a amigos recién creados, independientemente del permiso predeterminado de nuevas tareas. Los amigos existentes conservan sus propios permisos."
     },
     "session": {
       "ownedByBot": "Abierta por {{name}}",

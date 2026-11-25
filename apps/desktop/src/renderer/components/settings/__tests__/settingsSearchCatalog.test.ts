@@ -600,4 +600,11 @@ describe('settings search catalog', () => {
       expect(ids(true)).not.toContain(id);
     }
   });
+
+  // Unit regression: verify buddy default model & new-buddy default permission remain discoverable.
+  it('finds buddy default model and new-buddy default permission in general settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    expect(searchSettings(documents, '新伙伴默认模型').some(({ entry }) => entry.id === 'general.botModel' && entry.targetId === 'settings-bot-model')).toBe(true);
+    expect(searchSettings(documents, '新伙伴默认权限').some(({ entry }) => entry.id === 'general.botDefaultPermission' && entry.targetId === 'settings-bot-default-permission')).toBe(true);
+  });
 });

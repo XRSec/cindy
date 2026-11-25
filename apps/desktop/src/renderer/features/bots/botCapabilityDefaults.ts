@@ -1,17 +1,16 @@
 /**
- * New companions use automatic review. Full access is an explicit user choice
- * through the standard permission chip in the companion's canonical task.
- * Existing profiles retain their stored choice; missing values remain ask.
+ * New companions default to automatic review (configurable in Settings). Full access
+ * is an explicit user choice. Existing profiles retain their stored choice; missing
+ * values remain ask.
  */
-export type BotPermissionMode = 'ask' | 'auto' | 'trusted';
-
-/** Default for teammates created from now on. */
-export const NEW_BOT_DEFAULT_PERMISSIONS: BotPermissionMode = 'auto';
-
-/** Read an existing profile's permission mode; unknown values stay conservative. */
-export function normalizeBotPermissions(value: unknown): BotPermissionMode {
-  return value === 'trusted' || value === 'auto' ? value : 'ask';
-}
+export {
+  NEW_BOT_DEFAULT_PERMISSIONS,
+  botPermissionToSessionMode,
+  isExplicitBotPermissionMode,
+  normalizeBotPermissions,
+  sessionModeToBotPermission,
+  type BotPermissionMode,
+} from '../../../shared/botDefaults';
 
 /**
  * Was this memory record planted at join time by a machine-generated seed

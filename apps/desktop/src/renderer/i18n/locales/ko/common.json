@@ -11579,7 +11579,9 @@
       "description": "동반자 전체에 적용되는 설정입니다. 개별 동반자 설정은 각자의 페이지에 있어요.",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
-      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
+      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다.",
+      "defaultPermission": "새 동반자 기본 권한",
+      "defaultPermissionHint": "새로 만드는 동반자에만 적용되며 새 작업의 기본 권한과 별개입니다. 기존 동반자의 권한 설정은 그대로 유지됩니다."
     },
     "session": {
       "ownedByBot": "{{name}}이(가) 연 세션",

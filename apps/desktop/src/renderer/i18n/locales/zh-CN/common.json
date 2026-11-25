@@ -11579,7 +11579,9 @@
       "description": "和伙伴有关的通用设置。单个伙伴的设置在{{pronoun}}自己的页面里。",
       "rosterNote": "预置阵容会随版本更新。",
       "showReplyTarget": "显示回复对应的消息",
-      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。"
+      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。",
+      "defaultPermission": "新伙伴默认权限",
+      "defaultPermissionHint": "仅用于新建伙伴，与新任务默认权限独立。已有伙伴保留各自的权限设置。"
     },
     "session": {
       "ownedByBot": "{{name}} 开的",
