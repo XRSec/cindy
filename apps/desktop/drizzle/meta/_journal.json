@@ -1139,15 +1139,22 @@
     {
       "idx": 162,
       "version": "6",
-      "when": 1795224788494,
-      "tag": "0162_steady_quentin_quire",
+      "when": 1795500186895,
+      "tag": "0162_schedule_mr_observation",
       "breakpoints": true
     },
     {
       "idx": 163,
       "version": "6",
-      "when": 1795398076735,
-      "tag": "0163_custom_mcp_bot_id",
+      "when": 1795573970833,
+      "tag": "0163_custom_mcp_stdio",
+      "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "6",
+      "when": 1795573971718,
+      "tag": "0164_custom_mcp_bot_id",
       "breakpoints": true
     }
   ]

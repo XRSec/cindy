@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2033a7b8-b897-4d7c-b6c1-cd4138aa115e",
-  "prevId": "97c1cc6e-f0be-44fa-933c-9f9951fb52be",
+  "id": "f13e0f1a-a03a-4258-89ec-68c0b5b365b5",
+  "prevId": "cb417ef8-6561-4771-a291-5d37e762f26a",
   "tables": {
     "account_usage_snapshots": {
       "name": "account_usage_snapshots",
@@ -2102,6 +2102,13 @@
           "autoincrement": false,
           "default": "'{}'"
         },
+        "stdio": {
+          "name": "stdio",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -2122,20 +2129,6 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "bot_id": {
-          "name": "bot_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         }
       },
@@ -4924,6 +4917,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "mr_observation": {
+          "name": "mr_observation",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "read_at": {
           "name": "read_at",
           "type": "integer",
@@ -4947,6 +4947,17 @@
             "fired_at"
           ],
           "isUnique": false
+        },
+        "idx_schedule_runs_mr_observation": {
+          "name": "idx_schedule_runs_mr_observation",
+          "columns": [
+            "schedule_id",
+            "status",
+            "fired_at",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "\"schedule_runs\".\"mr_observation\" IS NOT NULL"
         },
         "idx_schedule_runs_running_schedule": {
           "name": "idx_schedule_runs_running_schedule",
