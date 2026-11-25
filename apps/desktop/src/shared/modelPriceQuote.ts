@@ -1,7 +1,9 @@
 import {
+  resolveBaseModelReferencePrice,
   resolveModelReferencePrice,
   type AgentKind,
   type CatalogModel,
+  type ModelReferencePrice,
   type ModelRegistry,
 } from '@cindy/model-providers';
 
@@ -382,6 +384,158 @@ export function providerReferencePriceQuote(
   };
 }
 
+const ANTIGRAVITY_EFFORT_SUFFIX_RE = /-(?:minimal|low|medium|high|xhigh|max|ultra)$/i;
+
+/**
+ * Candidate ModelRegistry BaseModel IDs/aliases for an Antigravity ACP model ID.
+ * Antigravity CLI exposes bare IDs (`gemini-3.1-pro`, `gemini-3-flash`, `claude-sonnet-5-5`)
+ * or tier/effort suffixed IDs (`gemini-4-hydrogen-medium`, `gemini-pro-orchestrator-argon`).
+ */
+export function antigravityRegistryModelCandidates(modelId: string): string[] {
+  const cleaned = modelId
+    .trim()
+    .replace(/#billing=(?:api|subscription)$/, '')
+    .replace(/\[1m\]$/, '');
+  if (!cleaned) return [];
+  const stems: string[] = [cleaned];
+  const strippedEffort = cleaned.replace(ANTIGRAVITY_EFFORT_SUFFIX_RE, '');
+  if (strippedEffort && strippedEffort !== cleaned) stems.push(strippedEffort);
+  if (/^gemini-pro-orchestrator-argon(?:[-/]|$)/i.test(cleaned)) stems.push('gemini-4-argon');
+  if (/^gemini-pro-orchestrator-neon(?:[-/]|$)/i.test(cleaned)) stems.push('gemini-4-neon');
+  for (const stem of [...stems]) {
+    const dottedGemini = stem.replace(/^(gemini-\d+)-(\d+)(?=-|$)/i, '$1.$2');
+    if (dottedGemini !== stem) stems.push(dottedGemini);
+  }
+  const seen = new Set<string>();
+  const add = (id: string) => {
+    if (id && !seen.has(id)) seen.add(id);
+  };
+  for (const stem of stems) {
+    add(stem);
+    if (stem.endsWith('-preview')) {
+      add(stem.slice(0, -'-preview'.length));
+    } else {
+      add(`${stem}-preview`);
+    }
+  }
+  return [...seen];
+}
+
+function formatResolvedReferenceQuote(
+  providerId: string,
+  modelId: string,
+  price: ModelReferencePrice,
+  prices: readonly ModelReferencePrice[] | undefined,
+  at: string | Date | undefined,
+  variant: 'standard' | 'priority' | 'batch' | 'fast',
+): ModelPriceQuote {
+  const day = referencePriceCalendarDate(at);
+  const inputTokenPriceBands = prices
+    ?.filter(
+      (entry) =>
+        entry.variant === variant &&
+        entry.currency === price.currency &&
+        day >= entry.effectiveFrom &&
+        (entry.effectiveUntil === undefined || day < entry.effectiveUntil),
+    )
+    .map((entry) => ({
+      minInputTokens: entry.minInputTokens ?? 0,
+      ...(entry.maxInputTokens !== undefined
+        ? { maxInputTokens: entry.maxInputTokens }
+        : {}),
+      inputPerMtok: entry.inputPerMtok,
+      outputPerMtok: entry.outputPerMtok,
+      ...(entry.cacheReadPerMtok !== undefined
+        ? { cacheReadPerMtok: entry.cacheReadPerMtok }
+        : {}),
+      ...(entry.cacheWritePerMtok !== undefined
+        ? { cacheCreatePerMtok: entry.cacheWritePerMtok }
+        : {}),
+      ...(entry.cacheWrite1hPerMtok !== undefined
+        ? { cacheCreate1hPerMtok: entry.cacheWrite1hPerMtok }
+        : {}),
+    }))
+    .sort((a, b) => a.minInputTokens - b.minInputTokens);
+  return referenceQuote(providerId, modelId, {
+    currency: price.currency,
+    inputPerMtok: price.inputPerMtok,
+    outputPerMtok: price.outputPerMtok,
+    ...(price.cacheReadPerMtok !== undefined
+      ? { cacheReadPerMtok: price.cacheReadPerMtok }
+      : {}),
+    ...(price.cacheWritePerMtok !== undefined
+      ? { cacheCreatePerMtok: price.cacheWritePerMtok }
+      : {}),
+    ...(price.cacheWrite1hPerMtok !== undefined
+      ? { cacheCreate1hPerMtok: price.cacheWrite1hPerMtok }
+      : {}),
+    ...(inputTokenPriceBands && inputTokenPriceBands.length > 0
+      ? { inputTokenPriceBands }
+      : {}),
+  });
+}
+
+export function antigravityBaseModelPriceQuote(
+  providerId: string,
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: ReferencePriceOptions = {},
+): ModelPriceQuote | undefined {
+  const resolveVariant = (
+    variant: NonNullable<ReferencePriceOptions['variant']>,
+  ): ModelPriceQuote | undefined => {
+    for (const candidate of antigravityRegistryModelCandidates(modelId)) {
+      const resolved =
+        resolveBaseModelReferencePrice(registry, candidate, {
+          at: options.at,
+          variant,
+          inputTokens: options.inputTokens,
+        }) ??
+        resolveBaseModelReferencePrice(registry, candidate, {
+          at: options.at,
+          variant,
+          inputTokens: options.inputTokens,
+          priceGroup: 'global',
+        });
+      if (resolved) {
+        return formatResolvedReferenceQuote(
+          providerId,
+          modelId,
+          resolved.price,
+          resolved.prices,
+          options.at,
+          variant,
+        );
+      }
+    }
+    return undefined;
+  };
+  const variant = options.variant ?? 'standard';
+  const quote = resolveVariant(variant);
+  if (!quote || variant !== 'standard') return quote;
+  const fast = resolveVariant('fast') ?? resolveVariant('priority');
+  if (!fast || fast.currency !== quote.currency) return quote;
+  const {
+    inputPerMtok,
+    outputPerMtok,
+    cacheReadPerMtok,
+    cacheCreatePerMtok,
+    cacheCreate1hPerMtok,
+    inputTokenPriceBands,
+  } = fast;
+  return {
+    ...quote,
+    priority: {
+      inputPerMtok,
+      outputPerMtok,
+      cacheReadPerMtok,
+      cacheCreatePerMtok,
+      cacheCreate1hPerMtok,
+      inputTokenPriceBands,
+    },
+  };
+}
+
 function referencePriceQuoteForVariant(
   providerId: string,
   modelId: string,
@@ -395,51 +549,14 @@ function referencePriceQuoteForVariant(
     agent: options.agent === 'pi' || options.agent === 'antigravity' ? undefined : options.agent,
   });
   if (!resolved) return undefined;
-  const day = referencePriceCalendarDate(options.at);
-  const variant = options.variant ?? 'standard';
-  const inputTokenPriceBands = resolved.prices
-    ?.filter(
-      (price) =>
-        price.variant === variant &&
-        price.currency === resolved.price.currency &&
-        day >= price.effectiveFrom &&
-        (price.effectiveUntil === undefined || day < price.effectiveUntil),
-    )
-    .map((price) => ({
-      minInputTokens: price.minInputTokens ?? 0,
-      ...(price.maxInputTokens !== undefined
-        ? { maxInputTokens: price.maxInputTokens }
-        : {}),
-      inputPerMtok: price.inputPerMtok,
-      outputPerMtok: price.outputPerMtok,
-      ...(price.cacheReadPerMtok !== undefined
-        ? { cacheReadPerMtok: price.cacheReadPerMtok }
-        : {}),
-      ...(price.cacheWritePerMtok !== undefined
-        ? { cacheCreatePerMtok: price.cacheWritePerMtok }
-        : {}),
-      ...(price.cacheWrite1hPerMtok !== undefined
-        ? { cacheCreate1hPerMtok: price.cacheWrite1hPerMtok }
-        : {}),
-    }))
-    .sort((a, b) => a.minInputTokens - b.minInputTokens);
-  return referenceQuote(providerId, modelId, {
-    currency: resolved.price.currency,
-    inputPerMtok: resolved.price.inputPerMtok,
-    outputPerMtok: resolved.price.outputPerMtok,
-    ...(resolved.price.cacheReadPerMtok !== undefined
-      ? { cacheReadPerMtok: resolved.price.cacheReadPerMtok }
-      : {}),
-    ...(resolved.price.cacheWritePerMtok !== undefined
-      ? { cacheCreatePerMtok: resolved.price.cacheWritePerMtok }
-      : {}),
-    ...(resolved.price.cacheWrite1hPerMtok !== undefined
-      ? { cacheCreate1hPerMtok: resolved.price.cacheWrite1hPerMtok }
-      : {}),
-    ...(inputTokenPriceBands && inputTokenPriceBands.length > 0
-      ? { inputTokenPriceBands }
-      : {}),
-  });
+  return formatResolvedReferenceQuote(
+    providerId,
+    modelId,
+    resolved.price,
+    resolved.prices,
+    options.at,
+    options.variant ?? 'standard',
+  );
 }
 
 /** `at` 解析某一天生效的路由参考价(历史用量估价)；省略为今天。 */

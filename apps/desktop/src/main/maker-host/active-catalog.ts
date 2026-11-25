@@ -1,6 +1,6 @@
 import { antigravityProvider } from './antigravity-state.js';
 import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOverride.js';
-import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
+import { antigravityRegistryModelCandidates, effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
 import type { ModelDisplayPricing } from '@cindy/model-providers';
@@ -60,6 +60,7 @@ import {
   modelDefaultEffort,
   defaultEffortForCapabilities,
   findModelRegistryRoute,
+  resolveCatalogModelNativeApi,
   resolveModelNativeApi,
   resolveRecommendedAgent,
   projectXaiApiImageModels,
@@ -2057,13 +2058,106 @@ export function getActiveLocalModelCatalog() {
  * 同步返回当前生效目录(base + 自定义供应商)。未加载完成 → base 回落 `BUNDLED_CATALOG`
  * (安全兜底,绝不抛)。消费方(路由 / 标题 / 能力派生 / 注册表)统一走这里。
  */
+function projectAntigravityProvider(
+  local: Provider,
+  registry: Catalog['modelRegistry'],
+  overrides: ModelCatalogOverrides,
+): Provider {
+  const rawModels = local.models.antigravity;
+  if (!rawModels?.length) return local;
+  const validPiApis = new Set<NativePiModelApi>([
+    'anthropic-messages',
+    'openai-responses',
+    'openai-completions',
+    'google-generative-ai',
+  ]);
+  const projected = rawModels.map((model) => {
+    const candidates = antigravityRegistryModelCandidates(model.id);
+    const baseModel = candidates
+      .map((candidate) => findBaseModel(registry, candidate) ?? findBaseModel(BUNDLED_CATALOG.modelRegistry, candidate))
+      .find((entry) => entry !== undefined);
+    const rawNativeApi = baseModel
+      ? (resolveCatalogModelNativeApi(registry, baseModel.id, baseModel.defaults.mode) ??
+        resolveCatalogModelNativeApi(BUNDLED_CATALOG.modelRegistry, baseModel.id, baseModel.defaults.mode))
+      : /^gemini(?:-|\/|$)/i.test(model.id)
+        ? 'google-generative-ai'
+        : /^claude-/i.test(model.id)
+          ? 'anthropic-messages'
+          : /^gpt-oss-/i.test(model.id)
+            ? 'openai-completions'
+            : undefined;
+    const nativeApi: NativePiModelApi | null | undefined =
+      rawNativeApi === null
+        ? null
+        : rawNativeApi && validPiApis.has(rawNativeApi as NativePiModelApi)
+          ? (rawNativeApi as NativePiModelApi)
+          : undefined;
+    const fallbackSpec = !baseModel
+      ? /^gemini-pro-orchestrator(?:[-/]|$)/i.test(model.id)
+        ? { contextWindow: 1_048_576, maxOutput: 65_536 }
+        : /^gpt-oss-120b(?:[-/]|$)/i.test(model.id)
+          ? { contextWindow: 131_072, maxOutput: 32_768 }
+          : undefined
+      : undefined;
+    const contextWindow =
+      baseModel?.defaults.contextWindow ?? fallbackSpec?.contextWindow ?? model.contextWindow;
+    const contextWindowMax =
+      baseModel?.defaults.contextWindowMax ?? baseModel?.defaults.contextWindow;
+    const maxOutput = baseModel?.defaults.maxOutputTokens ?? fallbackSpec?.maxOutput;
+    let modalities = baseModel?.defaults.modalities;
+    if (modalities && model.supportsImageInput === false && modalities.input.includes('image')) {
+      modalities = {
+        ...modalities,
+        input: modalities.input.filter((item) => item !== 'image'),
+      };
+    } else if (modalities && model.supportsImageInput === true && !modalities.input.includes('image')) {
+      modalities = {
+        ...modalities,
+        input: [...modalities.input, 'image'],
+      };
+    }
+    let next: CatalogModel = {
+      ...model,
+      contextWindow,
+      contextWindowVerified: Boolean(baseModel?.defaults.contextWindow),
+      ...(contextWindowMax !== undefined ? { contextWindowMax } : {}),
+      ...(maxOutput !== undefined ? { maxOutput } : {}),
+      ...(baseModel?.defaults.description ? { description: baseModel.defaults.description } : {}),
+      ...(baseModel?.defaults.officialDocs ? { officialDocs: baseModel.defaults.officialDocs } : {}),
+      ...(modalities ? { modalities } : {}),
+      ...(nativeApi !== undefined ? { nativeApi } : {}),
+    };
+    const publicPatch = baseModel ? overrides.baseModels?.[baseModel.id] : undefined;
+    if (publicPatch) {
+      const liveEfforts = next.efforts;
+      const liveDefaultEffort = next.defaultEffort;
+      next = projectImageInputDefault(next, (source) => {
+        const patched = applyModelMetadata(
+          source,
+          resolveModelMetadata(undefined, local.id, source.id, catalogModelMetadata(source), publicPatch),
+        );
+        return {
+          ...patched,
+          efforts: liveEfforts,
+          defaultEffort: liveDefaultEffort,
+          supportsFastMode: false,
+        };
+      });
+    }
+    return applyExistingModelLocalPatch(local.id, 'antigravity', next, overrides);
+  });
+  return { ...local, models: { ...local.models, antigravity: projected } };
+}
+
 export function getActiveCatalog(): Catalog {
   if (!merged) {
     const catalog = computeMerged();
     merged = { ...catalog, providers: catalog.providers.map(projectCurrentModelSources) };
   }
   const local = antigravityProvider();
-  return local ? { ...merged, providers: [...merged.providers.filter(p => p.id !== local.id), local] } : merged;
+  if (!local) return merged;
+  const projectedLocal = projectAntigravityProvider(local, merged.modelRegistry, localOverrides);
+  return { ...merged, providers: [...merged.providers.filter(p => p.id !== projectedLocal.id), projectedLocal] };
 }
 
 let pooledCodexProjection: { revision: number; catalogs: WeakMap<readonly CatalogModel[], Catalog> } | undefined;

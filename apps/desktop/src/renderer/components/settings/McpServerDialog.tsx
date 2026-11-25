@@ -1,13 +1,14 @@
 /** Shared MCP settings form: remote endpoints or a local command, saved for all harnesses. */
 
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Tip } from '@/components/ui/tooltip';
+import { McpTokenField } from './McpTokenField';
 import { SettingsTextInput } from './SettingsTextInput';
 import { mcpFields } from './McpServerDialog.settings-search';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -24,6 +25,17 @@ import {
 import type { McpSetupProposal } from '@/../shared/mcpSetup';
 import { MCP_TRANSPORTS, isStdioMcpConfig, type StdioMcpConfig, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
 
+/**
+ * Saves the server somewhere other than this computer. Credentials are then managed apart from
+ * this dialog, so the token and header fields are not shown, and an empty URL on edit keeps a
+ * stored endpoint that is not shown back.
+ */
+export interface McpServerPersistence {
+  create(config: CustomMcpConfig): Promise<void>;
+  update(config: CustomMcpConfig): Promise<void>;
+  credentialsNote?: ReactNode;
+}
+
 interface McpServerDialogProps {
   initial?: CustomMcpConfig;
   proposal?: McpSetupProposal;
@@ -36,6 +48,7 @@ interface McpServerDialogProps {
   existingIds?: string[];
   onSaved: (serverId: string) => void;
   onClose: () => void;
+  persistence?: McpServerPersistence;
 }
 
 type EditMode = 'form' | 'json';
@@ -150,7 +163,7 @@ function uniqueId(name: string, existing: ReadonlySet<string>, botId?: string): 
   return `${base}-${i}`;
 }
 
-export function McpServerDialog({ initial, proposal, embedded, teammate, botId, existingIds, onSaved, onClose }: McpServerDialogProps) {
+export function McpServerDialog({ initial, proposal, embedded, teammate, botId, existingIds, onSaved, onClose, persistence }: McpServerDialogProps) {
   const { t } = useTranslation();
   const editing = !!initial;
 
@@ -289,7 +302,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
 
   // 编辑态:回填已存 token(让 token 框「能看」/可核对,据此点亮「已保存」徽标)。
   useEffect(() => {
-    if (!editing || !initial || initial.transport === 'stdio') return;
+    if (!editing || !initial || persistence || initial.transport === 'stdio') return;
     let cancelled = false;
     void (async () => {
       const k = await readCustomMcpToken(initial.id);
@@ -302,7 +315,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
     return () => {
       cancelled = true;
     };
-  }, [editing, initial]);
+  }, [editing, initial, persistence]);
 
   const handleSave = useCallback(async () => {
     if (savingRef.current) return;
@@ -315,7 +328,6 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
       localConfig?: string;
     } = {};
     if (!trimmedName) nextErrors.name = t('settings.mcp.errors.nameRequired');
-
     let stdio: StdioMcpConfig | undefined;
     let finalUrl = url.trim();
     let finalHeaders = rowsToRecord(headers);
@@ -331,10 +343,12 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
         }
       } else {
         const parsed = parseHttpJson(jsonConfig);
-        if (!parsed || !isValidHttpUrl(parsed.url.trim())) {
+        const parsedUrl = parsed?.url.trim() ?? '';
+        const keepStoredUrl = !!persistence && editing && !initial?.url && !parsedUrl;
+        if (!parsed || (!keepStoredUrl && !isValidHttpUrl(parsedUrl))) {
           nextErrors.localConfig = t('settings.mcp.errors.remoteJsonInvalid');
         } else {
-          finalUrl = parsed.url.trim();
+          finalUrl = parsedUrl;
           finalHeaders = Object.fromEntries(
             Object.entries(parsed.headers)
               .map(([k, v]) => [k.trim(), v.trim()] as const)
@@ -358,10 +372,12 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
           stdio = candidate;
         }
       }
-    } else if (!isValidHttpUrl(finalUrl)) {
-      nextErrors.url = t('settings.mcp.errors.urlInvalid');
+    } else {
+      const keepStoredUrl = !!persistence && editing && !initial?.url && !finalUrl;
+      if (!keepStoredUrl && !isValidHttpUrl(finalUrl)) {
+        nextErrors.url = t('settings.mcp.errors.urlInvalid');
+      }
     }
-
     setErrors(nextErrors);
     const firstInvalidKey = nextErrors.name
       ? 'name'
@@ -396,7 +412,11 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
     savingRef.current = true;
     setSaving(true);
     try {
-      if (editing) {
+      if (persistence) {
+        if (editing) await persistence.update(config);
+        else await persistence.create(config);
+        toast.success(t(editing ? 'settings.mcp.toast.updated' : 'settings.mcp.toast.created'));
+      } else if (editing) {
         // clearToken=true：只有在 token 已加载（hasToken=true）且字段被清空时才撤销鉴权；
         // 若 token 字段为空但 hasToken=false（async 回填尚未完成），则保留已存 token。
         const clearToken = transport === 'stdio' || (hasToken && !token.trim());
@@ -431,6 +451,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
     botId,
     existingIds,
     onSaved,
+    persistence,
     t,
   ]);
 
@@ -678,48 +699,35 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, botId, 
                       />
                     )}
                   </FormField>
-                  <FormField
-                    id={`${id}-token`}
-                    label={t('settings.mcp.fields.token')}
-                    hint={t('settings.mcp.fields.tokenHelp')}
-                    labelAction={
-                      hasToken && (
-                        <span className="flex items-center gap-1 rounded-full bg-[var(--settings-btn-secondary-bg)] px-2 py-0.5 text-11 font-medium text-[var(--settings-section-desc)]">
-                          <Check size={11} />
-                          {t('settings.mcp.fields.tokenSaved')}
-                        </span>
-                      )
-                    }
-                  >
-                    {(control) => (
-                      <SettingsTextInput
-                        {...control}
-                        data-settings-search-action="Enter the bearer token of this MCP server draft"
-                        surface="ivory"
-                        data-setting-id={mcpFields.token.id}
+                  {persistence ? (
+                    persistence.credentialsNote
+                  ) : (
+                    <>
+                      <McpTokenField
+                        id={`${id}-token`}
                         value={token}
                         onChange={setToken}
+                        hasToken={hasToken}
                         placeholder={tokenPlaceholder}
-                        secret
                       />
-                    )}
-                  </FormField>
-                  <KeyValueListField
-                    idPrefix={`${id}-header`}
-                    legend={t('settings.mcp.fields.headers')}
-                    rows={headers}
-                    setRows={setHeaders}
-                    nextRowKey={nextRowKey}
-                    addRef={addHeaderRef}
-                    namePlaceholder={t('settings.mcp.fields.headerNamePlaceholder')}
-                    valuePlaceholder={t('settings.mcp.fields.headerValuePlaceholder')}
-                    addLabel={t('settings.mcp.fields.addHeader')}
-                    removeLabel={t('settings.mcp.fields.removeRow')}
-                    dataSettingIdName={mcpFields.headerName.id}
-                    dataSettingIdValue={mcpFields.headerValue.id}
-                    addAction="Add a header row to this configuration"
-                    removeAction="Remove this header row"
-                  />
+                      <KeyValueListField
+                        idPrefix={`${id}-header`}
+                        legend={t('settings.mcp.fields.headers')}
+                        rows={headers}
+                        setRows={setHeaders}
+                        nextRowKey={nextRowKey}
+                        addRef={addHeaderRef}
+                        namePlaceholder={t('settings.mcp.fields.headerNamePlaceholder')}
+                        valuePlaceholder={t('settings.mcp.fields.headerValuePlaceholder')}
+                        addLabel={t('settings.mcp.fields.addHeader')}
+                        removeLabel={t('settings.mcp.fields.removeRow')}
+                        dataSettingIdName={mcpFields.headerName.id}
+                        dataSettingIdValue={mcpFields.headerValue.id}
+                        addAction="Add a header row to this configuration"
+                        removeAction="Remove this header row"
+                      />
+                    </>
+                  )}
                 </>
               )}
             </div>

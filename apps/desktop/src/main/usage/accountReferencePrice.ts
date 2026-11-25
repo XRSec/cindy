@@ -10,7 +10,8 @@ import {
   type Provider,
   type ProviderWireProtocol,
 } from '@cindy/model-providers';
-import { providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
+import { ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
+import { antigravityBaseModelPriceQuote, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 
 /** Official direct-API preset IDs whose Registry routes live under the canonical vendor ID. */
@@ -192,6 +193,9 @@ export const accountReferencePriceQuote: typeof providerReferencePriceQuote = (
       }
     }
   }
+  if (providerId === ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID) {
+    return antigravityBaseModelPriceQuote(providerId, modelId, registry, options);
+  }
   return undefined;
 };
 
@@ -211,6 +215,9 @@ export function providerSnapshotReferencePriceQuote(
           : quote;
       }
     }
+  }
+  if (provider.id === ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID) {
+    return antigravityBaseModelPriceQuote(provider.id, modelId, registry, options);
   }
   return undefined;
 }

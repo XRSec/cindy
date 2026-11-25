@@ -7,6 +7,7 @@ import * as appSessionState from '../../appSessionState';
 import { buildAntigravityAgent, getAntigravityAccounts } from '../antigravity-host';
 import { createMakerLogger } from '../logger-adapter';
 import { createAntigravityUsageReader, parseAntigravityQuota } from '../antigravity-usage';
+import { getActiveCatalog } from '../active-catalog';
 import { antigravityProvider, setAntigravityState } from '../antigravity-state';
 import { ANTIGRAVITY_ACCOUNT_BUSY } from '../../../shared/antigravityAccounts';
 import { supportsAntigravityRuntime } from '../antigravity-runtime';
@@ -43,6 +44,54 @@ describe('native Google subscription metadata', () => {
     expect(provider).toMatchObject({ id: 'google-antigravity-subscription', agents: ['antigravity'], auth: { method: 'oauth' }, access: { kind: 'subscription' } });
     expect(provider.models.antigravity?.map(model => [model.id, model.efforts, model.defaultEffort])).toEqual([
       ['claude-opus-5-5', ['low', 'medium', 'high'], 'medium'], ['claude-sonnet-5-5', ['low', 'medium', 'high'], 'medium'], ['gpt-oss-120b-medium', [], null],
+    ]);
+
+    // Unit (real getActiveCatalog projection): previously antigravityProvider bypassed active-catalog
+    // BaseModel enrichment, leaving claude-sonnet-5-5 and gemini-3.1-pro with contextWindow 0 and no maxOutput.
+    setAntigravityState({ connected: true, tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' }, supportsImageInput: true, models: [
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { id: 'gemini-pro-orchestrator-g1-pro', name: 'Orchestrator', efforts: [], defaultEffort: null },
+      { id: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)', efforts: [], defaultEffort: null },
+    ] });
+    const projected = getActiveCatalog().providers.find(p => p.id === 'google-antigravity-subscription');
+    expect(projected?.models.antigravity).toMatchObject([
+      {
+        id: 'claude-sonnet-5-5',
+        contextWindow: 1_000_000,
+        contextWindowMax: 1_000_000,
+        contextWindowVerified: true,
+        maxOutput: 128_000,
+        nativeApi: 'anthropic-messages',
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'high',
+        supportsImageInput: true,
+      },
+      {
+        id: 'gemini-3.1-pro',
+        contextWindow: 1_000_000,
+        contextWindowMax: 1_000_000,
+        contextWindowVerified: true,
+        maxOutput: 65_536,
+        nativeApi: 'google-generative-ai',
+        modalities: { input: ['text', 'image'], output: ['text'] },
+      },
+      {
+        id: 'gemini-pro-orchestrator-g1-pro',
+        contextWindow: 1_048_576,
+        contextWindowVerified: false,
+        maxOutput: 65_536,
+        efforts: [],
+        defaultEffort: null,
+      },
+      {
+        id: 'gpt-oss-120b-medium',
+        contextWindow: 131_072,
+        contextWindowVerified: false,
+        maxOutput: 32_768,
+        efforts: [],
+        defaultEffort: null,
+      },
     ]);
   });
 });

@@ -11,6 +11,7 @@ import {
   getSubscriptionDirectValuePrice,
   type ModelPriceOverridesSnapshot,
 } from './referenceModelPricingCore.js';
+import { ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
 import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
 
 const CODEX_BILLING_MODEL_SUFFIX_RE = /#billing=(api|subscription)$/;
@@ -77,8 +78,15 @@ export function getSubscriptionValuePriceFor(
   }
   if (agentKind === 'antigravity') {
     return (
+      getCodexProviderSubscriptionValuePrice(
+        ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+        model,
+        pricing,
+        at,
+        overrides,
+        'antigravity',
+      ) ??
       getSubscriptionDirectValuePrice(model, 'antigravity', pricing, at, overrides) ??
-      getCodexProviderSubscriptionValuePrice('google', model, pricing, at, overrides) ??
       getClaudeSubscriptionValuePrice(model, pricing, at, overrides) ??
       getCodexSubscriptionValuePrice(model, pricing, at, overrides)
     );

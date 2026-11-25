@@ -573,5 +573,51 @@ describe('API-key preset reference prices and static cost precedence', () => {
         expect.objectContaining({ minInputTokens: 200001, inputPerMtok: 4, outputPerMtok: 18 }),
       ],
     });
+
+    // Unit (real getReferenceModelPricing + readModelPriceOverrideView): Google Antigravity subscription
+    // models resolve manufacturer BaseModel tariffs (including bare gemini-3.1-pro -> -preview).
+    const antigravityProvider: import('@cindy/model-providers').Provider = {
+      id: 'google-antigravity-subscription',
+      name: 'Google AI · Antigravity',
+      source: 'builtin',
+      agents: ['antigravity'],
+      auth: { method: 'oauth' },
+      access: { kind: 'subscription', product: 'Google AI Ultra' },
+      routing: { antigravity: { transport: 'acp', upstream: '', authStrategy: 'oauth-passthrough' } },
+      models: {
+        antigravity: [
+          { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+          { id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+        ],
+      },
+    };
+    const antigravityPricing = getReferenceModelPricing({ at: '2026-11-20', providers: [antigravityProvider] });
+    expect(getModelPriceQuote(antigravityPricing, 'google-antigravity-subscription', 'claude-sonnet-5-5', 'antigravity')).toMatchObject({
+      providerId: 'google-antigravity-subscription',
+      modelId: 'claude-sonnet-5-5',
+      currency: 'USD',
+      inputPerMtok: 2,
+      outputPerMtok: 10,
+      cacheReadPerMtok: 0.1,
+      cacheCreatePerMtok: 2.5,
+    });
+    expect(getModelPriceQuote(antigravityPricing, 'google-antigravity-subscription', 'gemini-3.1-pro', 'antigravity')).toMatchObject({
+      providerId: 'google-antigravity-subscription',
+      modelId: 'gemini-3.1-pro',
+      currency: 'USD',
+      inputPerMtok: 2,
+      outputPerMtok: 12,
+    });
+    expect(readModelPriceOverrideView(
+      { providerId: 'google-antigravity-subscription', agent: 'antigravity', modelId: 'claude-sonnet-5-5' },
+      BUNDLED_CATALOG.modelRegistry,
+      antigravityProvider,
+    ).reference).toMatchObject({
+      currency: 'USD',
+      inputPerMtok: 2,
+      outputPerMtok: 10,
+      cacheReadPerMtok: 0.1,
+      cacheCreatePerMtok: 2.5,
+    });
   });
 });

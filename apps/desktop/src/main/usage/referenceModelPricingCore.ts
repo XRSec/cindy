@@ -18,6 +18,7 @@ import {
   providerReferencePriceQuote as registryQuoteForModel,
   subscriptionDirectPriceQuote,
 } from '../../shared/modelPriceQuote.js';
+import { ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from '../../shared/antigravityAccounts.js';
 import type { ModelPriceQuote, ModelPricingCatalog } from '../../shared/regionalMoney.js';
 import { getByokPricing } from '../model-access/byokPricing.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -141,7 +142,7 @@ export function getReferenceModelPricing(
       }
       continue;
     }
-    if (provider.auth?.method !== 'oauth' || !provider.auth.native) continue;
+    if (provider.auth?.method !== 'oauth' || (!provider.auth.native && provider.id !== ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID)) continue;
     for (const [agent, models] of Object.entries(provider.models)) {
       for (const model of models ?? []) {
         const quote = providerSnapshotReferencePriceQuote(provider, model.id, registry, { agent: agent as AgentKind, at, officialOnly: true });
