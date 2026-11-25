@@ -13,6 +13,10 @@ import { VitePlugin } from '@electron-forge/plugin-vite';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
 import { stageLinuxBuildInfo } from './forge-linux';
 import {
+  installPackagerZipExtractorPatch,
+  resolveBundledElectronDownloadOptions,
+} from './forge-electron-zip';
+import {
   BRAND_IDENTITY,
   allDeepLinkSchemes,
   brandAppId,
@@ -37,6 +41,8 @@ import {
 } from './src/main/windowsUpdaterPrerequisites';
 
 const _require = createRequire(__filename);
+installPackagerZipExtractorPatch();
+const BUNDLED_ELECTRON_DOWNLOAD = resolveBundledElectronDownloadOptions();
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
 const CINDY_SOURCE_METADATA_PATH = path.join(__dirname, 'resources', 'cindy-source.json');
 
@@ -2065,6 +2071,7 @@ const config: ForgeConfig = {
     // 避免 Win/Mac release 都回写 package.json 引发 git 冲突。
     // 未设置时由 electron-packager 回落到 package.json 里的占位版本(仅 dev 用)。
     ...(process.env.APP_VERSION ? { appVersion: process.env.APP_VERSION } : {}),
+    ...(BUNDLED_ELECTRON_DOWNLOAD ? { download: BUNDLED_ELECTRON_DOWNLOAD } : {}),
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
         try {
