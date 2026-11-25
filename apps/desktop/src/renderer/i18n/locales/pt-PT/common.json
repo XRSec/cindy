@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Utilização do Google",
+    "quotaUnavailable": "A quota da conta está temporariamente indisponível",
+    "quotaGuide": "Esta versão do ACP não indica a quota nem a hora de reposição. Consulte estes dados com /usage na CLI oficial do Antigravity.",
+    "openQuotaGuide": "Como consultar a quota oficial",
+    "moneyUnavailable": "Esta interface não indica o saldo de créditos nem os custos reais.",
+    "context": "Contexto da sessão (último relatório)",
+    "lastTurnTokens": "Tokens do último turno",
+    "unavailable": "Indisponível",
+    "modelControlsThinking": "Este modelo gere o próprio esforço de raciocínio.",
+    "noFastMode": "Esta origem não disponibiliza um seletor independente de modo rápido ou padrão."
+  },
   "runtimePlugins": {
     "save": "Guardar",
     "promptUnsupported": "Este local de execução do Pi não suporta fragmentos de instruções de sistema.",
@@ -4393,6 +4405,27 @@
         "groupMembersFailed": "Não foi possível obter o estado dos computadores do grupo neste momento.",
         "groupBadge_many": "Grupo de fornecedores · {{count}} computadores",
         "hiddenBanner": "Oculto do seletor de modelos neste computador. Os favoritos e as sessões que o usam não são afetados."
+      },
+      "antigravity": {
+        "configure": "Ligar manualmente",
+        "install": "Instalar e ligar",
+        "update": "Atualizar o Antigravity CLI",
+        "installing": "A instalar…",
+        "setupHint": "A Cindy descarrega e verifica o Antigravity CLI oficial e usa apenas a quota da subscrição do Google AI.",
+        "activeAccount": "Conta Google ativa",
+        "existing": "Conta local predefinida",
+        "removeAccount": "Remover conta",
+        "removeDescription": "O Cindy eliminará a sessão local e as definições desta conta. As suas conversas no Cindy serão mantidas.",
+        "removeDefaultDescription": "O Cindy desligará esta conta. A sessão da Google neste Mac e as suas conversas no Cindy serão mantidas.",
+        "accountBusy": "Está em curso uma tarefa da Google ou uma alteração de conta. Tente novamente quando terminar.",
+        "account": "Conta Google {{number}}",
+        "refreshQuota": "Atualizar quota",
+        "legacyQuota": "Adicione uma conta Google para ver a respetiva quota na Cindy.",
+        "noQuota": "A quota do Google está temporariamente indisponível.",
+        "failed": "Não foi possível concluir a operação da conta Google.",
+        "installConfirmTitle": "Instalar o Antigravity CLI?",
+        "installConfirmDescription": "O Antigravity CLI ainda não está instalado neste computador. Transferir e instalar a versão mais recente e continuar para o início de sessão Google?",
+        "installConfirmButton": "Instalar e iniciar sessão"
       },
       "genericOAuth": {
         "subtitle": "Conta de subscrição",
@@ -9545,13 +9578,31 @@
         "addHeader": "Adicionar cabeçalho",
         "removeRow": "Remover linha",
         "localConfig": "Programa local (JSON)",
-        "localHelp": "Guardar permite que a Cindy execute este comando neste computador com a sua conta, a partir da sua pasta pessoal. Preencha command, o array args e o objeto env. Introduza segredos apenas aqui. Guardar não testa a ligação."
+        "localHelp": "Guardar permite que a Cindy execute este comando neste computador com a sua conta, a partir da sua pasta pessoal. Preencha command, o array args e o objeto env. Introduza segredos apenas aqui. Guardar não testa a ligação.",
+        "editMode": "Modo de configuração",
+        "localConfigTitle": "Comando local",
+        "remoteConfigTitle": "Endpoint remoto",
+        "command": "Comando",
+        "commandPlaceholder": "ex.: npx",
+        "args": "Argumentos (opcional)",
+        "argPlaceholder": "Argumento, ex.: -y",
+        "addArg": "Adicionar argumento",
+        "env": "Variáveis de ambiente (opcional)",
+        "envNamePlaceholder": "Nome da variável, ex.: API_KEY",
+        "envValuePlaceholder": "Valor",
+        "addEnv": "Adicionar variável",
+        "remoteJsonConfig": "Configuração remota (JSON)",
+        "remoteJsonHelp": "JSON com url (http/https) e objeto headers opcional; defina o Bearer Token no modo Visual."
       },
       "errors": {
         "nameRequired": "O nome a apresentar é obrigatório",
         "urlInvalid": "Introduza um URL http(s) válido",
         "localConfigInvalid": "Introduza JSON válido com command não vazio, args como array de strings e env como objeto com chaves e valores de texto.",
-        "localUnreadable": "Não foi possível ler a configuração, que não foi carregada. Verifique o armazenamento de chaves do sistema ou elimine e adicione novamente."
+        "localUnreadable": "Não foi possível ler a configuração, que não foi carregada. Verifique o armazenamento de chaves do sistema ou elimine e adicione novamente.",
+        "commandRequired": "O comando é obrigatório",
+        "envInvalid": "Os nomes das variáveis devem começar por uma letra ou sublinhado e conter apenas letras, números e sublinhados",
+        "remoteJsonInvalid": "Introduza um JSON válido com um url http(s) válido e objeto headers com valores de texto.",
+        "jsonSwitchInvalid": "Corrija a sintaxe JSON antes de regressar ao modo Visual."
       },
       "toast": {
         "created": "Servidor MCP adicionado",
@@ -9584,6 +9635,10 @@
         "saveFailed": "Não foi possível guardar. As ligações podem ter mudado. Escolha novamente na lista atual.",
         "keepThis": "Manter esta ligação",
         "keepThese": "Manter estas ligações"
+      },
+      "editMode": {
+        "form": "Visual",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -11431,6 +11486,18 @@
     "nameLabel": "Como se deve chamar?",
     "close": "Fechar",
     "list": {
+      "folders": {
+        "create": "Novo departamento",
+        "rename": "Renomear departamento",
+        "dissolve": "Dissolver departamento",
+        "name": "Nome do departamento",
+        "move": "Mover para departamento",
+        "unfiled": "Remover do departamento",
+        "up": "Mover para cima",
+        "down": "Mover para baixo",
+        "actions": "Ações para {{name}}",
+        "saveFailed": "Não foi possível guardar os departamentos."
+      },
       "createMenu": "Criar",
       "createTeammate": "Novo amigo",
       "joinWithLink": "Introduzir ligação de convite…",
@@ -12486,7 +12553,8 @@
         "discard": "Descartar alterações",
         "continueEditing": "Continuar a editar",
         "descriptionLabel": "Quando usar",
-        "bodyLabel": "Como fazer"
+        "bodyLabel": "Como fazer",
+        "add": "Adicionar competência"
       },
       "local": {
         "group": "Skills deste computador"
@@ -14507,7 +14575,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "A seguir: {{agent}}"
+          "pending": "A seguir: {{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {
@@ -14613,6 +14683,24 @@
       "listAria": "Modos de permissões",
       "autoFallback": "A revisão automática está temporariamente indisponível. Foi ativado o modo de permissões Predefinido e será pedida confirmação quando necessário.",
       "modes": {
+        "antigravity": {
+          "ask": {
+            "label": "Permissões predefinidas",
+            "description": "Aprova as edições e os comandos quando necessário."
+          },
+          "acceptEdits": {
+            "label": "Aceitar edições automaticamente",
+            "description": "Os ficheiros podem ser editados diretamente. Aprova as restantes ações quando necessário."
+          },
+          "auto": {
+            "label": "Revisão automática",
+            "description": "Edita automaticamente o espaço de trabalho e executa comandos seguros. As ações de alto risco continuam a exigir aprovação."
+          },
+          "bypassPermissions": {
+            "label": "Acesso total",
+            "description": "As ações normais são permitidas diretamente, incluindo o acesso a ficheiros fora do espaço de trabalho e a execução de comandos de rede."
+          }
+        },
         "claude-code": {
           "ask": {
             "label": "Permissões predefinidas",

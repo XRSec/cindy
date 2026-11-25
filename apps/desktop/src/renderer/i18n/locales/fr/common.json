@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Utilisation de Google",
+    "quotaUnavailable": "Le quota du compte est temporairement indisponible",
+    "quotaGuide": "Cette version d’ACP ne fournit ni le quota ni son heure de réinitialisation. Consultez-les avec /usage dans la CLI officielle d’Antigravity.",
+    "openQuotaGuide": "Comment consulter le quota officiel",
+    "moneyUnavailable": "Cette interface ne fournit ni le solde de crédits ni les frais réels.",
+    "context": "Contexte de la session (dernier rapport)",
+    "lastTurnTokens": "Jetons du dernier tour",
+    "unavailable": "Indisponible",
+    "modelControlsThinking": "Ce modèle gère son propre effort de raisonnement.",
+    "noFastMode": "Cette source ne propose pas de sélection distincte entre les modes rapide et standard."
+  },
   "runtimePlugins": {
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
@@ -4393,6 +4405,27 @@
         "groupMembersFailed": "Impossible d'obtenir pour le moment l'état des ordinateurs du groupe.",
         "groupBadge_many": "Groupe de fournisseurs · {{count}} ordinateurs",
         "hiddenBanner": "Masqué dans le sélecteur de modèles sur cet ordinateur. Les favoris et les sessions qui l'utilisent ne sont pas affectés."
+      },
+      "antigravity": {
+        "configure": "Connecter manuellement",
+        "install": "Installer et connecter",
+        "update": "Mettre à jour Antigravity CLI",
+        "installing": "Installation…",
+        "setupHint": "Cindy télécharge et vérifie la CLI officielle d’Antigravity et utilise uniquement le quota de l’abonnement Google AI.",
+        "activeAccount": "Compte Google actif",
+        "existing": "Compte local par défaut",
+        "removeAccount": "Supprimer le compte",
+        "removeDescription": "Cindy supprimera la connexion locale et les réglages de ce compte. Vos conversations Cindy seront conservées.",
+        "removeDefaultDescription": "Cindy déconnectera ce compte. La connexion à Google sur ce Mac et vos conversations Cindy seront conservées.",
+        "accountBusy": "Une tâche Google ou une modification de compte est en cours. Réessayez une fois celle-ci terminée.",
+        "account": "Compte Google {{number}}",
+        "refreshQuota": "Actualiser le quota",
+        "legacyQuota": "Ajoutez un compte Google pour afficher son quota dans Cindy.",
+        "noQuota": "Le quota Google est temporairement indisponible.",
+        "failed": "Impossible de terminer l’opération sur le compte Google.",
+        "installConfirmTitle": "Installer Antigravity CLI ?",
+        "installConfirmDescription": "Antigravity CLI n’est pas encore installé sur cet ordinateur. Télécharger et installer la dernière version puis ouvrir la connexion Google ?",
+        "installConfirmButton": "Installer et se connecter"
       },
       "genericOAuth": {
         "subtitle": "Compte d'abonnement",
@@ -9525,7 +9558,7 @@
       "dialog": {
         "createTitle": "Ajouter un serveur MCP",
         "editTitle": "Modifier le serveur MCP",
-        "desc": "Après enregistrement, les nouvelles sessions Agent ou les sessions redémarrées peuvent les charger. Les sessions en cours restent inchangées. Les configurations natives des moteurs restent séparées.",
+        "desc": "Après enregistrement, les nouvelles sessions Agent ou les sessions redémarrées peuvent les charger. Les sessions en cours d'exécution ne sont pas affectées. Les configurations natives des moteurs restent séparées.",
         "teammateDesc": "Après enregistrement, votre ami ajoute ces outils et peut les utiliser dès le prochain message de ce chat, sans nouvelle session."
       },
       "fields": {
@@ -9545,13 +9578,31 @@
         "addHeader": "Ajouter un en-tête",
         "removeRow": "Retirer la ligne",
         "localConfig": "Programme local (JSON)",
-        "localHelp": "Enregistrer autorise Cindy à exécuter cette commande sur cet ordinateur avec votre compte, depuis votre dossier personnel. Renseignez command, le tableau args et l’objet env. Saisissez les secrets uniquement ici. L’enregistrement ne teste pas la connexion."
+        "localHelp": "Enregistrer autorise Cindy à exécuter cette commande sur cet ordinateur avec votre compte, depuis votre dossier personnel. Renseignez command, le tableau args et l’objet env. Saisissez les secrets uniquement ici. L’enregistrement ne teste pas la connexion.",
+        "editMode": "Mode de configuration",
+        "localConfigTitle": "Commande locale",
+        "remoteConfigTitle": "Point de terminaison distant",
+        "command": "Commande",
+        "commandPlaceholder": "ex. npx",
+        "args": "Arguments (facultatif)",
+        "argPlaceholder": "Argument, ex. -y",
+        "addArg": "Ajouter un argument",
+        "env": "Variables d’environnement (facultatif)",
+        "envNamePlaceholder": "Nom de variable, ex. API_KEY",
+        "envValuePlaceholder": "Valeur",
+        "addEnv": "Ajouter une variable",
+        "remoteJsonConfig": "Configuration distante (JSON)",
+        "remoteJsonHelp": "JSON avec url (http/https) et objet headers facultatif ; définissez le jeton Bearer en mode Visuel."
       },
       "errors": {
         "nameRequired": "Le nom d'affichage est obligatoire",
         "urlInvalid": "Saisissez une URL http(s) valide",
         "localConfigInvalid": "Saisissez un JSON valide avec command non vide, args comme tableau de chaînes et env comme objet de clés et valeurs textuelles.",
-        "localUnreadable": "La configuration est illisible et n’est pas chargée. Vérifiez le stockage des clés du système ou supprimez-la puis ajoutez-la à nouveau."
+        "localUnreadable": "La configuration est illisible et n’est pas chargée. Vérifiez le stockage des clés du système ou supprimez-la puis ajoutez-la à nouveau.",
+        "commandRequired": "La commande est requise",
+        "envInvalid": "Les noms de variables doivent commencer par une lettre ou un trait de soulignement et ne contenir que des lettres, chiffres et traits de soulignement",
+        "remoteJsonInvalid": "Entrez un JSON valide avec une url http(s) valide et un objet headers de chaînes.",
+        "jsonSwitchInvalid": "Corrigez la syntaxe JSON avant de revenir au mode Visuel."
       },
       "toast": {
         "created": "Serveur MCP ajouté",
@@ -9584,6 +9635,10 @@
         "saveFailed": "Enregistrement impossible. Les connexions ont peut-être changé. Choisissez à nouveau dans la liste actuelle.",
         "keepThis": "Conserver cette connexion",
         "keepThese": "Conserver ces connexions"
+      },
+      "editMode": {
+        "form": "Visuel",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -11431,6 +11486,18 @@
     "nameLabel": "Comment l'appeler ?",
     "close": "Fermer",
     "list": {
+      "folders": {
+        "create": "Nouveau département",
+        "rename": "Renommer le département",
+        "dissolve": "Dissoudre le département",
+        "name": "Nom du département",
+        "move": "Déplacer vers le département",
+        "unfiled": "Retirer du département",
+        "up": "Déplacer vers le haut",
+        "down": "Déplacer vers le bas",
+        "actions": "Actions pour {{name}}",
+        "saveFailed": "Impossible d’enregistrer les départements."
+      },
       "createMenu": "Créer",
       "createTeammate": "Nouvel ami",
       "joinWithLink": "Saisir un lien d'invitation…",
@@ -12486,7 +12553,8 @@
         "discard": "Abandonner",
         "continueEditing": "Continuer l'édition",
         "descriptionLabel": "Quand l’utiliser",
-        "bodyLabel": "Comment faire"
+        "bodyLabel": "Comment faire",
+        "add": "Ajouter une compétence"
       },
       "local": {
         "group": "Skills de cet ordinateur"
@@ -14507,7 +14575,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "Ensuite : {{agent}}"
+          "pending": "Ensuite : {{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {
@@ -14613,6 +14683,24 @@
       "listAria": "Modes d'autorisation",
       "autoFallback": "La revue automatique est temporairement indisponible. Passage aux autorisations par défaut ; une confirmation sera demandée si nécessaire.",
       "modes": {
+        "antigravity": {
+          "ask": {
+            "label": "Autorisations par défaut",
+            "description": "Vous approuvez les modifications et les commandes lorsque nécessaire."
+          },
+          "acceptEdits": {
+            "label": "Modifications acceptées",
+            "description": "Les fichiers peuvent être modifiés directement. Vous approuvez les autres actions lorsque nécessaire."
+          },
+          "auto": {
+            "label": "Revue auto",
+            "description": "Les modifications dans l’espace de travail et les commandes sûres sont automatiques. Les actions à haut risque demandent toujours votre approbation."
+          },
+          "bypassPermissions": {
+            "label": "Accès complet",
+            "description": "Les opérations courantes sont autorisées directement, y compris l’accès aux fichiers hors de l’espace de travail et l’exécution de commandes réseau."
+          }
+        },
         "claude-code": {
           "ask": {
             "label": "Autorisations par défaut",

@@ -190,6 +190,8 @@ it('saves a proposed local program without stale HTTP credentials and validates 
   const onSaved = vi.fn();
   render(<McpServerDialog proposal={{ name: 'Local', transport: 'stdio', command: 'npx', args: ['-y', 'example-mcp'] }} onSaved={onSaved} onClose={vi.fn()} />);
   expect(screen.queryByLabelText('settings.mcp.fields.token')).toBeNull();
+  expect(field('command').value).toBe('npx');
+  fireEvent.click(screen.getByRole('radio', { name: 'settings.mcp.editMode.json' }));
   change('localConfig', '{invalid');
   fireEvent.click(save());
   expect(document.activeElement).toBe(field('localConfig'));
@@ -199,4 +201,93 @@ it('saves a proposed local program without stale HTTP credentials and validates 
   fireEvent.click(save());
   await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
   expect(api.create).toHaveBeenCalledWith({ id: 'custom_local', name: 'Local', transport: 'stdio', url: '', headers: {}, stdio }, '');
+});
+
+it('supports visual stdio form editing (command, args, env) and bidirectional JSON sync', async () => {
+  const onSaved = vi.fn();
+  render(<McpServerDialog onSaved={onSaved} onClose={vi.fn()} />);
+  change('name', 'Local Tool');
+  fireEvent.click(screen.getByRole('radio', { name: 'stdio' }));
+
+  // Required command validation in visual form mode
+  fireEvent.click(save());
+  expect(document.activeElement).toBe(field('command'));
+  expect(api.create).not.toHaveBeenCalled();
+
+  change('command', 'uvx');
+  fireEvent.click(screen.getByRole('button', { name: 'settings.mcp.fields.addArg' }));
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.argPlaceholder'), {
+    target: { value: 'mcp-server-git' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.mcp.fields.addEnv' }));
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.envNamePlaceholder'), {
+    target: { value: 'API_KEY' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.envValuePlaceholder'), {
+    target: { value: 'secret-1' },
+  });
+
+  // Switch to JSON -> reflects visual form values
+  fireEvent.click(screen.getByRole('radio', { name: 'settings.mcp.editMode.json' }));
+  expect(JSON.parse(field('localConfig').value)).toEqual({
+    command: 'uvx',
+    args: ['mcp-server-git'],
+    env: { API_KEY: 'secret-1' },
+  });
+
+  // Edit JSON and switch back -> reflects in visual form
+  change('localConfig', JSON.stringify({
+    command: 'node',
+    args: ['server.js', '--stdio'],
+    env: { DEBUG: '1' },
+  }));
+  fireEvent.click(screen.getByRole('radio', { name: 'settings.mcp.editMode.form' }));
+  expect(field('command').value).toBe('node');
+  expect((screen.getAllByPlaceholderText('settings.mcp.fields.argPlaceholder')[0] as HTMLInputElement).value).toBe('server.js');
+  expect((screen.getByPlaceholderText('settings.mcp.fields.envNamePlaceholder') as HTMLInputElement).value).toBe('DEBUG');
+
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.create).toHaveBeenCalledWith(
+    {
+      id: 'custom_local-tool',
+      name: 'Local Tool',
+      transport: 'stdio',
+      url: '',
+      headers: {},
+      stdio: { command: 'node', args: ['server.js', '--stdio'], env: { DEBUG: '1' } },
+    },
+    '',
+  );
+});
+
+it('syncs HTTP/SSE visual form with JSON mode and blocks switching back on invalid JSON', async () => {
+  const onSaved = vi.fn();
+  render(<McpServerDialog onSaved={onSaved} onClose={vi.fn()} />);
+  change('name', 'Remote');
+  change('url', 'https://api.example.test/mcp');
+  fireEvent.click(screen.getByRole('radio', { name: 'settings.mcp.editMode.json' }));
+  expect(JSON.parse(field('remoteJsonConfig').value)).toEqual({
+    url: 'https://api.example.test/mcp',
+    headers: {},
+  });
+
+  // Invalid JSON blocks switching back to visual form
+  change('remoteJsonConfig', '{bad');
+  fireEvent.click(screen.getByRole('radio', { name: 'settings.mcp.editMode.form' }));
+  expect(field('remoteJsonConfig')).toBeTruthy();
+
+  change('remoteJsonConfig', JSON.stringify({ url: 'https://updated.example.test/mcp', headers: { 'X-Env': 'prod' } }));
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.create).toHaveBeenCalledWith(
+    {
+      id: 'custom_remote',
+      name: 'Remote',
+      transport: 'http',
+      url: 'https://updated.example.test/mcp',
+      headers: { 'X-Env': 'prod' },
+    },
+    '',
+  );
 });

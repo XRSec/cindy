@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Google 用量",
+    "quotaUnavailable": "帳號剩餘額度暫時無法取得",
+    "quotaGuide": "此版本 ACP 未提供帳號額度及重設時間，可在官方 Antigravity CLI 輸入 /usage 查看。",
+    "openQuotaGuide": "查看官方額度查詢方法",
+    "moneyUnavailable": "目前介面未提供 credits 餘額及實際費用。",
+    "context": "本工作階段上下文（最近回報）",
+    "lastTurnTokens": "最近一輪 Tokens",
+    "unavailable": "暫時無法取得",
+    "modelControlsThinking": "此模型自行控制推理強度。",
+    "noFastMode": "此來源未提供獨立的 Fast / Standard 切換。"
+  },
   "runtimePlugins": {
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
@@ -4294,6 +4306,27 @@
         "groupMembersTitle": "組內之機",
         "groupMembersFailed": "暫不能讀組內諸機之狀態。",
         "hiddenBanner": "已隱於此機模型之選。所藏與方用之差事皆不受其擾。"
+      },
+      "antigravity": {
+        "configure": "手動連接",
+        "install": "一鍵安裝並連線",
+        "update": "更新 Antigravity CLI",
+        "installing": "安裝中…",
+        "setupHint": "Cindy 會下載並驗證官方 Antigravity CLI，僅使用 Google AI 訂閱額度。",
+        "activeAccount": "目前的 Google 帳號",
+        "existing": "本機預設帳號",
+        "removeAccount": "移除帳號",
+        "removeDescription": "移除此帳號在 Cindy 的本機授權與設定，保留會話記錄。",
+        "removeDefaultDescription": "解除 Cindy 與此帳號的連線，保留此 Mac 的 Google 登入與會話記錄。",
+        "accountBusy": "Google 任務或帳號操作進行中，請稍候再試。",
+        "account": "Google 帳號 {{number}}",
+        "refreshQuota": "更新額度",
+        "legacyQuota": "新增 Google 帳號後，即可在 Cindy 中查看該帳號的額度。",
+        "noQuota": "暫時無法讀取 Google 額度。",
+        "failed": "無法完成 Google 帳號操作。",
+        "installConfirmTitle": "安裝 Antigravity CLI？",
+        "installConfirmDescription": "此機未裝 Antigravity CLI。確認則自取新版安之，既成即啟 Google 登入。",
+        "installConfirmButton": "安裝並登入"
       },
       "genericOAuth": {
         "subtitle": "訂閱名籍",
@@ -9428,13 +9461,31 @@
         "addHeader": "增請求頭",
         "removeRow": "刪此行",
         "localConfig": "本機程式（JSON）",
-        "localHelp": "儲存即允 Cindy 以汝帳號於本機執行命令，始於使用者家目錄。填 command、args 陣列及 env 物件；金鑰僅填於此。儲存不驗連線。"
+        "localHelp": "儲存即允 Cindy 以汝帳號於本機執行命令，始於使用者家目錄。填 command、args 陣列及 env 物件；金鑰僅填於此。儲存不驗連線。",
+        "editMode": "配置之式",
+        "localConfigTitle": "本機命令配置",
+        "remoteConfigTitle": "遠端連接配置",
+        "command": "命令",
+        "commandPlaceholder": "若 npx",
+        "args": "參數（可選）",
+        "argPlaceholder": "參數，若 -y",
+        "addArg": "添參數",
+        "env": "環境變量（可選）",
+        "envNamePlaceholder": "變量名，若 API_KEY",
+        "envValuePlaceholder": "值",
+        "addEnv": "添環境變量",
+        "remoteJsonConfig": "遠端配置（JSON）",
+        "remoteJsonHelp": "填含 url（http/https）與可選 headers 之 JSON；Bearer Token 請於「視覺化」式填之。"
       },
       "errors": {
         "nameRequired": "請填顯名",
         "urlInvalid": "請填合法之 http(s) URL",
         "localConfigInvalid": "請填有效 JSON：command 不可空，args 為字串陣列，env 之名與值皆為字串。",
-        "localUnreadable": "配置不可讀，未載入。請查系統金鑰儲存，或刪而重添。"
+        "localUnreadable": "配置不可讀，未載入。請查系統金鑰儲存，或刪而重添。",
+        "commandRequired": "請填啟動命令",
+        "envInvalid": "環境變量名須以字母或下劃線啟，且僅含字母、數字與下劃線",
+        "remoteJsonInvalid": "請填有效 JSON：含合法 http(s) url，headers 為字串鍵值對。",
+        "jsonSwitchInvalid": "今 JSON 格式有誤，請正之再切回視覺化式。"
       },
       "toast": {
         "created": "MCP 伺服器已增",
@@ -9467,6 +9518,10 @@
         "saveFailed": "未能存之，連線或已變更。請依今之清單重擇。",
         "keepThis": "留此連線",
         "keepThese": "留此諸連線"
+      },
+      "editMode": {
+        "form": "視覺化",
+        "json": "JSON"
       }
     },
     "remotePermission": {
@@ -11300,6 +11355,18 @@
     "nameLabel": "何以稱之",
     "close": "闔",
     "list": {
+      "folders": {
+        "create": "新建部屬",
+        "rename": "更名部屬",
+        "dissolve": "解散部屬",
+        "name": "部屬之名",
+        "move": "遷入部屬",
+        "unfiled": "遷出部屬",
+        "up": "上移",
+        "down": "下移",
+        "actions": "{{name}}的操作",
+        "saveFailed": "未能存部屬。"
+      },
       "createMenu": "增",
       "createTeammate": "增同伴",
       "joinWithLink": "輸邀請連結…",
@@ -12340,7 +12407,8 @@
         "discard": "棄其修改",
         "continueEditing": "續修",
         "descriptionLabel": "何時用之",
-        "bodyLabel": "行法"
+        "bodyLabel": "行法",
+        "add": "添技能"
       },
       "local": {
         "group": "本機技藝"
@@ -14335,7 +14403,9 @@
           "claudeCode": "Claude Code",
           "codex": "Codex",
           "pi": "Pi",
-          "pending": "下則：{{agent}}"
+          "pending": "下則：{{agent}}",
+          "antigravity": "Google Antigravity",
+          "acp": "ACP"
         }
       },
       "category": {
@@ -14442,6 +14512,24 @@
       "listAria": "權柄模式",
       "autoFallback": "自動審批暫不可用，已切換為預設權柄；需時將詢問君。",
       "modes": {
+        "antigravity": {
+          "ask": {
+            "label": "預設權柄",
+            "description": "編輯和指令操作按需由你核准。"
+          },
+          "acceptEdits": {
+            "label": "許修改",
+            "description": "可直接編輯檔案，其他操作按需由你核准。"
+          },
+          "auto": {
+            "label": "自審",
+            "description": "可自動編輯工作區內的檔案及執行安全指令，高風險操作仍需確認。"
+          },
+          "bypassPermissions": {
+            "label": "完全存取",
+            "description": "一般操作直接允許，可存取工作區外的檔案及連網執行指令。"
+          }
+        },
         "claude-code": {
           "ask": {
             "label": "預設權柄",
