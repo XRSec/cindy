@@ -44,6 +44,15 @@ function apiFixture() {
       return disk;
     }),
     resetModelChainSettings: vi.fn(async () => { disk = defaults; return disk; }),
+    getDefaultPermissionSettings: vi.fn(async () => ({
+      permissions: 'auto' as 'ask' | 'auto' | 'trusted',
+      isCustomized: false,
+    })),
+    setDefaultPermissionSettings: vi.fn(async ({ permissions }: { permissions: 'ask' | 'auto' | 'trusted' }) => ({
+      permissions,
+      isCustomized: true,
+    })),
+    resetDefaultPermissionSettings: vi.fn(async () => ({ permissions: 'auto' as const, isCustomized: false })),
   };
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { localDb: { bots: api } } });
   return api;
@@ -242,4 +251,27 @@ it('automatically hydrates the saved locale when ready-window sync mounts before
   await vi.waitFor(() => expect(api.list).toHaveBeenCalledOnce());
   expect(api.list).toHaveBeenCalledWith(expect.objectContaining({ locale: 'ja' }));
   expect(window.electronAPI.setApplicationMenuLocale).not.toHaveBeenCalled();
+});
+
+it('loads, saves, resets, and isolates new buddy default permissions across owners', async () => {
+  const api = apiFixture();
+  api.getDefaultPermissionSettings.mockResolvedValueOnce({ permissions: 'trusted', isCustomized: true });
+  await botStore.ensureBotGlobalSettingsLoaded();
+
+  expect(botStore.getNewBotDefaultPermissions()).toBe('trusted');
+  expect(botStore.isNewBotDefaultPermissionsCustomized()).toBe(true);
+  const created = botStore.addBotProfile({ name: 'Trusted Buddy', description: '' });
+  expect(created.capabilities.permissions).toBe('trusted');
+
+  await botStore.setBotGlobalDefaultPermissions('ask');
+  expect(botStore.getNewBotDefaultPermissions()).toBe('ask');
+  expect(created.capabilities.permissions).toBe('trusted');
+
+  await botStore.resetBotGlobalDefaultPermissions();
+  expect(botStore.getNewBotDefaultPermissions()).toBe('auto');
+  expect(botStore.isNewBotDefaultPermissionsCustomized()).toBe(false);
+
+  owner.setDataOwnerGeneration('next-permission-owner');
+  expect(botStore.getNewBotDefaultPermissions()).toBe('auto');
+  expect(botStore.isNewBotDefaultPermissionsCustomized()).toBeNull();
 });

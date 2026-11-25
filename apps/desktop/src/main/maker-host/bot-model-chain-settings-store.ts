@@ -37,7 +37,7 @@ export function inspectBotModelChainSettings(ownerRoot: string) {
         if (!isSettingsObject(route) || typeof route.model !== 'string' || !route.model.trim()) return false;
         try {
           validateOptionalSettingsFields(route, {
-            harness: (v) => v === 'claude' || v === 'codex' || v === 'pi',
+            harness: (v) => v === 'claude' || v === 'codex' || v === 'pi' || v === 'antigravity' || v === 'acp',
             providerId: (v) => v === null || typeof v === 'string',
             effort: (v) => typeof v === 'string', fastMode: (v) => typeof v === 'boolean',
           });

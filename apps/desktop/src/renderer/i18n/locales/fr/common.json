@@ -11639,7 +11639,9 @@
       "description": "Paramètres communs à tous les amis. Ce qui concerne un seul ami se trouve sur sa propre page.",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
-      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas."
+      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas.",
+      "defaultPermission": "Autorisation par défaut des nouveaux amis",
+      "defaultPermissionHint": "Uniquement pour les nouveaux amis, indépendamment des autorisations par défaut des nouvelles tâches. Les amis existants conservent leurs propres autorisations."
     },
     "session": {
       "ownedByBot": "Ouverte par {{name}}",

@@ -11553,7 +11553,9 @@
       "description": "Gemeinsame Einstellungen für alle Freunde. Einstellungen für einzelne Freunde findest du auf deren eigener Seite.",
       "rosterNote": "Die mitgelieferte Auswahl wächst mit jeder Version.",
       "showReplyTarget": "Anzeigen, auf welche Nachricht sich eine Antwort bezieht",
-      "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt."
+      "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt.",
+      "defaultPermission": "Standardberechtigung für neue Freunde",
+      "defaultPermissionHint": "Gilt nur für neu erstellte Freunde, unabhängig von den Standardberechtigungen für neue Aufgaben. Bestehende Freunde behalten ihre eigenen Berechtigungen."
     },
     "session": {
       "ownedByBot": "Von {{name}} geöffnet",

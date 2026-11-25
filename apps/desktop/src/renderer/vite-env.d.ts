@@ -5313,6 +5313,20 @@ interface ElectronAPI {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }>;
+      getDefaultPermissionSettings?: () => Promise<{
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+        isCustomized: boolean;
+      }>;
+      resetDefaultPermissionSettings?: () => Promise<{
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+        isCustomized: boolean;
+      }>;
+      setDefaultPermissionSettings?: (body: {
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+      }) => Promise<{
+        permissions: import('../shared/botDefaults').BotPermissionMode;
+        isCustomized: boolean;
+      }>;
       list: (body?: {
         lastReadAtByBotId?: Record<string, number>;
         welcomeContext?: import('../shared/botWelcomeContext').BotWelcomeContext;

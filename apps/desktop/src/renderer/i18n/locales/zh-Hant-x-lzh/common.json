@@ -11508,7 +11508,9 @@
       "description": "關乎同伴之通用規制。單一同伴之設，在{{pronoun}}自家頁中。",
       "rosterNote": "預置陣容隨版本而增。",
       "showReplyTarget": "顯回覆所應之訊",
-      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。"
+      "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。",
+      "defaultPermission": "新同伴預設權柄",
+      "defaultPermissionHint": "僅施於新設同伴，與新差事預設權柄不相涉。舊有同伴各依其舊制。"
     },
     "session": {
       "ownedByBot": "{{name}} 所開",
