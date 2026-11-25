@@ -14,6 +14,7 @@ import type { BotChatIdentity } from './BotSessionContentHeader';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
+import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
 
@@ -107,6 +108,8 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             shareScope={`bot-dm-root:${rootSessionId}:${rootClientId}`}
             sharing={false}
             showActions={false}
+            copyLinkText={buildSessionMessageDeepLink(rootSessionId, rootClientId)}
+            copyLinkOnly
             onChanged={() => undefined}
           />
         </section>

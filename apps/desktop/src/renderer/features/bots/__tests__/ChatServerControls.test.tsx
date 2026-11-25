@@ -193,7 +193,8 @@ describe('chat interaction controls', () => {
   it.each(['document visibility', 'main window broadcast'] as const)('pauses AI reply reads while hidden by %s and reads once on return', async source => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     onTestFinished(() => { vi.useRealTimers(); });
-    let documentHidden = false, broadcast = (_hidden: boolean) => {};
+    let documentHidden = false;
+    let broadcast: (hidden: boolean) => void = () => {};
     const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => documentHidden);
     onTestFinished(() => visibility.mockRestore());
     Object.assign(window.electronAPI, { onWindowHiddenChange: (listener: (hidden: boolean) => void) => { broadcast = listener; return () => {}; } });
@@ -764,6 +765,37 @@ describe('chat interaction controls', () => {
     fireEvent.click(reaction);
     await waitFor(() => expect(changed).toHaveBeenCalledOnce());
     expect(mocks.react).toHaveBeenCalledWith({ groupId: 'room', messageId: 'root', emoji: '👍', present: false });
+  });
+
+  it('forwards copyLinkText and suppresses group-only actions when copyLinkOnly is set', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      render(
+        <ChatMessageActions
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          shareScope="bot-dm-root:s1:m1"
+          message={message}
+          copyLinkText="cindy://session/s1?message=m1"
+          copyLinkOnly
+          onQuote={vi.fn()}
+          onReply={vi.fn()}
+          onChanged={vi.fn()}
+        />,
+      );
+      expect(screen.queryByRole('button', { name: k('quoteReply') })).toBeNull();
+      expect(screen.queryByRole('button', { name: k('openTopic') })).toBeNull();
+      expect(screen.queryByRole('button', { name: k('addReaction') })).toBeNull();
+      const more = screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' });
+      fireEvent.pointerDown(more);
+      fireEvent.click(more);
+      const copyLink = await screen.findByRole('menuitem', { name: 'chat.messageActionBar.copyLink' });
+      fireEvent.click(copyLink);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('cindy://session/s1?message=m1'));
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true });
+    }
   });
 
   // Unit, PR #7396: a latest refresh must not invalidate the reaction recheck for

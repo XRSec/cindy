@@ -36,6 +36,7 @@ import {
   buildSessionDeepLink,
   buildHistorySessionDeepLink,
   buildSessionMessageDeepLink,
+  buildChatMessageDeepLink,
   findDeepLinkInArgv,
   redactConsumedDeepLinkInArgv,
   findOpenFolderInArgv,
@@ -452,6 +453,41 @@ describe('parseDeepLink', () => {
       messageClientId: 'm1',
       deviceId: 'dev-1',
     });
+  });
+
+  it('parses and builds chat-message deep links for group, thread, and direct messages', () => {
+    const groupUrl = buildChatMessageDeepLink('group-1', 'msg-1');
+    expect(groupUrl).toBe('cindy://chat-message/group-1/msg-1');
+    expect(parseDeepLink(groupUrl)).toEqual({
+      type: 'chat-message',
+      groupId: 'group-1',
+      messageId: 'msg-1',
+    });
+
+    const threadUrl = buildChatMessageDeepLink('group/1', 'msg/2', { threadRootId: 'root-1' });
+    expect(parseDeepLink(threadUrl)).toEqual({
+      type: 'chat-message',
+      groupId: 'group/1',
+      messageId: 'msg/2',
+      threadRootId: 'root-1',
+    });
+
+    const directUrl = buildChatMessageDeepLink('dm-1', 'msg-3', { conversationKind: 'direct' });
+    expect(parseDeepLink(directUrl)).toEqual({
+      type: 'chat-message',
+      groupId: 'dm-1',
+      messageId: 'msg-3',
+      conversationKind: 'direct',
+    });
+
+    expect(parseDeepLink('xdt-maker://chat-message/g1/m1?threadRootId=r1')).toEqual({
+      type: 'chat-message',
+      groupId: 'g1',
+      messageId: 'm1',
+      threadRootId: 'r1',
+    });
+    expect(parseDeepLink('cindy://chat-message/g1')).toBeNull();
+    expect(parseDeepLink('cindy://chat-message/g1/m1/extra')).toBeNull();
   });
 
   it('ignores empty or malformed message anchor but keeps session id', () => {

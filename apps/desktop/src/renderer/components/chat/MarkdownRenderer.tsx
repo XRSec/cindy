@@ -2079,7 +2079,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         }
         const settingsTarget = allowPrivilegedLinks && href ? parseSettingsNavigationUrl(href) : null;
         if (settingsTarget) return <SettingsLinkChip target={settingsTarget} />;
-        if (allowPrivilegedLinks && href != null && hasDeepLinkPathPrefix(href, 'session/')) {
+        if (allowPrivilegedLinks && href != null && (hasDeepLinkPathPrefix(href, 'session/') || hasDeepLinkPathPrefix(href, 'chat-message/'))) {
           // 深链 → 会话 chip:显示会话标题(查不到降级短 ID),点击跳转;
           // 带 ?message= 锚点时进一步定位并高亮目标消息。作者显式写的
           // `[label](…)` 文案(≠ href 本身)作为 chip 文本,不查标题。

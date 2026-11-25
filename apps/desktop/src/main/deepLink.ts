@@ -171,6 +171,9 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
   const prefix = matchDeepLinkPrefix(url);
   if (prefix === null) return null;
   const rest = url.slice(prefix.length);
+  if (rest.startsWith('chat-message/')) {
+    return parseChatMessageRest(rest.slice('chat-message/'.length));
+  }
   if (rest.startsWith('chat-invite/')) {
     const token = rest.slice('chat-invite/'.length);
     return /^[A-Za-z0-9_-]{43}$/.test(token) ? { type: 'chat-invite', token } : { type: 'chat-invite-malformed' };
@@ -288,10 +291,44 @@ function parseSettingsConnectParam(rawValue: string): string | null | typeof INV
 }
 
 /**
+ * Parse `chat-message/<groupId>/<messageId>[?threadRootId=...&conversationKind=direct]`
+ * after stripping `<scheme>://chat-message/`.
+ */
+function parseChatMessageRest(rest: string): Extract<DeepLinkPayload, { type: 'chat-message' }> | null {
+  const hashIdx = rest.indexOf('#');
+  const noHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+  const queryIdx = noHash.indexOf('?');
+  const pathPart = (queryIdx >= 0 ? noHash.slice(0, queryIdx) : noHash).replace(/\/+$/, '');
+  const segments = pathPart.split('/');
+  if (segments.length !== 2 || !segments[0] || !segments[1]) return null;
+  let groupId: string;
+  let messageId: string;
+  try {
+    groupId = decodeURIComponent(segments[0]);
+    messageId = decodeURIComponent(segments[1]);
+  } catch {
+    return null;
+  }
+  if (!groupId || !messageId) return null;
+  const threadRootId = parseSessionQueryParam(rest, 'threadRootId');
+  const conversationKind = parseSessionQueryParam(rest, 'conversationKind');
+  return {
+    type: 'chat-message',
+    groupId,
+    messageId,
+    ...(threadRootId ? { threadRootId } : {}),
+    ...(conversationKind === 'direct' ? { conversationKind: 'direct' } : {}),
+  };
+}
+
+/**
  * 从 session 深链的原始 value 里抽消息锚点或设备归属。
  * 值为空 / 解码失败 → null(锚点非法不拖累 sessionId 本身的解析)。
  */
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
+function parseSessionQueryParam(
+  rawValue: string,
+  key: 'message' | 'device' | 'group' | 'threadRootId' | 'conversationKind',
+): string | null {
   const hashIdx = rawValue.indexOf('#');
   const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
   const queryIdx = noHash.indexOf('?');
@@ -341,6 +378,18 @@ export function buildSessionMessageDeepLink(
 ): string {
   const device = opts?.deviceId ? `&device=${encodeURIComponent(opts.deviceId)}` : '';
   return `${URL_PREFIX}session/${encodeURIComponent(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
+}
+
+export function buildChatMessageDeepLink(
+  groupId: string,
+  messageId: string,
+  opts?: { threadRootId?: string | null; conversationKind?: 'direct' | null },
+): string {
+  const pairs: string[] = [];
+  if (opts?.threadRootId) pairs.push(`threadRootId=${encodeURIComponent(opts.threadRootId)}`);
+  if (opts?.conversationKind === 'direct') pairs.push('conversationKind=direct');
+  const query = pairs.length > 0 ? `?${pairs.join('&')}` : '';
+  return `${URL_PREFIX}chat-message/${encodeURIComponent(groupId)}/${encodeURIComponent(messageId)}${query}`;
 }
 
 /**

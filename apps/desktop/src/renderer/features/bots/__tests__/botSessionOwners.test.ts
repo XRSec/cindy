@@ -141,6 +141,30 @@ describe('伙伴归属表', () => {
     expect(botRouteForOwnedSession([bot], 's-legacy-lane')).toEqual({ route: '/cc-agent/s-legacy-lane', consumesAlert: false });
   });
 
+  it('routes active DM thread sessions back to the companion chat with the thread drawer parameter', () => {
+    const bot = profile({
+      id: 'bot/a',
+      sessions: [
+        { id: 's-main', role: 'canonical', kind: 'chat' },
+        { id: 's-thread', role: 'thread', status: 'active', threadRoot: { rootSessionId: 's-main', rootClientId: 'm-1' } },
+        { id: 's-deleted-thread', role: 'thread', status: 'deleted', threadRoot: { rootSessionId: 's-main', rootClientId: 'm-2' } },
+        { id: 's-old-thread', role: 'thread', status: 'active', threadRoot: { rootSessionId: 's-old', rootClientId: 'm-3' } },
+      ] as unknown as BotProfile['sessions'],
+    });
+    expect(botRouteForOwnedSession([bot], 's-thread')).toEqual({
+      route: '/bots/bot%2Fa/session/s-main?thread=s-thread',
+      consumesAlert: false,
+    });
+    expect(botRouteForOwnedSession([bot], 's-deleted-thread')).toEqual({
+      route: '/cc-agent/s-deleted-thread',
+      consumesAlert: false,
+    });
+    expect(botRouteForOwnedSession([bot], 's-old-thread')).toEqual({
+      route: '/cc-agent/s-old-thread',
+      consumesAlert: false,
+    });
+  });
+
 });
 
 describe('通知入口在伙伴投影未加载时的路由', () => {

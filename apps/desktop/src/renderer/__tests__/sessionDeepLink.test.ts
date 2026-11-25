@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { deviceLinkProjectKey, projectKeyForDeepLink, projectIdentityKey } from '../../shared/projectKeys';
 
 import {
+  buildChatMessageDeepLink,
   buildProjectDeepLink,
   buildSessionDeepLink,
   buildSessionMessageDeepLink,
+  CHAT_MESSAGE_DEEP_LINK_RE_SOURCE,
+  parseChatMessageDeepLinkHref,
   parseProjectDeepLinkHref,
   parseSessionDeepLinkHref,
   PROJECT_DEEP_LINK_RE_SOURCE,
@@ -164,5 +167,48 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
       workingDir: '/tmp/x',
     });
     expect(parseSessionDeepLinkHref('cindy://session/')).toBeNull();
+  });
+});
+
+describe('chat-message deep links', () => {
+  it('builds and parses group, thread, and direct message deep links', () => {
+    const groupHref = buildChatMessageDeepLink('group-1', 'msg-1');
+    expect(groupHref).toBe('cindy://chat-message/group-1/msg-1');
+    expect(parseChatMessageDeepLinkHref(groupHref)).toEqual({
+      groupId: 'group-1',
+      messageId: 'msg-1',
+      threadRootId: null,
+      conversationKind: null,
+    });
+
+    const threadHref = buildChatMessageDeepLink('group/1', 'msg-2', { threadRootId: 'root-1' });
+    expect(parseChatMessageDeepLinkHref(threadHref)).toEqual({
+      groupId: 'group/1',
+      messageId: 'msg-2',
+      threadRootId: 'root-1',
+      conversationKind: null,
+    });
+
+    const directHref = buildChatMessageDeepLink('dm-1', 'msg-3', { conversationKind: 'direct' });
+    expect(parseChatMessageDeepLinkHref(directHref)).toEqual({
+      groupId: 'dm-1',
+      messageId: 'msg-3',
+      threadRootId: null,
+      conversationKind: 'direct',
+    });
+
+    expect(parseChatMessageDeepLinkHref('xdt-maker://chat-message/g1/m1?threadRootId=r1')).toEqual({
+      groupId: 'g1',
+      messageId: 'm1',
+      threadRootId: 'r1',
+      conversationKind: null,
+    });
+    expect(parseChatMessageDeepLinkHref('cindy://chat-message/g1')).toBeNull();
+  });
+
+  it('matches free-text chat-message deep links', () => {
+    const href = buildChatMessageDeepLink('g1', 'm1', { threadRootId: 'r1' });
+    const match = `见 ${href}。`.match(new RegExp(CHAT_MESSAGE_DEEP_LINK_RE_SOURCE));
+    expect(match?.[0]).toBe(href);
   });
 });

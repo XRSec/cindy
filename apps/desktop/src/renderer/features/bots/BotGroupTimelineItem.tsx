@@ -319,6 +319,8 @@ export interface BotGroupTimelineItemProps {
   sharing: boolean;
   /** Context-only roots have no action owner; do not offer sharing or mutations. */
   showActions?: boolean;
+  copyLinkText?: string;
+  copyLinkOnly?: boolean;
   /** Server group id: reactions and the toolbar's reaction picker. */
   reactionGroupId?: string;
   /** The group's server lists who has read a message (`supportsMessageReaders`). */
@@ -493,7 +495,8 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       onOpenThread={!message.pending && props.onOpenThread ? () => props.onOpenThread!(share.threadRootId, share.messageId) : undefined} />
   </> : null;
   // Keep every action slot while awaiting the server id; inert prevents premature interaction.
-  const actions = message.kind === 'message' && props.showActions !== false ? (
+  const copyLinkOnly = Boolean(props.copyLinkOnly && props.copyLinkText);
+  const actions = message.kind === 'message' && (props.showActions !== false || copyLinkOnly) ? (
     <div className={cn('contents', message.pending && 'invisible')} inert={message.pending || undefined} aria-hidden={message.pending || undefined}>
       <ChatMessageHoverActions
         pluginUi={props.pluginUi}
@@ -507,6 +510,8 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onReply={props.onOpenThread ? () => props.onOpenThread!(message.id) : undefined}
         onChanged={props.onChanged}
         copyText={share ? share.status === 'available' ? share.content : '' : undefined}
+        copyLinkText={props.copyLinkText}
+        copyLinkOnly={copyLinkOnly}
         replyCountShown={Boolean(threadPreview)}
         menuActions={props.menuActions}
       />

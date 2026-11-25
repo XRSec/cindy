@@ -114,4 +114,16 @@ describe('remarkSessionLinks', () => {
     expect(children.filter((node) => node.type === 'link').map((n) => (n as { url: string }).url))
       .toEqual([legacy, primary]);
   });
+
+  it('converts bare chat-message URLs into link nodes', () => {
+    const groupUrl = 'cindy://chat-message/group-1/msg-1?threadRootId=root-1';
+    const directUrl = 'xdt-maker://chat-message/dm-1/msg-2?conversationKind=direct';
+    expect(runOnText(`见 ${groupUrl} 和 ${directUrl}.`)).toEqual([
+      { type: 'text', value: '见 ' },
+      { type: 'link', url: groupUrl, children: [{ type: 'text', value: groupUrl }] },
+      { type: 'text', value: ' 和 ' },
+      { type: 'link', url: directUrl, children: [{ type: 'text', value: directUrl }] },
+      { type: 'text', value: '.' },
+    ]);
+  });
 });

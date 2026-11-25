@@ -33,6 +33,7 @@ import { mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGr
 import { BotGroupComposer, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
+import { buildChatMessageDeepLink } from '@/lib/deepLink';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
 import {
   botGroupMemberDisplayName,
@@ -671,6 +672,9 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
         reactionRevision={messageReactionRevision(group, message.id)}
         // A 话题 root may itself be a 引用回复; its original lives in the main timeline.
         quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quoteSources) : undefined}
+        copyLinkText={message.kind === 'message' && !message.pending
+          ? buildChatMessageDeepLink(group.id, message.id, message.id !== rootId ? { threadRootId: rootId } : undefined)
+          : undefined}
         onChanged={onChanged}
         menuActions={postAction ? [postAction] : undefined}
         footer={shared ? <button type="button" onClick={onReveal} disabled={!onReveal}

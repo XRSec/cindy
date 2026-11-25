@@ -26,8 +26,10 @@ import { visit, SKIP } from 'unist-util-visit';
 import {
   parseSessionDeepLinkHref,
   parseProjectDeepLinkHref,
+  parseChatMessageDeepLinkHref,
   SESSION_DEEP_LINK_RE_SOURCE,
   PROJECT_DEEP_LINK_RE_SOURCE,
+  CHAT_MESSAGE_DEEP_LINK_RE_SOURCE,
 } from '@/lib/deepLink';
 import { textContainsDeepLink } from '../../../shared/deepLinkSchemes';
 
@@ -37,12 +39,12 @@ interface SessionLinkMatch {
   value: string;
 }
 
-/** 在一段纯文本里定位所有可解析的深链(session / project)token。 */
+/** 在一段纯文本里定位所有可解析的深链(session / chat-message / project)token。 */
 function findSessionLinkMatches(text: string): SessionLinkMatch[] {
   const matches: SessionLinkMatch[] = [];
   // 正则源与 lib/deepLink.ts 单点共享(userMessageLinkify / pastePipeline 同源)。
   const combined = new RegExp(
-    `(${SESSION_DEEP_LINK_RE_SOURCE})|(${PROJECT_DEEP_LINK_RE_SOURCE})`,
+    `(${SESSION_DEEP_LINK_RE_SOURCE})|(${CHAT_MESSAGE_DEEP_LINK_RE_SOURCE})|(${PROJECT_DEEP_LINK_RE_SOURCE})`,
     'g',
   );
   let m: RegExpExecArray | null;
@@ -51,7 +53,9 @@ function findSessionLinkMatches(text: string): SessionLinkMatch[] {
     const value = m[0].replace(/[.,;:!?]+$/, '');
     const valid = m[1] !== undefined
       ? parseSessionDeepLinkHref(value)
-      : parseProjectDeepLinkHref(value);
+      : m[2] !== undefined
+        ? parseChatMessageDeepLinkHref(value)
+        : parseProjectDeepLinkHref(value);
     if (!valid) continue;
     matches.push({ start: m.index, end: m.index + value.length, value });
   }

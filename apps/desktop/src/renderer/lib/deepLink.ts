@@ -55,6 +55,30 @@ export function buildSessionMessageDeepLink(
   return `${SESSION_PREFIX}${encodeURIComponent(sessionId)}${sessionDeepLinkQuery(opts, messageClientId)}`;
 }
 
+export interface ChatMessageDeepLinkOptions {
+  threadRootId?: string | null;
+  conversationKind?: 'direct' | null;
+}
+
+export interface ChatMessageDeepLinkTarget {
+  groupId: string;
+  messageId: string;
+  threadRootId: string | null;
+  conversationKind: 'direct' | null;
+}
+
+export function buildChatMessageDeepLink(
+  groupId: string,
+  messageId: string,
+  opts?: ChatMessageDeepLinkOptions,
+): string {
+  const pairs: string[] = [];
+  if (opts?.threadRootId) pairs.push(`threadRootId=${encodeURIComponent(opts.threadRootId)}`);
+  if (opts?.conversationKind === 'direct') pairs.push('conversationKind=direct');
+  const query = pairs.length > 0 ? `?${pairs.join('&')}` : '';
+  return `${URL_PREFIX}chat-message/${encodeURIComponent(groupId)}/${encodeURIComponent(messageId)}${query}`;
+}
+
 /**
  * RFC 3986 严格编码:encodeURIComponent 会放行 `!'()*`,而项目深链的文本
  * 匹配白名单(PROJECT_DEEP_LINK_RE_SOURCE)排除裸 `()` `'`(不吞 markdown
@@ -82,6 +106,9 @@ export function buildProjectDeepLink(workingDir: string): string {
  */
 export const SESSION_DEEP_LINK_RE_SOURCE =
   `${DEEP_LINK_SCHEME_RE_GROUP}:\\/\\/session\\/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*)?`;
+
+export const CHAT_MESSAGE_DEEP_LINK_RE_SOURCE =
+  `${DEEP_LINK_SCHEME_RE_GROUP}:\\/\\/chat-message\\/[A-Za-z0-9%~._-]+\\/[A-Za-z0-9%~._-]+(?:\\?[A-Za-z0-9%&=~._-]*)?`;
 
 /**
  * 项目深链 `<scheme>://project/<urlencoded-workingDir>` 的匹配正则源
@@ -199,6 +226,54 @@ export function parseSessionDeepLinkHref(href: string): SessionDeepLinkTarget | 
     }
   }
   return { sessionId, messageClientId, deviceId };
+}
+
+/**
+ * 解析 `<scheme>://chat-message/<groupId>/<messageId>[?threadRootId=...&conversationKind=direct]`。
+ * cindy / xdt-maker 双 scheme 都认;非本形态 / id 为空 / 解码失败 → null。
+ */
+export function parseChatMessageDeepLinkHref(href: string): ChatMessageDeepLinkTarget | null {
+  const rest = stripDeepLinkPathPrefix(href, 'chat-message/');
+  if (rest === null) return null;
+  const hashIdx = rest.indexOf('#');
+  const noHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+  const queryIdx = noHash.indexOf('?');
+  const pathPart = (queryIdx >= 0 ? noHash.slice(0, queryIdx) : noHash).replace(/\/+$/, '');
+  const segments = pathPart.split('/');
+  if (segments.length !== 2 || !segments[0] || !segments[1]) return null;
+  let groupId: string;
+  let messageId: string;
+  try {
+    groupId = decodeURIComponent(segments[0]);
+    messageId = decodeURIComponent(segments[1]);
+  } catch {
+    return null;
+  }
+  if (!groupId || !messageId) return null;
+  let threadRootId: string | null = null;
+  let conversationKind: 'direct' | null = null;
+  if (queryIdx >= 0) {
+    const query = noHash.slice(queryIdx + 1);
+    for (const pair of query.split('&')) {
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = pair.slice(0, eqIdx);
+      if (key !== 'threadRootId' && key !== 'conversationKind') continue;
+      const rawValue = pair.slice(eqIdx + 1);
+      if (!rawValue) continue;
+      try {
+        const decoded = decodeURIComponent(rawValue);
+        if (!decoded) continue;
+        if (key === 'threadRootId' && threadRootId === null) threadRootId = decoded;
+        else if (key === 'conversationKind' && conversationKind === null && decoded === 'direct') {
+          conversationKind = 'direct';
+        }
+      } catch {
+        // 参数编码非法 → 按无该参数处理
+      }
+    }
+  }
+  return { groupId, messageId, threadRootId, conversationKind };
 }
 
 /**
