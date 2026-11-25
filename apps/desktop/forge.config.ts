@@ -733,6 +733,31 @@ function applyMacPackagedDisplayName(buildPath: string, platform: string): void 
   }
 }
 
+function signMacLocalApp(buildPath: string, platform: string): void {
+  if (platform !== 'darwin') return;
+  if (process.env.APPLE_APP_PASSWORD || process.env.CINDY_SKIP_LOCAL_MAC_SIGN === '1') return;
+
+  const preferred = process.env.CINDY_LOCAL_SIGN_IDENTITY || 'XRSec Local Developer';
+  const lookup = spawnSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], {
+    encoding: 'utf8',
+  });
+  if (lookup.status !== 0 || !lookup.stdout?.includes(`"${preferred}"`)) return;
+
+  const apps = fs.readdirSync(buildPath).filter((n) => n.endsWith('.app'));
+  for (const appDir of apps) {
+    const appPath = path.join(buildPath, appDir);
+    const sign = spawnSync(
+      '/usr/bin/codesign',
+      ['--force', '--deep', '--options', 'runtime', '--preserve-metadata=entitlements', '--sign', preferred, appPath],
+      { encoding: 'utf8' },
+    );
+    if (sign.status !== 0) {
+      throw new Error(`[forge:postPackage] codesign failed for ${appPath}: ${sign.stderr || sign.stdout}`);
+    }
+    console.log(`[forge:postPackage] mac local sign → "${preferred}" (${appDir})`);
+  }
+}
+
 /**
  * macOS Live Activity (Agent Island in the system Dynamic Island). `build.mjs` skips
  * every step unless the macOS 27.3 SDK and Apple silicon are available, so older
@@ -2208,6 +2233,7 @@ const config: ForgeConfig = {
           applyMacPackagedDisplayName(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
           installMacDesktopWidgetsExtension(buildPath, opts.platform, opts.arch);
+          signMacLocalApp(buildPath, opts.platform);
         }
       } finally {
         removeCindySourceMetadata();

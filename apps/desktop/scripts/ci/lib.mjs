@@ -788,9 +788,25 @@ export function verifyMacContactsPermissions(appPath, { keychainAccessGroup, sig
   );
 }
 
+function resolveLocalMacSignIdentity() {
+  const preferred = process.env.CINDY_LOCAL_SIGN_IDENTITY || 'XRSec Local Developer';
+  const res = spawnSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], {
+    encoding: 'utf8',
+  });
+  if (res.status === 0 && res.stdout?.includes(`"${preferred}"`)) {
+    return preferred;
+  }
+  return '-';
+}
+
 export function adhocSignMacApp(appPath, helperEntitlementsPath, mainEntitlementsPath, arch) {
-  console.log('==> Ad-hoc signing macOS app for local packaged testing...');
-  const signBase = '/usr/bin/codesign --force --options runtime --sign -';
+  const signIdentity = resolveLocalMacSignIdentity();
+  console.log(
+    signIdentity === '-'
+      ? '==> Ad-hoc signing macOS app for local packaged testing...'
+      : `==> Signing macOS app with local identity "${signIdentity}"...`,
+  );
+  const signBase = `/usr/bin/codesign --force --options runtime --sign "${signIdentity}"`;
   const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
 
   const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
