@@ -10,6 +10,10 @@ export interface AcpSubscriptionOptions {
   onClose?(): void;
   requestPermission(input: AcpRecord, signal: AbortSignal): Promise<boolean>;
 }
+export interface AcpAvailableCommand {
+  name: string;
+  description: string;
+}
 export interface AcpDiscoveredModel {
   id: string; name: string;
   efforts?: Effort[];
@@ -41,6 +45,7 @@ export class AcpSubscriptionSession {
     if (typeof tier.id === 'string' && typeof tier.name === 'string') this.tier = { id: tier.id, name: tier.name };
   }
   models: AcpDiscoveredModel[] = [];
+  availableCommands: AcpAvailableCommand[] = [];
   configOptions: AcpRecord[] = [];
   currentModel: string | undefined;
   currentMode: string | undefined;
@@ -56,7 +61,7 @@ export class AcpSubscriptionSession {
       if (!this.ready) {
         // new/load may publish control state before their response. Preserve it,
         // but never replay historical text/tool events as a new Cindy turn.
-        if (['usage_update', 'config_option_update', 'current_mode_update'].includes(String(update.sessionUpdate))) {
+        if (['usage_update', 'config_option_update', 'current_mode_update', 'available_commands_update'].includes(String(update.sessionUpdate))) {
           this.pendingUpdates.push({ sessionId: params.sessionId, update });
           if (this.pendingUpdates.length > 64) this.pendingUpdates.shift();
         }
@@ -96,7 +101,22 @@ export class AcpSubscriptionSession {
   private receiveUpdate(update: AcpRecord): void {
     if (update.sessionUpdate === 'config_option_update') this.applyConfigOptions(update);
     if (update.sessionUpdate === 'current_mode_update' && typeof update.currentModeId === 'string') this.currentMode = update.currentModeId;
+    if (update.sessionUpdate === 'available_commands_update') this.applyAvailableCommands(update);
     this.options.onUpdate(update);
+  }
+  private applyAvailableCommands(update: AcpRecord): void {
+    if (!Array.isArray(update.availableCommands)) return;
+    const seen = new Set<string>();
+    const commands: AcpAvailableCommand[] = [];
+    for (const entry of update.availableCommands) {
+      const item = record(entry);
+      const rawName = typeof item.name === 'string' ? item.name.trim().replace(/^\/+/, '') : '';
+      if (!rawName || seen.has(rawName)) continue;
+      seen.add(rawName);
+      const description = typeof item.description === 'string' ? item.description.trim() : '';
+      commands.push({ name: rawName, description });
+    }
+    this.availableCommands = commands;
   }
   private applyConfigOptions(reply: AcpRecord): void {
     if (!Array.isArray(reply.configOptions)) return;

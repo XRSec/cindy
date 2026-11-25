@@ -1078,4 +1078,64 @@ describe('AntigravityAgent native Cindy contract', () => {
     await handle.close();
   });
 
+  it('discovers native ACP commands from available_commands_update during probe and live session', async () => {
+    const h = setup(false, true);
+    await h.session.close();
+
+    const received = new Set<(line: string) => void>();
+    const transport: AcpTransport = {
+      onLine: fn => { received.add(fn); return () => { received.delete(fn); }; },
+      onClose: () => () => {},
+      close: async () => {},
+      write(line) {
+        const req = JSON.parse(line);
+        if (req.id === undefined) return;
+        let result: unknown = {};
+        if (req.method === 'initialize') result = { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server' }, agentCapabilities: { loadSession: true, promptCapabilities: {} }, authMethods: [{ id: 'oauth-personal' }] };
+        if (req.method === 'session/new') {
+          result = { sessionId: 's-cmds', _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } }, models: { currentModelId: 'gemini-3-flash', availableModels: [{ modelId: 'gemini-3-flash', name: 'Gemini 3 Flash' }] } };
+        }
+        queueMicrotask(() => {
+          for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }));
+          if (req.method === 'session/new') {
+            for (const fn of received) fn(JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: 's-cmds',
+                update: {
+                  sessionUpdate: 'available_commands_update',
+                  availableCommands: [
+                    { name: '/compact', description: 'Compact conversation' },
+                    { name: 'compact', description: 'Duplicate ignored' },
+                    { name: 'swarm', description: 'Run a swarm' },
+                  ],
+                },
+              },
+            }));
+          }
+        });
+      },
+    };
+
+    const agent = new AntigravityAgent({
+      binaryPath: '/official/agy',
+      runtimeConfig: {},
+      logger: createConsoleLogger('test'),
+      auth: { getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+    }, {
+      connect: async () => ({ transport, assertSubscriptionOnly: async () => {} }),
+      modelsChanged: vi.fn(),
+    });
+
+    await agent.refreshCachedState();
+    expect(agent.listAgentCommands()).toEqual([
+      { kind: 'agent-builtin', name: 'compact', description: 'Compact conversation' },
+      { kind: 'agent-builtin', name: 'swarm', description: 'Run a swarm' },
+    ]);
+
+    await agent.logout();
+    expect(agent.listAgentCommands()).toEqual([]);
+  });
+
 });

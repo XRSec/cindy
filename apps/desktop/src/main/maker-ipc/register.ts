@@ -8106,7 +8106,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const sessionMetaRaw = sessionId ? await maker.getSessionMeta(sessionId) : null;
         // Command palettes for plugin-engine tasks have no built-in session context.
         const sessionMeta = sessionMetaRaw && hasBuiltinAgentKind(sessionMetaRaw) ? sessionMetaRaw : null;
-        const builtins = maker.listAgentCommands(kind);
+        let builtins = maker.listAgentCommands(kind);
+        if (kind === 'antigravity' && builtins.length === 0) {
+          await maker.getAgentAuthState(kind).catch(() => {});
+          builtins = maker.listAgentCommands(kind);
+        }
         const mayListPackageCommands = shouldListPiPackageCommands(
           kind,
           sessionId !== undefined,

@@ -5,10 +5,11 @@ import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, type AgentDeps
 import { scanPiCustomizations } from '../pi/customization-scanner.js';
 import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
 import type { Capabilities } from '../../types/capabilities.js';
+import type { AgentBuiltinCommand } from '../../types/palette.js';
 import type { AgentEvent, AntigravityCommandExit, AntigravityToolActivity, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { ANTIGRAVITY_NATIVE_TOOL_NAME } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
-import { AcpSubscriptionSession, type AcpDiscoveredModel } from './subscription-session.js';
+import { AcpSubscriptionSession, type AcpAvailableCommand, type AcpDiscoveredModel } from './subscription-session.js';
 import { record, type AcpRecord, type AcpResponse, type AcpTransport } from './client.js';
 import { normalizeToolCallFields, type AcpToolCallStatus } from './protocol.js';
 import { acpToolDisplayName } from './translator.js';
@@ -184,7 +185,11 @@ export class AntigravityAgent extends BaseAgent {
   private connectionVersion = 0;
   private retryProbeAt = 0;
   private nativeModels: AcpDiscoveredModel[] = [];
+  private nativeCommands: AgentBuiltinCommand[] = [];
   constructor(deps: AgentDeps, private host: AntigravityHost) { super(deps); }
+  override listAgentCommands(): AgentBuiltinCommand[] {
+    return this.nativeCommands.map((command) => ({ ...command }));
+  }
   override async getAuthState(): Promise<AuthState> { await this.refreshCachedState(); return { ...this.authState }; }
   override async listAgentSkills(opts: Parameters<BaseAgent['listAgentSkills']>[0]): ReturnType<BaseAgent['listAgentSkills']> {
     if (opts.remoteHostId) return { skills: [] };
@@ -282,7 +287,16 @@ export class AntigravityAgent extends BaseAgent {
     this.locallyDisconnected = true;
     this.authState = { authenticated: false, authSource: 'oauth' };
     this.capabilities.multimodal.image = yes;
+    this.nativeCommands = [];
     this.updateModels([], { allowEmpty: true }); this.host.disconnected?.();
+  }
+  private updateCommands(commands: readonly AcpAvailableCommand[]): void {
+    if (commands.length === 0) return;
+    this.nativeCommands = commands.map((command) => ({
+      kind: 'agent-builtin' as const,
+      name: command.name,
+      description: command.description,
+    }));
   }
   private updateModels(models: AcpDiscoveredModel[], { allowEmpty = false }: { allowEmpty?: boolean } = {}): void {
     const admitted = models.filter(m => isAntigravitySubscriptionModel(m.id));
@@ -300,6 +314,7 @@ export class AntigravityAgent extends BaseAgent {
   }
   private publishModels(session: AcpSubscriptionSession): void {
     this.updateModels(session.models);
+    this.updateCommands(session.availableCommands);
     this.capabilities.multimodal.image = session.supportsImageInput ? yes : no;
     this.host.modelsChanged(this.nativeModels, session.tier, { supportsImageInput: session.supportsImageInput });
   }
@@ -530,6 +545,10 @@ export class AntigravityAgent extends BaseAgent {
         const type = update.sessionUpdate;
         if (type === 'config_option_update') {
           if (current.isCurrent?.() !== false && !thisAgent.locallyDisconnected) thisAgent.publishModels(session);
+        } else if (type === 'available_commands_update') {
+          if (current.isCurrent?.() !== false && !thisAgent.locallyDisconnected) {
+            thisAgent.updateCommands(session.availableCommands);
+          }
         } else if (type === 'usage_update') {
           // ACP used/size describes the active context, never account quota or
           // turn input+output totals. Missing fields remain unknown.
