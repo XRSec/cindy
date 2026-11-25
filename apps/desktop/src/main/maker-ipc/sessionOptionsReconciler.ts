@@ -36,6 +36,7 @@ async function readSession(sessionId: string): Promise<SessionExecutionRow | und
 export function createSessionOptionsReconciler(deps: {
   log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   readSession?: (sessionId: string) => Promise<SessionExecutionRow | null | undefined>;
+  normalizeEffort?: (row: SessionExecutionRow) => CreateOpts['effort'];
 }) {
   const { log } = deps;
   const loadSession = deps.readSession ?? readSession;
@@ -78,6 +79,7 @@ export function createSessionOptionsReconciler(deps: {
       }
       co.providerId = row.providerId;
       co.effort = (row.effort ?? undefined) as CreateOpts['effort'];
+      if (deps.normalizeEffort) co.effort = deps.normalizeEffort(row);
       co.fastMode = (row.fastMode ?? false);
       co.permissionMode = permissionModeOrAsk(row.permissionMode);
       // 新建会话的计划模式按落库状态起档：排队项的 createOpts.planMode 是那一条消息的

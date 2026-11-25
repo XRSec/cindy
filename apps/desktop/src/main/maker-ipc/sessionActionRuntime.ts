@@ -51,6 +51,8 @@ export function createSessionActionRuntime<Row extends StoredSession, Live>(deps
       if (action !== 'pi-history' && row.agentDeviceId && !row.remoteHostId) {
         throwIpcError('PRECONDITION_FAILED', 'Restore this task on the computer that runs it first');
       }
+      // Antigravity rewind uses Git shadow savepoints + native context reset rather than mutating a live ACP process.
+      if (action === 'rewind' && row.agentKind === 'antigravity') return null;
       if (!row.sdkSessionId || row.sdkSessionId === '<pending>') {
         // A previous first-turn Claude rewind deliberately detached the native
         // history. Orchestration can still rewind the remaining DB projection.

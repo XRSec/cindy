@@ -2594,7 +2594,9 @@ export interface AgentSwitchIntentRecord {
 }
 
 /** 切到内置引擎的意图。 */
-export type BuiltinAgentSwitchIntentRecord = AgentSwitchIntentRecord & { target: 'claude-code' | 'codex' | 'pi' };
+export type BuiltinAgentSwitchIntentRecord = AgentSwitchIntentRecord & {
+  target: 'claude-code' | 'codex' | 'pi' | 'antigravity';
+};
 
 /** 内置引擎那一套展示与切换只看内置意图；待切到插件引擎时按「没有内置意图」处理。 */
 export function builtinAgentSwitchIntent(
@@ -2603,12 +2605,12 @@ export function builtinAgentSwitchIntent(
   return intent && intent.target !== 'acp' ? (intent as BuiltinAgentSwitchIntentRecord) : null;
 }
 
-/** Same-engine Claude/Codex previews are applied only by the task's host. */
+/** Same-engine Claude/Codex/Antigravity previews are applied only by the task's host. */
 export function isSameEngineNonPiModelIntent(
   intent: BuiltinAgentSwitchIntentRecord | null,
   agentKind: AgentSwitchIntentRecord['target'],
 ): boolean {
-  return !!intent && (agentKind === 'claude-code' || agentKind === 'codex') &&
+  return !!intent && (agentKind === 'claude-code' || agentKind === 'codex' || agentKind === 'antigravity') &&
     intent.target === agentKind && intent.agentDeviceId === undefined;
 }
 
@@ -6783,9 +6785,29 @@ export function handleStreamEvent(
       });
 
       const terminalData = event.data as
-        | { cancelled?: unknown; reason?: unknown; plan?: unknown; raw?: { id?: unknown; status?: unknown } }
+        | {
+            cancelled?: unknown;
+            reason?: unknown;
+            plan?: unknown;
+            raw?: { id?: unknown; status?: unknown };
+            usage?: { tokenUsage?: unknown; contextTokens?: unknown; contextWindow?: unknown };
+          }
         | null
         | undefined;
+      const doneUsage = terminalData?.usage;
+      const doneTokenUsage =
+        typeof doneUsage?.tokenUsage === 'number' &&
+        Number.isFinite(doneUsage.tokenUsage) &&
+        doneUsage.tokenUsage > 0
+          ? doneUsage.tokenUsage
+          : undefined;
+      const doneHasContextSnapshot =
+        typeof doneUsage?.contextWindow === 'number' &&
+        Number.isFinite(doneUsage.contextWindow) &&
+        doneUsage.contextWindow > 0 &&
+        typeof doneUsage?.contextTokens === 'number' &&
+        Number.isFinite(doneUsage.contextTokens) &&
+        doneUsage.contextTokens >= 0;
       const terminalTurnId = typeof terminalData?.raw?.id === 'string' ? terminalData.raw.id : null;
       const terminalTurnStatus =
         typeof terminalData?.raw?.status === 'string' ? terminalData.raw.status : null;
@@ -6849,6 +6871,14 @@ export function handleStreamEvent(
         turnStoppedByUser: state.turnStoppedByUser || terminalCancelled,
         agentStatus: {
           ...state.agentStatus,
+          ...(doneTokenUsage !== undefined ? { tokenUsage: doneTokenUsage } : {}),
+          ...(doneHasContextSnapshot
+            ? {
+                contextTokens: doneUsage!.contextTokens as number,
+                contextWindow: doneUsage!.contextWindow as number,
+                contextWindowFromRuntime: true,
+              }
+            : {}),
           isRunning: false,
           startedAt: null,
           ...stoppedTurnClock(state.agentStatus),
@@ -18988,6 +19018,7 @@ function normalizeAgentSwitchIntent(value: unknown): AgentSwitchIntentRecord | n
     item.targetAgentKind !== 'claude-code'
     && item.targetAgentKind !== 'codex'
     && item.targetAgentKind !== 'pi'
+    && item.targetAgentKind !== 'antigravity'
     && item.targetAgentKind !== 'acp'
   ) return null;
   if (typeof item.model !== 'string' || item.model.length === 0) return null;
@@ -19162,7 +19193,13 @@ function mirrorSessionFields(
   // 同步清 sdkSessionId(旧引擎的原生会话 id 对新引擎无意义,与 noteAgentSwitched
   // 口径一致)。幂等:发起窗口已 noteAgentSwitched → 同值 no-op。
   const pluginEngineFlip = isPluginEngineKind(patch.agentKind);
-  if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi' || pluginEngineFlip) {
+  if (
+    patch.agentKind === 'cc' ||
+    patch.agentKind === 'codex' ||
+    patch.agentKind === 'pi' ||
+    patch.agentKind === 'antigravity' ||
+    pluginEngineFlip
+  ) {
     // 插件引擎任务的事件走 Claude Code 这套通用 reducer，与直接打开的插件引擎任务一致
     // (dbAgentKindToMakerKind 对 'acp' 回落 'claude-code')。
     const nextKind = pluginEngineFlip ? 'claude-code' : dbToMakerAgentKind(patch.agentKind as string);

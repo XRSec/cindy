@@ -10,7 +10,7 @@ import type { AgentEvent, AntigravityCommandExit, AntigravityToolActivity, Inter
 import { ANTIGRAVITY_NATIVE_TOOL_NAME } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
 import { AcpSubscriptionSession, type AcpAvailableCommand, type AcpDiscoveredModel } from './subscription-session.js';
-import { record, type AcpRecord, type AcpResponse, type AcpTransport } from './client.js';
+import { AcpError, record, type AcpRecord, type AcpResponse, type AcpTransport } from './client.js';
 import { normalizeToolCallFields, type AcpToolCallStatus } from './protocol.js';
 import { acpToolDisplayName } from './translator.js';
 import { createHash } from 'node:crypto';
@@ -170,8 +170,8 @@ export class AntigravityAgent extends BaseAgent {
   readonly capabilities: Capabilities = {
     switchModel: yes, availableModels: [], hasFastMode: false, effort: no, effortLevels: [], reasoningDisplay: ['off'],
     permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'acceptEdits', displayName: 'Accept edits' }, { id: 'auto', displayName: 'Auto' }, { id: 'bypassPermissions', displayName: 'Full access' }], setPermissionModeMidSession: yes, planMode: yes,
-    multimodal: { text: yes, image: yes, file: yes }, fork: no, rewind: no, abort: yes,
-    sameTurnSteer: no, extraDirs: no, memory: { supported: no },
+    multimodal: { text: yes, image: yes, file: yes }, fork: no, rewind: yes, abort: yes,
+    sameTurnSteer: yes, extraDirs: no, memory: { supported: no },
   };
   private loginSession?: AcpSubscriptionSession;
   private locallyDisconnected = false;
@@ -404,6 +404,72 @@ export class AntigravityAgent extends BaseAgent {
     let cancelTurn: (() => void) | undefined;
     const openTools = new Map<string, OpenAntigravityTool>();
     const settledTools = new Map<string, { background: boolean; awaitingOutput: boolean }>();
+    const seenMcpTools = new Map<string, { mcpName: string; sourceName: string | undefined }>();
+    const mcpServerNames = (current: typeof connection): string[] =>
+      (current.mcpServers ?? [])
+        .map(server => (typeof server.name === 'string' ? server.name : ''))
+        .filter(Boolean);
+    const normalizeAntigravityMcpTool = (
+      rawName: string | undefined,
+      rawInput: unknown,
+      serverNames: readonly string[],
+      toolCallId?: string,
+    ): { mcpName: string; input: AcpRecord } | null => {
+      const inputObj = record(rawInput);
+      let known = toolCallId ? seenMcpTools.get(toolCallId) : undefined;
+      const name = rawName ?? known?.sourceName;
+      const nested =
+        typeof inputObj.ServerName === 'string' &&
+        typeof inputObj.ToolName === 'string' &&
+        name === 'call_mcp_tool' &&
+        serverNames.includes(inputObj.ServerName)
+          ? { server: inputObj.ServerName, tool: inputObj.ToolName }
+          : null;
+      let direct: { server: string; tool: string } | null = null;
+      if (!nested && typeof name === 'string' && name.startsWith('mcp_')) {
+        for (const server of serverNames) {
+          const prefix = `mcp_${server.replace(/[^A-Za-z0-9_]/g, '_')}_`;
+          if (name.startsWith(prefix) && name.length > prefix.length && (!direct || server.length > direct.server.length)) {
+            direct = { server, tool: name.slice(prefix.length) };
+          }
+        }
+      }
+      const matched = nested ?? direct;
+      if (matched) {
+        known = { mcpName: `mcp__${matched.server}__${matched.tool}`, sourceName: name };
+        if (toolCallId) {
+          if (seenMcpTools.size >= RECENT_TOOL_RESULTS_LIMIT && !seenMcpTools.has(toolCallId)) {
+            const oldest = seenMcpTools.keys().next().value;
+            if (oldest !== undefined) seenMcpTools.delete(oldest);
+          }
+          seenMcpTools.set(toolCallId, known);
+        }
+      }
+      if (!known || (rawName !== undefined && rawName !== known.sourceName)) return null;
+      if (nested) {
+        const argsVal = inputObj.Arguments;
+        if (argsVal !== null && typeof argsVal === 'object' && !Array.isArray(argsVal)) {
+          return { mcpName: known.mcpName, input: argsVal as AcpRecord };
+        }
+        if (typeof argsVal === 'string' && argsVal.trim()) {
+          try {
+            const parsed = JSON.parse(argsVal) as unknown;
+            return {
+              mcpName: known.mcpName,
+              input: parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as AcpRecord) : { value: parsed },
+            };
+          } catch {
+            return { mcpName: known.mcpName, input: { value: argsVal } };
+          }
+        }
+        return { mcpName: known.mcpName, input: {} };
+      }
+      if (direct) {
+        const { toolSummary: _summary, ...rest } = inputObj;
+        return { mcpName: known.mcpName, input: rest };
+      }
+      return { mcpName: known.mcpName, input: inputObj };
+    };
     const watchedCommandCalls = new Set<string>();
     let stopWatchingCommandExits: (() => void) | undefined;
     let commandWake: CommandWake | undefined;
@@ -597,10 +663,16 @@ export class AntigravityAgent extends BaseAgent {
               emit('text', { text: currentText, isFinal: true, isFullText: true });
               currentText = '';
             }
-            const content = {
-              toolName: acpToolDisplayName({ ...tool, kind: tool.kind ?? 'Antigravity' }),
-              input: type === 'tool_call' || tool.title || tool.name ? record(tool.rawInput) : {},
-            };
+            const mcpTool = normalizeAntigravityMcpTool(tool.name, tool.rawInput, mcpServerNames(current), toolUseId);
+            const content = mcpTool
+              ? {
+                  toolName: mcpTool.mcpName,
+                  input: type === 'tool_call' || tool.title || tool.name ? mcpTool.input : {},
+                }
+              : {
+                  toolName: acpToolDisplayName({ ...tool, kind: tool.kind ?? 'Antigravity' }),
+                  input: type === 'tool_call' || tool.title || tool.name ? record(tool.rawInput) : {},
+                };
             call = { background };
             openTools.set(toolUseId, call);
             emit('tool_use', { toolUseId, ...parseMessageToolUse({ role: 'tool_use', toolUseId, content }) }, background, tool.name);
@@ -637,13 +709,20 @@ export class AntigravityAgent extends BaseAgent {
         const metadata = (securityWarning || isInteraction)
           ? { ...(securityWarning ? { securityWarning } : {}), ...(isInteraction ? { isInteraction: true } : {}) }
           : undefined;
+        const toolCallId = typeof input.toolCallId === 'string' ? input.toolCallId : undefined;
+        const mcpTool = normalizeAntigravityMcpTool(
+          typeof input.name === 'string' ? input.name : undefined,
+          input.rawInput,
+          mcpServerNames(current),
+          toolCallId,
+        );
         const decision = await resolver({
           kind: 'permission',
           requestId: `acp-${String(input.toolCallId)}`,
           toolUseId: String(input.toolCallId),
-          toolName: String(input.title ?? input.kind ?? 'Antigravity'),
-          input: record(input.rawInput),
-          title: String(input.title ?? 'Antigravity'),
+          toolName: mcpTool ? mcpTool.mcpName : String(input.title ?? input.kind ?? 'Antigravity'),
+          input: mcpTool ? mcpTool.input : record(input.rawInput),
+          title: mcpTool ? mcpTool.mcpName : String(input.title ?? 'Antigravity'),
           ...(securityWarning ? { description: securityWarning } : {}),
           ...(metadata ? { metadata } : {}),
         }, signal);
@@ -696,7 +775,11 @@ export class AntigravityAgent extends BaseAgent {
       if (!connection.useCachedAuthentication) await session.authenticate();
       id = await session.open({ cachedAuthentication: connection.useCachedAuthentication, resumeId, mcpServers: connection.mcpServers, mode: nativeMode(permission, plan) });
       if (session.currentModel !== opts.model || !session.models.some(model => model.id === opts.model)) await session.setModel(opts.model);
-      if (opts.effort !== undefined && session.currentEffort !== opts.effort) await session.setEffort(opts.effort);
+      const offered = session.models.find(model => model.id === opts.model)?.efforts
+        ?? this.nativeModels.find(model => model.id === opts.model)?.efforts;
+      if (opts.effort !== undefined && session.currentEffort !== opts.effort && (!offered || offered.includes(opts.effort))) {
+        await session.setEffort(opts.effort);
+      }
       lastEffort = session.currentEffort;
       assertCurrent();
       if (this.locallyDisconnected) throw new Error('Google 订阅连接已断开，请先重新连接。');
@@ -724,7 +807,11 @@ export class AntigravityAgent extends BaseAgent {
         if (!replacement.useCachedAuthentication) await resumed.authenticate();
         await resumed.open({ cachedAuthentication: replacement.useCachedAuthentication, resumeId: id, mcpServers: replacement.mcpServers, mode: nativeMode(next, plan) });
         if (resumed.currentModel !== lastModel) await resumed.setModel(lastModel);
-        if (lastEffort !== undefined && resumed.currentEffort !== lastEffort) await resumed.setEffort(lastEffort);
+        const resumedOffered = resumed.models.find(model => model.id === lastModel)?.efforts
+          ?? this.nativeModels.find(model => model.id === lastModel)?.efforts;
+        if (lastEffort !== undefined && resumed.currentEffort !== lastEffort && (!resumedOffered || resumedOffered.includes(lastEffort))) {
+          await resumed.setEffort(lastEffort);
+        }
         assertCurrent();
         if (closed) throw new Error('ANTIGRAVITY_SESSION_CLOSED');
       } catch (error) { await retireSession(); throw error; }
@@ -737,6 +824,63 @@ export class AntigravityAgent extends BaseAgent {
       const pending = run(); control = pending;
       try { await pending; } finally { if (control === pending) control = undefined; }
     };
+    interface TurnUsageTotals {
+      inputTokens?: number;
+      outputTokens?: number;
+      cacheReadTokens?: number;
+      cacheCreateTokens?: number;
+      totalTokens?: number;
+    }
+    interface ActiveAntigravityTurn {
+      controller: AbortController;
+      epoch: number;
+      wake?: CommandWake;
+      cancelledByCaller: boolean;
+      settled: boolean;
+      pendingLegs: number;
+      latestLegId: number;
+      latestOutcome?: AcpResponse;
+      nextLegId: number;
+      settledLegs: Set<number>;
+      accumulatedUsage: TurnUsageTotals;
+      steerInFlight: boolean;
+      pendingSteer?: {
+        legId: number;
+        previousLatestLegId: number;
+        accept(): void;
+        reject(error: Error): void;
+      };
+      settleLeg(legId: number, outcome: AcpResponse): void;
+    }
+    const addOpt = (a: number | undefined, b: number | undefined): number | undefined =>
+      a !== undefined || b !== undefined ? (a ?? 0) + (b ?? 0) : undefined;
+    const parseResultUsage = (result: AcpRecord): TurnUsageTotals => {
+      const u = record(result.usage);
+      const nonNeg = (v: unknown): number | undefined =>
+        typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+      const inputTokens = nonNeg(u.inputTokens);
+      const baseOutputTokens = nonNeg(u.outputTokens);
+      const thoughtTokens = nonNeg(u.thoughtTokens);
+      const outputTokens = baseOutputTokens !== undefined
+        ? baseOutputTokens + (thoughtTokens ?? 0)
+        : thoughtTokens;
+      const cacheReadTokens = nonNeg(u.cachedReadTokens) ?? nonNeg(u.cacheReadTokens);
+      const cacheCreateTokens = nonNeg(u.cachedWriteTokens) ?? nonNeg(u.cacheCreateTokens);
+      const totalTokens = nonNeg(u.totalTokens) ?? (
+        inputTokens !== undefined || outputTokens !== undefined || cacheReadTokens !== undefined || cacheCreateTokens !== undefined
+          ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreateTokens ?? 0)
+          : undefined
+      );
+      return { inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens, totalTokens };
+    };
+    const mergeUsageTotals = (a: TurnUsageTotals, b: TurnUsageTotals): TurnUsageTotals => ({
+      inputTokens: addOpt(a.inputTokens, b.inputTokens),
+      outputTokens: addOpt(a.outputTokens, b.outputTokens),
+      cacheReadTokens: addOpt(a.cacheReadTokens, b.cacheReadTokens),
+      cacheCreateTokens: addOpt(a.cacheCreateTokens, b.cacheCreateTokens),
+      totalTokens: addOpt(a.totalTokens, b.totalTokens),
+    });
+    let activeTurn: ActiveAntigravityTurn | undefined;
     const send = async (message: UserMessage, sendOpts?: SendOptions, wake?: CommandWake) => {
       if (wake) {
         assertWakeReady(wake);
@@ -747,17 +891,28 @@ export class AntigravityAgent extends BaseAgent {
       if (this.locallyDisconnected) throw new Error('Google 订阅连接已断开，请先重新连接。');
       if (active || closed || control || sendOpts?.turnPermissionPolicy) throw new Error('ANTIGRAVITY_TURN_UNSUPPORTED');
       const controller = new AbortController();
-      const epoch = inputEpoch;
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+      const turn: ActiveAntigravityTurn = {
+        controller,
+        epoch: inputEpoch,
+        wake,
+        cancelledByCaller: false,
+        settled: false,
+        pendingLegs: 1,
+        latestLegId: 1,
+        nextLegId: 1,
+        settledLegs: new Set<number>(),
+        accumulatedUsage: {},
+        steerInFlight: false,
+        settleLeg: () => {},
+      };
       const claimTurn = () => {
-        turnController = controller; active = true; currentText = '';
+        turnController = controller; active = true; activeTurn = turn; currentText = '';
         cancelTurn = cancelled;
       };
-      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
-      let settled = false;
-      let cancelledByCaller = false;
       const cancelled = () => {
         if (controller.signal.aborted) return;
-        cancelledByCaller = true;
+        turn.cancelledByCaller = true;
         controller.abort();
         try { session.cancel(); } catch { /* A closed transport cannot accept a late prompt. */ }
         if (!promptDispatched) return;
@@ -779,6 +934,7 @@ export class AntigravityAgent extends BaseAgent {
         if (cancelTimer) clearTimeout(cancelTimer);
         if (turnController === controller) {
           active = false;
+          activeTurn = undefined;
           promptDispatched = false;
           turnController = undefined;
           cancelTurn = undefined;
@@ -786,20 +942,20 @@ export class AntigravityAgent extends BaseAgent {
         sendOpts?.signal?.removeEventListener('abort', cancelled);
       };
       const finish = (outcome: AcpResponse) => {
-        if (settled) return;
-        settled = true;
+        if (turn.settled) return;
+        turn.settled = true;
         const text = currentText;
         currentText = '';
         const result = 'result' in outcome ? outcome.result : {};
-        const cancelled = cancelledByCaller || result.stopReason === 'cancelled';
-        const mayArmWake = !closed && epoch === inputEpoch && result.stopReason === 'end_turn' &&
-          !cancelled && (!wake || commandWake === wake);
-        if (wake && !mayArmWake && commandWake === wake) clearCommandWake();
+        const cancelledOutcome = turn.cancelledByCaller || result.stopReason === 'cancelled';
+        const mayArmWake = !closed && turn.epoch === inputEpoch && result.stopReason === 'end_turn' &&
+          !cancelledOutcome && (!turn.wake || commandWake === turn.wake);
+        if (turn.wake && !mayArmWake && commandWake === turn.wake) clearCommandWake();
         release();
         if (text) emit('text', { text, isFinal: true, isFullText: true });
         for (const [toolUseId, call] of openTools) {
           if (call.background) continue;
-          if (cancelled || 'error' in outcome) {
+          if (cancelledOutcome || 'error' in outcome) {
             finishTool(toolUseId, 'Interrupted before the tool finished.', true);
           } else {
             call.background = true;
@@ -811,44 +967,76 @@ export class AntigravityAgent extends BaseAgent {
             }
           }
         }
-        if ('error' in outcome && !cancelledByCaller) {
+        if ('error' in outcome && !turn.cancelledByCaller) {
           emit('error', { message: outcome.error.message, isTerminal: true });
           return;
         }
-        if (result.stopReason === 'refusal' && !text && !cancelled) {
+        if (result.stopReason === 'refusal' && !text && !cancelledOutcome) {
           emit('error', { message: 'Antigravity 拒绝了本次请求（refusal），请检查提示词或订阅状态。', isTerminal: true });
           return;
         }
-        const u = record(result.usage);
-        const nonNeg = (v: unknown): number | undefined =>
-          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
-        const inputTokens = nonNeg(u.inputTokens);
-        const baseOutputTokens = nonNeg(u.outputTokens);
-        const thoughtTokens = nonNeg(u.thoughtTokens);
-        const outputTokens = baseOutputTokens !== undefined
-          ? baseOutputTokens + (thoughtTokens ?? 0)
-          : thoughtTokens;
-        const cacheReadTokens = nonNeg(u.cachedReadTokens) ?? nonNeg(u.cacheReadTokens);
-        const cacheCreateTokens = nonNeg(u.cachedWriteTokens) ?? nonNeg(u.cacheCreateTokens);
-        const totalTokens = nonNeg(u.totalTokens) ?? (
-          inputTokens !== undefined || outputTokens !== undefined || cacheReadTokens !== undefined || cacheCreateTokens !== undefined
-            ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreateTokens ?? 0)
-            : undefined
-        );
-        if (totalTokens !== undefined) usage = { ...usage, tokenUsage: totalTokens };
-        if (inputTokens !== undefined) usage = { ...usage, inputTokens };
-        if (outputTokens !== undefined) usage = { ...usage, outputTokens };
-        if (cacheReadTokens !== undefined) usage = { ...usage, cacheReadTokens };
-        if (cacheCreateTokens !== undefined) usage = { ...usage, cacheCreateTokens };
+        const mergedUsage = turn.accumulatedUsage;
+        if (mergedUsage.totalTokens !== undefined) usage = { ...usage, tokenUsage: mergedUsage.totalTokens };
+        if (mergedUsage.inputTokens !== undefined) usage = { ...usage, inputTokens: mergedUsage.inputTokens };
+        if (mergedUsage.outputTokens !== undefined) usage = { ...usage, outputTokens: mergedUsage.outputTokens };
+        if (mergedUsage.cacheReadTokens !== undefined) usage = { ...usage, cacheReadTokens: mergedUsage.cacheReadTokens };
+        if (mergedUsage.cacheCreateTokens !== undefined) usage = { ...usage, cacheCreateTokens: mergedUsage.cacheCreateTokens };
         emit('done', {
-          stopReason: cancelled ? 'cancelled' : result.stopReason,
+          stopReason: cancelledOutcome ? 'cancelled' : result.stopReason,
           result: text,
-          status: cancelled ? 'cancelled' : 'completed',
-          ...(cancelled ? { cancelled: true } : {}),
+          status: cancelledOutcome ? 'cancelled' : 'completed',
+          ...(cancelledOutcome ? { cancelled: true } : {}),
           usage,
         });
         clearEmptyCommandWake();
         scheduleCommandWake();
+      };
+      turn.settleLeg = (legId: number, outcome: AcpResponse) => {
+        if (turn.settled || turn.settledLegs.has(legId)) return;
+        turn.settledLegs.add(legId);
+        turn.pendingLegs = Math.max(0, turn.pendingLegs - 1);
+        const pending = turn.pendingSteer;
+        if (pending) {
+          if (legId === pending.legId) {
+            turn.pendingSteer = undefined;
+            if ('error' in outcome) {
+              if (turn.pendingLegs > 0) turn.latestLegId = pending.previousLatestLegId;
+              else turn.latestOutcome = outcome;
+              const err = outcome.error;
+              const uncertain = err instanceof AcpError && (err.code === -32001 || err.code === -32002);
+              pending.reject(uncertain ? new Error(`Antigravity steer delivery uncertain: ${err.message}`) : err);
+              if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
+              return;
+            }
+            turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
+            if (legId === turn.latestLegId) turn.latestOutcome = outcome;
+            if (turn.cancelledByCaller || outcome.result.stopReason === 'cancelled') {
+              pending.reject(new Error('Antigravity steer delivery uncertain: turn cancelled'));
+            } else {
+              pending.accept();
+            }
+            if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
+            return;
+          }
+          if ('result' in outcome && !turn.cancelledByCaller && outcome.result.stopReason !== 'cancelled') {
+            turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
+            turn.pendingSteer = undefined;
+            pending.accept();
+            if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
+            return;
+          }
+          turn.pendingSteer = undefined;
+          const reason = 'error' in outcome ? outcome.error.message : 'turn cancelled';
+          pending.reject(new Error(`Antigravity steer delivery uncertain: ${reason}`));
+          if (legId === turn.latestLegId) turn.latestOutcome = outcome;
+          if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
+          return;
+        }
+        if ('result' in outcome) {
+          turn.accumulatedUsage = mergeUsageTotals(turn.accumulatedUsage, parseResultUsage(outcome.result));
+        }
+        if (legId === turn.latestLegId) turn.latestOutcome = outcome;
+        if (turn.pendingLegs === 0) finish(turn.latestOutcome ?? outcome);
       };
       try {
         sendOpts?.signal?.throwIfAborted(); controller.signal.throwIfAborted();
@@ -880,12 +1068,88 @@ export class AntigravityAgent extends BaseAgent {
             promptDispatched = true;
             emit('status', { isRunning: true, status: 'Thinking...', ...(wake ? { providerInitiatedTurn: true } : {}) });
           },
-          response: finish,
+          response: outcome => turn.settleLeg(1, outcome),
         });
         void dispatched.completion.catch(error => {
-          finish({ error: error instanceof Error ? error : new Error('ACP 请求失败') });
+          turn.settleLeg(1, { error: error instanceof Error ? error : new Error('ACP 请求失败') });
         });
       } catch (error) { release(); throw error; }
+    };
+    const steer = async (message: UserMessage, sendOpts?: SendOptions): Promise<void> => {
+      if (this.locallyDisconnected) throw new Error('Google 订阅连接已断开，请先重新连接。');
+      const turn = activeTurn;
+      if (!active || !turn || turn.settled || turn.cancelledByCaller || !promptDispatched) {
+        throw new Error('[NO_ACTIVE_TURN] No active Antigravity turn to steer');
+      }
+      if (closed || !usable || control || turn.steerInFlight || sendOpts?.turnPermissionPolicy) {
+        throw new Error('Antigravity turn cannot accept steer right now');
+      }
+      sendOpts?.signal?.throwIfAborted();
+      if (connection.assertGenerationAllowed) await connection.assertGenerationAllowed();
+      else if (this.host.assertGenerationAllowed) await this.host.assertGenerationAllowed();
+      else throw new Error('ANTIGRAVITY_GENERATION_POLICY_UNAVAILABLE');
+      if (!session.tier || !/^(Google AI |AI )?(Pro|Ultra)$/i.test(session.tier.name)) throw new Error('ANTIGRAVITY_PERSONAL_PLAN_UNVERIFIED');
+      if (!isAntigravitySubscriptionModel(session.currentModel ?? '')) throw new Error('ANTIGRAVITY_SUBSCRIPTION_MODEL_REQUIRED');
+      const content = await promptContent(message, { supportsImageInput: session.supportsImageInput });
+      sendOpts?.signal?.throwIfAborted();
+      if (!active || activeTurn !== turn || turn.settled || turn.cancelledByCaller || !promptDispatched) {
+        throw new Error('[NO_ACTIVE_TURN] No active Antigravity turn to steer');
+      }
+      if (closed || !usable || control || turn.steerInFlight) {
+        throw new Error('Antigravity turn cannot accept steer right now');
+      }
+      cancelPendingBackgroundWake();
+      lastNativeBackgroundOutputAt = -Infinity;
+      const legId = ++turn.nextLegId;
+      turn.steerInFlight = true;
+      let acceptSteer!: () => void;
+      let rejectSteer!: (error: Error) => void;
+      const handoff = new Promise<void>((resolve, reject) => {
+        acceptSteer = resolve;
+        rejectSteer = reject;
+      });
+      try {
+        const previousLatestLegId = turn.latestLegId;
+        const dispatched = await session.dispatchPrompt(
+          content,
+          turn.controller.signal,
+          {
+            sent() {
+              turn.pendingLegs++;
+              turn.latestLegId = legId;
+              turn.pendingSteer = { legId, previousLatestLegId, accept: acceptSteer, reject: rejectSteer };
+              turn.epoch = inputEpoch;
+              turn.wake = undefined;
+              if (currentText) {
+                emit('text', { text: currentText, isFinal: true, isFullText: true });
+                currentText = '';
+              }
+            },
+            response: outcome => turn.settleLeg(legId, outcome),
+          },
+          { steer: true },
+        );
+        void dispatched.completion.catch(error => {
+          turn.settleLeg(legId, { error: error instanceof Error ? error : new Error('ACP 请求失败') });
+        });
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            handoff,
+            new Promise<void>(resolve => {
+              graceTimer = setTimeout(() => {
+                if (turn.pendingSteer?.legId === legId) turn.pendingSteer = undefined;
+                resolve();
+              }, 80);
+              graceTimer.unref?.();
+            }),
+          ]);
+        } finally {
+          if (graceTimer) clearTimeout(graceTimer);
+        }
+      } finally {
+        turn.steerInFlight = false;
+      }
     };
     return {
       id: scope + id, agentKind: 'antigravity', get model() { return session.currentModel ?? opts.model; },
@@ -895,7 +1159,7 @@ export class AntigravityAgent extends BaseAgent {
       cancelPendingBackgroundWake,
       getUsageSnapshot: () => ({ ...usage }),
       send: (message, sendOpts) => send(message, sendOpts),
-      steer: async () => { throw new Error('ANTIGRAVITY_STEER_NOT_IMPLEMENTED'); },
+      steer: (message, sendOpts) => steer(message, sendOpts),
       abort: async () => {
         cancelPendingBackgroundWake();
         if (cancelTurn) cancelTurn();
@@ -907,7 +1171,11 @@ export class AntigravityAgent extends BaseAgent {
         if (modelOpts?.effort !== undefined && offered && !offered.includes(modelOpts.effort)) throw new Error('ANTIGRAVITY_EFFORT_UNSUPPORTED');
         try {
           await session.setModel(model);
-          if (modelOpts?.effort !== undefined) await session.setEffort(modelOpts.effort);
+          if (modelOpts?.effort !== undefined) {
+            const updatedOffered = session.models.find(candidate => candidate.id === model)?.efforts;
+            if (updatedOffered && !updatedOffered.includes(modelOpts.effort)) throw new Error('ANTIGRAVITY_EFFORT_UNSUPPORTED');
+            await session.setEffort(modelOpts.effort);
+          }
           lastModel = model; lastEffort = session.currentEffort;
         } catch (error) {
           // Keep the host's unchanged route and the native route together. If

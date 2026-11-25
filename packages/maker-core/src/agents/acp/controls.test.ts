@@ -232,4 +232,21 @@ describe('Antigravity native controls', () => {
     expect(handle.getUsageSnapshot()).toMatchObject({ contextTokens: 350, contextWindow: 1048576, tokenUsage: 1234 });
     await handle.close();
   });
+  // Unit: real AntigravityAgent.startSession + setModel; gap: stale effort passed for fixed-effort Orchestrator caused AcpError(-32602);
+  // minimal failing input: startSession({ model: 'gemini-pro-orchestrator-g1-pro', effort: 'medium' }).
+  it('ignores stale startup effort when starting or reconnecting a fixed-effort Orchestrator session', async () => {
+    const h = peer(); await h.session.close();
+    const handle = await h.agent.startSession({
+      providerId: 'google-antigravity-subscription',
+      workingDir: '/workspace',
+      model: 'gemini-pro-orchestrator-g1-pro',
+      effort: 'medium',
+      permissionMode: 'auto',
+    });
+    expect(h.native()).toEqual({ model: 'gemini-pro-orchestrator-g1-pro', thought: '', mode: 'auto' });
+    await handle.setPermissionMode!('bypassPermissions');
+    expect(h.native()).toEqual({ model: 'gemini-pro-orchestrator-g1-pro', thought: '', mode: 'default' });
+    await expect(handle.setModel!('gemini-pro-orchestrator-g1-pro', { effort: 'medium' })).rejects.toThrow('ANTIGRAVITY_EFFORT_UNSUPPORTED');
+    await handle.close();
+  });
 });

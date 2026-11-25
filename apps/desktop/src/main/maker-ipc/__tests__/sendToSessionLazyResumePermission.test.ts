@@ -447,7 +447,7 @@ it('advances an accepted send_to_session with a dispatcher without touching huma
 // public group timeline. Guard tier executes the real handoff and group-dispatch
 // closures; existing permission tests did not cover role=group or false receipts.
 describe('external handoff to hidden group lanes', () => {
-  function groupHarness(live: boolean) {
+  function groupHarness(live: boolean, overrides: Record<string, unknown> = {}) {
     const sync = vi.fn(async () => undefined);
     const persist = vi.fn(async () => undefined);
     const accepted = vi.fn();
@@ -459,7 +459,7 @@ describe('external handoff to hidden group lanes', () => {
       live ? { child: { id: 'child', agentKind: 'codex' } } : {}, {
         getDbClient: () => ({ drizzle: { select: () => dbChain } }),
         botSessionLinks: links,
-        syncBotLanePermission: sync, persistUserTurnMessage: persist,
+        syncBotLanePermission: sync, persistUserTurnMessage: persist, ...overrides,
       });
     return { ...h, sync, persist, accepted };
   }
@@ -488,6 +488,20 @@ describe('external handoff to hidden group lanes', () => {
     expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
       targetSessionId: 'child', clientId: 'bot-group:managed-turn', message: 'Managed group turn',
     }));
+  });
+
+  it('queues a plugin-engine group turn only from the group dispatcher', async () => {
+    const maker = { getSession: () => undefined, getSessionMeta: async () => ({ id: 'child', agentKind: 'acp' }) };
+    const h = groupHarness(false, { maker });
+    const input = { targetSessionId: 'child', message: 'Reply to the group', clientId: 'bot-group:managed-turn' };
+    expect(await h.sendToSessionInternal(input)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(await h.dispatchBotSessionMessage(input)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(await h.groupDispatch(input)).toMatchObject({ ok: true, wakeKind: 'queued', queuedMessageId: input.clientId });
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(1);
+
+    const ordinary = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, { maker });
+    expect(await ordinary.groupDispatch(input)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(ordinary.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
   });
 
   it('preserves host continuations inside a group lane', async () => {
@@ -881,6 +895,31 @@ describe('queued cold start keeps the persisted Plan', () => {
     };
     await reconcile('child', co);
     expect(co).toMatchObject({ permissionMode: 'auto', planMode: planModeEnabled });
+  });
+
+  // Unit: real createSessionOptionsReconciler; gap: fixed-effort model switch leaves historical effort in SQLite,
+  // which must be normalized away before lazy-create; minimal failing input: row.model='gemini-pro-orchestrator', row.effort='medium'.
+  it('clears stale DB effort via normalizeEffort when reconciling a fixed-effort model', async () => {
+    const reconcile = createSessionOptionsReconciler({
+      log: { warn() {} },
+      readSession: async () => ({
+        agentKind: 'antigravity',
+        model: 'gemini-pro-orchestrator',
+        sdkSessionId: null,
+        providerId: 'google-antigravity-subscription',
+        effort: 'medium',
+        fastMode: false,
+        permissionMode: 'auto',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+      }),
+      normalizeEffort: (row) => (row.model === 'gemini-pro-orchestrator' ? undefined : (row.effort ?? undefined) as MakerSessionCreateOpts['effort']),
+    });
+    const co = { agentKind: 'antigravity', workingDir: '/workspace', model: 'gemini-3.8-flash', effort: 'medium' } as unknown as MakerSessionCreateOpts;
+    await reconcile('orch-1', co);
+    expect(co.model).toBe('gemini-pro-orchestrator');
+    expect(co.effort).toBeUndefined();
   });
 });
 
