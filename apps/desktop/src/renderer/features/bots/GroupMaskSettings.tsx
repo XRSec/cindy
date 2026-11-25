@@ -12,8 +12,8 @@ import { SETTINGS_DIVIDER, SETTINGS_HINT, SettingsCard, SettingsNotice, Settings
 import { Reply } from 'lucide-react';
 
 /** A setting row whose choice sits on the right, in the group settings' row look. */
-function SelectRow(props: SelectProps) {
-  return <SettingsRow wrap title={props.label} trailing={<Select {...props} size="compact" />} />;
+function SelectRow({ hint, ...props }: SelectProps & { hint?: string }) {
+  return <SettingsRow wrap title={props.label} hint={hint} trailing={<Select {...props} size="compact" />} />;
 }
 
 const key = (name: string) => `bots.groupChat.mask.${name}`;
@@ -38,7 +38,7 @@ export function GroupMaskSettings({ groupId }: { groupId: string }) {
       </SettingsCard>
       {mask.error && <SettingsNotice tone="error" action={<Button variant="secondary" size="sm" onClick={mask.retry}>{t(key('retry'))}</Button>}>{t(key('saveError'))}</SettingsNotice>}
       <SettingsCard>
-        <SelectRow label={t(key('companion'))} value={config.companionId ?? ''} disabled={saving} truncateOptions
+        <SelectRow label={t(key('companion'))} hint={t(key('companionHint'))} value={config.companionId ?? ''} disabled={saving} truncateOptions
           options={mask.companions.map(c => ({ value: c.id, label: c.name }))}
           onValueChange={companionId => update({ companionId })} />
         <SettingsRow title={t(key('enabled'))} trailing={<Switch checked={config.enabled} disabled={saving || !config.companionId} aria-label={t(key('enabled'))}

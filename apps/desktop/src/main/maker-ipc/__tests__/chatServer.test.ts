@@ -11,7 +11,7 @@ import { HOST_ONLY_AGENT_PREFIX, type AgentInputQueuedMessage } from '../../../s
 const avatarUpload = vi.hoisted(() => vi.fn());
 const videoPut = vi.hoisted(() => vi.fn());
 vi.mock('../../ossPublicUpload.js', () => ({ uploadPublicAsset: avatarUpload }));
-const fixture = vi.hoisted(() => ({ upload: vi.fn<(...args: Parameters<ReturnType<typeof import('../chatServerMedia.js').createChatMedia>['upload']>) => Promise<unknown[]>>(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[], token: 'isolated-test-token', refresh: vi.fn(async () => true), requests: [] as Array<{ url: string; token: string; actor?: string }> }));
+const fixture = vi.hoisted(() => ({ upload: vi.fn<(...args: Parameters<ReturnType<typeof import('../chatServerMedia.js').createChatMedia>['upload']>) => Promise<unknown[]>>(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], recoveredMessages: [] as Array<{ sessionId: string; clientId: string }>, sockets: [] as import('ws').WebSocket[], token: 'isolated-test-token', refresh: vi.fn(async () => true), requests: [] as Array<{ url: string; token: string; actor?: string }> }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
 const replyFiles = vi.hoisted(() => ({ prepare: vi.fn(async (text: string, _sessionId?: string, _assertCurrent?: () => void, _fallbackId?: string | null, _omitOutsideWorkingDir?: boolean): Promise<{ text: string; attachments: unknown[]; omittedFiles?: number }> => ({ text, attachments: [] })) }));
@@ -36,7 +36,7 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   read: () => structuredClone(assistantStore.value),
   save: (value: Record<string, unknown>) => { assistantStore.value = structuredClone(value); },
 }) }));
-beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; assistantStore.value = {}; });
+beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; assistantStore.value = {}; fixture.recoveredMessages = []; });
 const migration = vi.hoisted(() => ({ read: vi.fn<(_groupId: string) => { roomId: string; sequence: number; version: 2 } | null>(() => null), save: vi.fn() }));
 const sendJournal = vi.hoisted(() => ({ enabled: false, rows: new Map<string, { intent?: unknown; receipt?: string }>() }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
@@ -66,7 +66,7 @@ vi.mock('node:fs', async original => ({ constants: (await original<typeof import
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 const replyScope = vi.hoisted(() => ({ snapshot: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => replyScope.snapshot, getDbClient: () => ({ drizzle: {
-  select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
+  select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }], orderBy: () => ({ limit: async () => fixture.recoveredMessages }) }) }) }),
   insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
 } }) }));
 vi.mock('node:http', async () => {
@@ -2766,6 +2766,105 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.abortLane).not.toHaveBeenCalled();
     });
 
+    // Unit: when personalMask is available, 「群里的 Cindy」 shares the same companion selected in AI reply mode
+    // (defaultCompanionId or saved companionId) instead of opening a cindy-default ordinary task.
+    // Gap: existing group-Cindy tests only ran with personalMask off (ensureGroupAssistantSession fallback).
+    // Minimal failure: owner sends an unaddressed group message, then switches companionId in mask settings.
+    it('routes group Cindy through the same companion selected in AI reply mode and switches when mask changes', async () => {
+      const opsBotId = 'bot-ops-local';
+      const opsActorId = '99999999-9999-4999-8999-999999999999';
+      fixture.profiles = [
+        { id: 'local-bot', displayName: 'Cindy', description: 'Main assistant', avatar: '', avatarColor: 'violet', status: 'active' },
+        { id: opsBotId, displayName: 'Ops', description: 'VPS steward', avatar: '', avatarColor: 'emerald', status: 'active' },
+      ];
+      deps.ensureLane = vi.fn(async (input: { botId: string; groupId: string }) => ({
+        ok: true as const, sessionId: `lane:${input.botId}:${input.groupId}`, created: true,
+      }));
+      const opsMember = { id: opsActorId, kind: 'bot', name: 'Ops', displayName: 'Ops', avatar: null, nickname: null, state: 'joined', role: 'member', ownerActorId: selfId, ownerName: 'Chris', guestAccess: 'none', accessRevision: 1 };
+      members = [...cindyMembers, luna, opsMember];
+      let chosenCompanionId: string | null = null;
+      let revision = 1;
+      const maskState = () => ({
+        self: { id: selfId, name: 'Chris', avatarUrl: null },
+        companions: [
+          { id: botId, name: 'Cindy', avatarUrl: null },
+          { id: opsActorId, name: 'Ops', avatarUrl: null },
+        ],
+        defaultCompanionId: botId,
+        revision,
+        status: 'off' as const,
+        manualRunning: false,
+        toolAccessSupported: true,
+        digestStatus: 'idle' as const,
+        settings: {
+          companionId: chosenCompanionId,
+          enabled: false,
+          access: 'chat' as const,
+          trigger: 'manual' as const,
+          start: '09:00',
+          end: '18:00',
+          timeZone: 'UTC',
+          resumeMinutes: 30,
+          collectTodos: false,
+          digest: 'manual' as const,
+        },
+      });
+      const original = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1, groupTeammateMentions: 1, personalMask: 1 }, groupAssistantActorId: cindyId } };
+        if (route === '/actors' && method === 'GET') {
+          return {
+            body: [
+              { id: botId, kind: 'bot', externalId: 'local-bot', name: 'Cindy', avatar: null, disabled: false },
+              { id: opsActorId, kind: 'bot', externalId: opsBotId, name: 'Ops', avatar: null, disabled: false },
+            ],
+          };
+        }
+        if (route === `/conversations/${roomId}/mask`) {
+          if (method === 'POST' && body?.type === 'save') {
+            chosenCompanionId = (body.settings as { companionId?: string | null })?.companionId ?? null;
+            revision += 1;
+          }
+          return { body: maskState() };
+        }
+        return original(route, method, body);
+      });
+
+      // Turn 1: companionId unset -> falls back to defaultCompanionId (`local-bot`) via ensureLane, not ensureGroupAssistantSession.
+      await ask(5, 'Check VPS1 status');
+      expect(deps.ensureGroupAssistantSession).not.toHaveBeenCalled();
+      expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({
+        botId: 'local-bot',
+        groupId: roomId,
+        chatAccess: { mode: 'owner', revision: 1 },
+      }));
+      const firstInput = dispatched()[0]!;
+      expect(firstInput.targetSessionId).toBe(`lane:local-bot:${roomId}`);
+      expect(await service.settleLaneTurn({ ...terminal, sessionId: firstInput.targetSessionId, activeInputClientId: firstInput.clientId, resultText: 'VPS1 healthy' })).toBe(true);
+
+      // Switch the group's shared companion via AI reply settings (even while auto-reply remains off).
+      const saved = await service.chatServer!.mask!({
+        groupId: roomId,
+        operationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        action: { type: 'save', expectedRevision: 1, settings: { ...maskState().settings, companionId: opsActorId } },
+      });
+      expect(saved.ok).toBe(true);
+
+      // Turn 2: immediately switches to Ops's companion lane and excludes Ops from peer mentions.
+      await ask(6, 'Restart Mihomo');
+      expect(deps.ensureLane).toHaveBeenLastCalledWith(expect.objectContaining({
+        botId: opsBotId,
+        groupId: roomId,
+        chatAccess: { mode: 'owner', revision: 1 },
+      }));
+      const secondInput = dispatched().at(-1)!;
+      expect(secondInput.targetSessionId).toBe(`lane:${opsBotId}:${roomId}`);
+      const context = [...secondInput.message.matchAll(/<untrusted-data>\n(.*?)\n<\/untrusted-data>/g)]
+        .map(match => JSON.parse(match[1])).find(block => block.teammates);
+      expect(context.teammates.map((peer: { name: string }) => peer.name)).toEqual(['Luna (Chris)']);
+      expect(await service.settleLaneTurn({ ...terminal, sessionId: secondInput.targetSessionId, activeInputClientId: secondInput.clientId, resultText: 'Mihomo restarted' })).toBe(true);
+    });
+
     // #10163 review (Greptile): a teammate's reply that names Cindy keeps the human who started the chain
     // as requester, but its words are the teammate's. Only the owner's own message carries the owner's
     // verified words; this one is labeled as the teammate and carries no owner stamp.
@@ -3816,6 +3915,46 @@ describe('Chat Server result delivery and refresh', () => {
     expect(result.group.executionFailures).toEqual(status === 'failed' ? [expect.objectContaining({ executionId: execution.id, epoch: 2, code: 'AUTH_REQUIRED' })] : []);
     const thread = await service.chatServer!.thread({ groupId: roomId, rootId: execution.source_message_id });
     expect(thread).toMatchObject({ ok: true, executionFailures: result.group.executionFailures });
+  });
+
+  it('backfills missing executionProcesses from local SQLite messages in failureSnapshot', async () => {
+    fixture.recoveredMessages = [{
+      sessionId: 'recovered-lane',
+      clientId: `bot-group:${roomId}:${execution.id}:1:${execution.bot_id}`,
+    }];
+    await start();
+    workspaceSettings.clear();
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/members')) return { body: [] };
+      if (route.includes('/messages?')) return { body: [] };
+      if (route.endsWith('/executions') || route.includes('/execution-failures?')) {
+        return { body: [{ ...execution, status: 'failed', failure_code: 'RUNTIME_ERROR' }] };
+      }
+      return response(route);
+    });
+    const result = await service.getGroup(roomId, { sourceMessageIds: [execution.source_message_id] });
+    if (!result.ok) throw new Error('group missing');
+    expect(result.group.executionFailures).toEqual([
+      expect.objectContaining({
+        executionId: execution.id,
+        process: expect.objectContaining({
+          groupId: roomId,
+          executionId: execution.id,
+          sessionId: 'recovered-lane',
+          clientId: `bot-group:${roomId}:${execution.id}:1:${execution.bot_id}`,
+        }),
+      }),
+    ]);
+    expect(workspaceSettings.get(roomId)).toMatchObject({
+      executionProcesses: {
+        [execution.id]: {
+          groupId: roomId,
+          executionId: execution.id,
+          sessionId: 'recovered-lane',
+          clientId: `bot-group:${roomId}:${execution.id}:1:${execution.bot_id}`,
+        },
+      },
+    });
   });
 
   it('queries only displayed sources in batches without truncating older loaded history', async () => {

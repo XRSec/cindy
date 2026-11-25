@@ -154,6 +154,12 @@ describe('execution failures are a projection of the current snapshot', () => {
       .toMatchObject({ id: 'execution-failure:run:2', runtimeFailureCode: 'QUOTA_EXCEEDED' });
     expect(projectBotGroupExecutionFailures([], [failure])).toEqual([]);
   });
+
+  it('preserves process ref on projected execution failure notices', () => {
+    const process = { groupId: 'room', executionId: 'run', sessionId: 'lane', clientId: 'c1' };
+    expect(projectBotGroupExecutionFailures([source], [{ ...failure, process }])[1])
+      .toMatchObject({ id: 'execution-failure:run:1', runtimeFailureCode: failure.code, process });
+  });
 });
 
 describe('public failure snapshot decoder', () => {

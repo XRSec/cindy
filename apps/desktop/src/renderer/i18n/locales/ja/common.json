@@ -11663,6 +11663,7 @@
         "title": "AI代理返信モード",
         "settings": "AI代理返信の設定",
         "companion": "自分の仲間",
+        "companionHint": "グループ内の Cindy と AI 代理返信でこの仲間を共有します。",
         "choose": "仲間を選ぶ",
         "enabled": "自動で代理返信",
         "triggerLabel": "起動方法",

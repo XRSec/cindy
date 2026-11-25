@@ -11708,6 +11708,7 @@
         "title": "AI reply mode",
         "settings": "AI reply settings",
         "companion": "My buddy",
+        "companionHint": "Shared by Cindy in this group and AI reply mode.",
         "choose": "Choose a buddy",
         "enabled": "Automatic replies",
         "triggerLabel": "Trigger",

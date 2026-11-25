@@ -11708,6 +11708,7 @@
         "title": "KI-Antwortmodus",
         "settings": "Einstellungen für KI-Antworten",
         "companion": "Mein Freund",
+        "companionHint": "Wird von Cindy in dieser Gruppe und dem KI-Antwortmodus gemeinsam genutzt.",
         "choose": "Freund auswählen",
         "enabled": "Automatische Antworten",
         "triggerLabel": "Auslöser",

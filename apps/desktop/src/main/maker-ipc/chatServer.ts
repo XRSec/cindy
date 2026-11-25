@@ -47,9 +47,9 @@ import { notificationPreview } from '../notificationPreview.js';
 import { createChatMessageNotifications, selectChatAttentionMessage } from './chatMessageNotifications.js';
 import WebSocket from 'ws';
 import { z } from 'zod';
-import { and, asc, eq, gt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, like, or } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
-import { botGroups, botProfiles, botProfileVersions, botGroupMembers, botGroupMessages, botGroupPlans, botGroupPlanSteps, botSessionLinks } from '../localDb/schema.js';
+import { botGroups, botProfiles, botProfileVersions, botGroupMembers, botGroupMessages, botGroupPlans, botGroupPlanSteps, botSessionLinks, messages } from '../localDb/schema.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import {
@@ -61,7 +61,7 @@ import {
   type BotGroupThreadShareView, type BotGroupThreadSummary, type BotGroupThreadUnread,
   type BotGroupDetail, type BotGroupMessageReaders, type BotGroupSpeaker, type BotGroupPlanView, type BotGroupFailure, type BotGroupMessageView, type BotGroupAttachment, type ChatServerApi,
   botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuote, readBotGroupQuoteCard, type BotGroupQuoteView,
-  readBotGroupTaskCard, readBotGroupLiveTaskCard, botGroupMessageSummaryText, botGroupProcessCard, readBotGroupProcessCard,
+  readBotGroupTaskCard, readBotGroupLiveTaskCard, botGroupMessageSummaryText, botGroupProcessCard, readBotGroupProcessCard, type BotGroupProcessRef,
   readBotGroupCapabilityNotice, buildBotGroupCapabilityNotice, type BotGroupCapabilityNoticeCode,
   BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, botGroupAssistantClientId, botGroupCardTaskClientId, readBotGroupAssistantNotice,
 } from '../../shared/botGroupChat.js';
@@ -501,6 +501,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const pendingSnapshots = new Map<string, Promise<unknown>>();
   let snapshotRetryAt = 0;
   const incompleteDetails = new Map<string, DetailMetadata>();
+  // Cached per-group selected companion actorId from `/mask` so 「群里的 Cindy」 shares the same companion as AI reply mode.
+  const maskCompanionByRoom = new Map<string, string | null>();
   const createWaits = new Set<() => void>();
   let actors: Actor[] = [];
   let selfId = '';
@@ -1510,6 +1512,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 if (targets.length) triggerClaim(targets);
               }
               if (change.type === 'mask.changed' && typeof change.entityId === 'string') {
+                maskCompanionByRoom.delete(change.entityId);
                 changed(change.entityId);
                 for (const run of running.values()) if (run.execution.mask_owner_id && run.execution.conversation_id === change.entityId) void checkLease(run);
               }
@@ -2633,16 +2636,26 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       rows = recent ?? await api<Execution[]>(`/conversations/${roomId}/executions`);
     }
     if (!Array.isArray(rows)) throw new Error('INVALID_CHAT_RESPONSE');
-    return rows.flatMap(row => {
+    const processes = workspaces().read(roomId)?.executionProcesses;
+    const views: BotGroupExecutionFailureView[] = [];
+    for (const row of rows) {
       const failure = readBotGroupExecutionFailure(row, roomId);
-      if (!failure || !sources.has(failure.sourceMessageId)) return [];
+      if (!failure || !sources.has(failure.sourceMessageId)) continue;
       const member = members.find(value => value.id === failure.botId);
       const cachedCode = failureCodes.get(`${failure.executionId}:${failure.epoch}`);
-      return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
+      const isLocalActor = !!localBot(failure.botId) || (!!assistantActorId && failure.botId === assistantActorId);
+      const process = processes?.[failure.executionId]
+        ?? (isLocalActor ? await recoverExecutionProcess(roomId, failure.executionId) : undefined);
+      views.push({
+        ...failure,
+        botId: localBot(failure.botId)?.id ?? failure.botId,
         botName: member ? memberName(member, members) : actors.find(actor => actor.id === failure.botId)?.name ?? '',
         // Older servers may normalize a newly introduced category to RUNTIME_ERROR.
-        code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code }];
-    });
+        code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
+        ...(process ? { process } : {}),
+      });
+    }
+    return views;
   }
   /**
    * Task inputs are stopped only for an explicit stop or confirmed loss of room access,
@@ -2738,8 +2751,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       onAccepted: async () => {
         if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
         run.accepted = true;
+        rememberExecutionProcess(run);
       } });
     if (!dispatched.ok) { Object.assign(run, lane); return false; }
+    rememberExecutionProcess(run);
     taskCards.update(rootId, latest => ({ ...latest, threadSeenSeq: source.seq }));
     changed(s.room.id);
     return true;
@@ -2756,9 +2771,68 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // A transport failure retries this receipt, never the model or a completion reply.
     await deliverSettlement(run);
   }
+  function saveExecutionProcess(roomId: string, process: BotGroupProcessRef): void {
+    try {
+      const settings = workspaces().read(roomId) ?? { projectDir: null, plans: {} };
+      const next = {
+        ...(settings.executionProcesses ?? {}),
+        [process.executionId]: process,
+      };
+      const keys = Object.keys(next);
+      if (keys.length > 100) {
+        for (const key of keys.slice(0, keys.length - 100)) delete next[key];
+      }
+      workspaces().save(roomId, { ...settings, executionProcesses: next });
+    } catch {
+      // Best-effort local process link for failed/orphaned executions.
+    }
+  }
+  function rememberExecutionProcess(run: Running): void {
+    if (!run.sessionId || !run.clientId) return;
+    saveExecutionProcess(run.execution.conversation_id, {
+      groupId: run.execution.conversation_id,
+      executionId: run.execution.id,
+      sessionId: run.sessionId,
+      clientId: run.clientId,
+      ...(selfDeviceId ? { deviceId: selfDeviceId } : {}),
+    });
+  }
+  async function recoverExecutionProcess(roomId: string, executionId: string): Promise<BotGroupProcessRef | undefined> {
+    try {
+      const client = getDbClient();
+      const [row] = await client.drizzle
+        .select({ sessionId: messages.sessionId, clientId: messages.clientId })
+        .from(messages)
+        .where(and(
+          isNull(messages.rewindAt),
+          or(
+            like(messages.clientId, `bot-group:${roomId}:${executionId}:%`),
+            like(messages.clientId, `group-cindy:${executionId}:%`),
+            like(messages.clientId, `group-task:${executionId}:%`),
+          ),
+        ))
+        .orderBy(desc(messages.createdAt))
+        .limit(1);
+      if (!row?.sessionId || !row?.clientId) return undefined;
+      const recovered: BotGroupProcessRef = {
+        groupId: roomId,
+        executionId,
+        sessionId: row.sessionId,
+        clientId: row.clientId,
+        ...(selfDeviceId ? { deviceId: selfDeviceId } : {}),
+      };
+      saveExecutionProcess(roomId, recovered);
+      return recovered;
+    } catch {
+      return undefined;
+    }
+  }
   async function settleExecution(run: Running, terminal: BotGroupLaneTerminal, abort = false): Promise<void> {
     if (!current() || running.get(run.execution.id) !== run) return;
-    if (abort || terminal.outcome === 'error') textProgress.delete(run.sessionId);
+    if (abort || terminal.outcome === 'error') {
+      textProgress.delete(run.sessionId);
+      rememberExecutionProcess(run);
+    }
     if (!run.settlement) {
       run.durationMs = Math.max(0, Date.now() - run.started);
       run.settlement = { terminal: { ...terminal }, retryAt: 0 };
@@ -3046,10 +3120,55 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       throw error;
     }
   }
-  /** The group's Cindy on this computer: one ordinary visible task per main group or Thread (`groupAssistantTask.ts`). */
+  async function resolveAssistantCompanion(roomId: string): Promise<{ actorId: string; bot: NonNullable<ReturnType<typeof localBot>> } | null> {
+    if (!personalMask) return null;
+    let actorId = maskCompanionByRoom.get(roomId);
+    if (actorId === undefined) {
+      const state = await api<ChatMaskState>(`/conversations/${roomId}/mask`).catch(() => null);
+      if (!current()) throw new Error('OWNER_CHANGED');
+      if (state) {
+        actorId = state.settings.companionId ?? state.defaultCompanionId ?? null;
+        maskCompanionByRoom.set(roomId, actorId);
+      } else {
+        actorId = null;
+      }
+    }
+    if (!actorId) return null;
+    const actor = actors.find(a => a.id === actorId);
+    const bot = localBot(actorId);
+    if (!actor || !bot || !claimable(actor)) return null;
+    return { actorId, bot };
+  }
+  /** The group's Cindy on this computer: runs on the group's selected companion lane (same as AI reply mode) when available, else an ordinary visible task (`groupAssistantTask.ts`). */
   const assistantTasks = createGroupAssistantTasks({
     current, store: () => chatServerAssistantSessions(config.baseUrl, selfId, current),
     folders: projectFolders, get ensureSession() { return deps.ensureGroupAssistantSession; },
+    ensureCompanionSession: async ({ botId, roomId, title, topic, projectDir, continueConversation, threadRootId, accessRevision }) => {
+      const s = snapshots.get(roomId)?.value;
+      if (!metadata.has(roomId)) metadata.set(roomId, (async () => {
+        const client = getDbClient();
+        const [localRow] = await client.drizzle.select({ id: botGroups.id }).from(botGroups).where(eq(botGroups.id, roomId)).limit(1);
+        const botIds = (s?.members ?? []).filter(m => m.state === 'joined').map(m => localBot(m.id)?.id).filter((v): v is string => !!v);
+        if (!botIds.includes(botId)) botIds.push(botId);
+        if (!current()) throw new Error('OWNER_CHANGED');
+        if (!localRow) await client.tx('botGroups.create', { groupId: roomId, name: s?.room.name ?? title, botIds, now: Date.now() });
+      })().catch(error => { metadata.delete(roomId); throw error; }));
+      await metadata.get(roomId);
+      await getDbClient().drizzle.insert(botGroupMembers).values({ groupId: roomId, botId, position: 0, lastSeenSequence: 0, joinedAt: Date.now() }).onConflictDoNothing();
+      const lane = await deps.ensureLane({
+        botId,
+        groupId: roomId,
+        title,
+        ...(topic ? { topic } : {}),
+        ...(projectDir ? { projectDir } : {}),
+        ...(continueConversation ? { continueConversation: true } : {}),
+        chatAccess: { mode: 'owner', revision: accessRevision },
+        ...(threadRootId ? { threadRootId } : {}),
+      });
+      if (!lane.ok) return lane;
+      if (lane.replacedSessionId) void deps.closeLanes?.([lane.replacedSessionId]);
+      return { ok: true as const, sessionId: lane.sessionId, created: lane.created };
+    },
   });
   /**
    * The group's messages a request to the group's Cindy carries as background: those of its
@@ -3131,8 +3250,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (!live()) throw new Error('STALE_EXECUTOR');
       // Words in the Thread of a task card it posted go into that task.
       if (source.threadRootId && await runInCardTask(run, s, Promise.resolve(source))) return;
+      const assistantCompanion = await resolveAssistantCompanion(roomId);
+      if (!live()) throw new Error('STALE_EXECUTOR');
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, source.threadRootId ?? undefined,
-        source.authorId === selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleWords(source));
+        source.authorId === selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleWords(source),
+        assistantCompanion ? { botId: assistantCompanion.bot.id, displayName: assistantCompanion.bot.displayName, accessRevision: execution.access_revision } : undefined);
       if (!live()) throw new Error('STALE_EXECUTOR');
       const sessionId = task.sessionId;
       const threadRootId = source.threadRootId ?? undefined;
@@ -3161,7 +3283,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       });
       run.mentionable = mentionableTeammates(s, execution.bot_id);
       if (run.mentionable?.length) {
-        const peers = run.mentionable.filter(member => member.botId !== execution.bot_id);
+        const peers = run.mentionable.filter(member => member.botId !== execution.bot_id && member.botId !== assistantCompanion?.actorId);
         background.push(GROUP_TEAMMATE_HANDOFF_GUIDANCE, untrustedJsonBlock({ replyToMention: replyMention(source, run), teammates: peers.map(member => ({ name: member.name, description: localBot(member.botId)?.description?.slice(0, 300) })) }));
       }
       const words = bodyText(source).trim();
@@ -3186,8 +3308,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             ...task.topicName.topic, text: rootTitleText || task.topicName.topic.text,
           });
           run.accepted = true;
+          rememberExecutionProcess(run);
         } });
       if (!dispatched.ok) throw new Error(botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }));
+      rememberExecutionProcess(run);
       assistantTasks.noteDelivered(roomId, sessionId, scope, source.seq);
       // The requester's other devices learn at once where this runs; later renewals repeat it.
       if (selfDeviceId) {
@@ -3641,8 +3765,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             ...lane.name.topic, text: (!run.plan && titleWords(thread?.root)) || lane.name.topic.text,
           });
           run.accepted = true;
+          rememberExecutionProcess(run);
         } });
       if (!dispatched.ok) throw new Error(botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }));
+      rememberExecutionProcess(run);
       changed(s.room.id);
     } catch (error) {
       await settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId,
@@ -4097,6 +4223,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           if (run.execution.mask_owner_id === selfId && run.execution.conversation_id === groupId) void checkLease(run);
         changed(groupId);
       }
+      maskCompanionByRoom.set(groupId, state.settings.companionId ?? state.defaultCompanionId ?? null);
       if (state.status === 'enabled' && state.settings.companionId) {
         const selected = actors.find(a=>a.id === state.settings.companionId);
         if (selected && (!selected.homeDeviceId || selected.homeDeviceId === selfDeviceId)) {

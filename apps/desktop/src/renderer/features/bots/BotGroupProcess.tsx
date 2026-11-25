@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { projectBotGroupProcess, readBotGroupProcessMessages, type BotGroupProcessRef, type BotGroupProcessMessage, type BotGroupMemberView } from '../../../shared/botGroupChat';
 import { WorkGroupBlock, TeammateWorkSegment, type WorkGroupChild } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -17,8 +19,9 @@ export function BotGroupProcess({ process, member }: { process: BotGroupProcessR
   const cloud = useCompanionCloud();
   const profiles = useBotProfiles();
   const actor = cloud.actors.find(actor => actor.id === member?.botId || actor.externalId === member?.botId);
-  if (!member || member.isOwned === false || (!actor && member.isOwned !== true)) return null;
-  const runsHere = companionRunsHere(cloud, profiles.map(bot => bot.id), actor?.externalId ?? member.botId);
+  const isLocalAssistant = !!member?.assistant && (!process.deviceId || process.deviceId === cloud.selfDeviceId);
+  if (!member || (!isLocalAssistant && (member.isOwned === false || (!actor && member.isOwned !== true)))) return null;
+  const runsHere = isLocalAssistant || companionRunsHere(cloud, profiles.map(bot => bot.id), actor?.externalId ?? member.botId);
   const deviceId = process.deviceId
     ? process.deviceId === cloud.selfDeviceId ? undefined : process.deviceId
     : runsHere ? undefined : actor?.homeDeviceId ?? member.homeDeviceId ?? undefined;
@@ -27,6 +30,7 @@ export function BotGroupProcess({ process, member }: { process: BotGroupProcessR
 }
 function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProcessRef; deviceId?: string }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [result, setResult] = useState<{ messages: BotGroupProcessMessage[]; failed: boolean }>();
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
@@ -134,17 +138,32 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
   const failed = result?.failed || subscriptionFailed;
   // Resolve availability before advertising a disclosure, just like private chat.
   if (!result) return null;
-  return <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} blockId={`group-process:${process.executionId}`} journal durationMs={process.durationMs ?? projection.durationMs}
-    childItems={[{ kind: 'rendered', key: process.executionId, renderNode: () => <>
-      {loading && <Spinner size={14} />}
-      {failed && !loading && <>
-        <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.unavailable')}</p>
-        <Button variant="secondary" tone="quiet" size="sm" onClick={() => retry(v => v + 1)}>{t('chat.errorBanner.retry')}</Button>
-      </>}
-      {projection.segments.length
-        ? <BotGroupProcessEntries messages={result.messages} id={`group-process:${process.executionId}`} />
-        : !failed && !loading && <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.empty')}</p>}
-    </> }]} />;
+  return <>
+    <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} blockId={`group-process:${process.executionId}`} journal durationMs={process.durationMs ?? projection.durationMs}
+      childItems={[{ kind: 'rendered', key: process.executionId, renderNode: () => <>
+        {loading && <Spinner size={14} />}
+        {failed && !loading && <>
+          <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.unavailable')}</p>
+          <Button variant="secondary" tone="quiet" size="sm" onClick={() => retry(v => v + 1)}>{t('chat.errorBanner.retry')}</Button>
+        </>}
+        {projection.segments.length
+          ? <BotGroupProcessEntries messages={result.messages} id={`group-process:${process.executionId}`} />
+          : !failed && !loading && <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.empty')}</p>}
+      </> }]} />
+    {process.sessionId ? (
+      <Button
+        type="button"
+        variant="secondary"
+        tone="quiet"
+        size="sm"
+        compact
+        className="self-start"
+        onClick={() => navigate(standardSessionRoute(process.sessionId, deviceId))}
+      >
+        {t('bots.groupChat.progress.viewProcess')}
+      </Button>
+    ) : null}
+  </>;
 }
 
 /** The same segment component as private chat; records never enter group messages. */

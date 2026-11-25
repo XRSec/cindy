@@ -743,6 +743,10 @@ function signMacLocalApp(buildPath: string, platform: string): void {
   });
   if (lookup.status !== 0 || !lookup.stdout?.includes(`"${preferred}"`)) return;
 
+  const helperEntitlements = path.join(__dirname, 'release', 'build-helper.entitlements');
+  const mainEntitlements = path.join(__dirname, 'release', 'build-main.entitlements');
+  const hasEntitlements = fs.existsSync(helperEntitlements) && fs.existsSync(mainEntitlements);
+
   const apps = fs.readdirSync(buildPath).filter((n) => n.endsWith('.app'));
   for (const appDir of apps) {
     const appPath = path.join(buildPath, appDir);
@@ -753,6 +757,33 @@ function signMacLocalApp(buildPath: string, platform: string): void {
     );
     if (sign.status !== 0) {
       throw new Error(`[forge:postPackage] codesign failed for ${appPath}: ${sign.stderr || sign.stdout}`);
+    }
+    if (hasEntitlements) {
+      // Self-signed local identities have no Team ID; under Hardened Runtime macOS dyld rejects
+      // loading Electron Framework unless disable-library-validation & JIT entitlements are attached.
+      const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
+      if (fs.existsSync(frameworksDir)) {
+        for (const entry of fs.readdirSync(frameworksDir)) {
+          if (!entry.endsWith('.app')) continue;
+          const helperPath = path.join(frameworksDir, entry);
+          const helperSign = spawnSync(
+            '/usr/bin/codesign',
+            ['--force', '--options', 'runtime', '--entitlements', helperEntitlements, '--sign', preferred, helperPath],
+            { encoding: 'utf8' },
+          );
+          if (helperSign.status !== 0) {
+            throw new Error(`[forge:postPackage] codesign helper failed for ${helperPath}: ${helperSign.stderr || helperSign.stdout}`);
+          }
+        }
+      }
+      const mainSign = spawnSync(
+        '/usr/bin/codesign',
+        ['--force', '--options', 'runtime', '--entitlements', mainEntitlements, '--sign', preferred, appPath],
+        { encoding: 'utf8' },
+      );
+      if (mainSign.status !== 0) {
+        throw new Error(`[forge:postPackage] codesign main failed for ${appPath}: ${mainSign.stderr || mainSign.stdout}`);
+      }
     }
     console.log(`[forge:postPackage] mac local sign → "${preferred}" (${appDir})`);
   }

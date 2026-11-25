@@ -12919,7 +12919,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       // The group dispatcher owns the turn and publishes its reply from this group lane.
       const managedGroupTurn = (hostDispatch === 'group' && dispatchCompanionLink?.role === 'group')
-        || (hostDispatch === 'group-assistant' && !dispatchCompanionLink);
+        || (hostDispatch === 'group-assistant' && (!dispatchCompanionLink || dispatchCompanionLink.role === 'group'));
       if (meta.agentKind === 'acp' && params.origin?.kind !== 'orca' && !managedGroupTurn) {
         return {
           ok: false as const,

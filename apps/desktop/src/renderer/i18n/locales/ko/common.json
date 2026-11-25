@@ -11663,6 +11663,7 @@
         "title": "AI 대신 답장 모드",
         "settings": "AI 대신 답장 설정",
         "companion": "내 동반자",
+        "companionHint": "이 그룹의 Cindy와 AI 대신 답장이 이 동반자를 함께 사용합니다.",
         "choose": "동반자 선택",
         "enabled": "자동 대신 답장",
         "triggerLabel": "작동 방식",

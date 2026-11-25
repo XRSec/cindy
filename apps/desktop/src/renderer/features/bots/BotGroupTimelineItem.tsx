@@ -437,18 +437,12 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       <SystemLine><span>{t('bots.groupChat.plan.missing')}</span></SystemLine>
     </Row>;
   }
-  if (message.kind === 'notice' || message.authorKind === 'system') {
+  const isRuntimeFailure = isBotGroupRuntimeFailureCode(message.runtimeFailureCode);
+  if ((message.kind === 'notice' || message.authorKind === 'system') && !isRuntimeFailure) {
     const name = message.authorName.trim() || authorName;
     if (isBotGroupCapabilityNoticeCode(message.capabilityNoticeCode)) return <Row {...rowProps} block="system">
       <BotGroupCapabilityNotice name={name} code={message.capabilityNoticeCode} />
     </Row>;
-    if (isBotGroupRuntimeFailureCode(message.runtimeFailureCode)) {
-      return (
-        <Row {...rowProps} block="system">
-          <BotGroupRuntimeFailureNotice name={name} code={message.runtimeFailureCode} reason={message.runtimeFailureReason} />
-        </Row>
-      );
-    }
     const key = botGroupNoticeKey(message.noticeCode, message.planId !== null);
     return (
       <Row {...rowProps} block="system">
@@ -598,18 +592,24 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   }
   // A legacy plan is signed by its human creator; present the organizer without changing authorship.
   const isPlanCard = message.kind === 'plan';
+  const continuedRow = isRuntimeFailure ? false : continued;
+  const displayAuthorName = isRuntimeFailure ? (message.authorName.trim() || authorName) : authorName;
+  const failureMember = message.authorBotId ? members.find(member => member.botId === message.authorBotId) : undefined;
+  const resolvedAvatar = props.avatar ?? (failureMember
+    ? { name: displayAuthorName, avatar: failureMember.avatar, avatarUrl: failureMember.avatarUrl, avatarColor: failureMember.avatarColor }
+    : { name: displayAuthorName, avatar: null, avatarColor: null });
   const timed = Number.isFinite(message.createdAt) && message.createdAt > 0;
   const clock = timed ? formatBotTimelineClock(message.createdAt, locale) : '';
   const dateTime = timed ? new Date(message.createdAt).toISOString() : undefined;
   return (
-    <Row {...rowProps} block={continued ? 'continued' : 'author'}>
+    <Row {...rowProps} block={continuedRow ? 'continued' : 'author'}>
       <article
         {...shareAttrs}
         className={cn('group/message relative flex min-w-0 items-start gap-2.5 rounded-lg py-0.5', sharing && 'ml-8')}
       >
         {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
         <div className="flex w-7 shrink-0 justify-end">
-          {continued ? (
+          {continuedRow ? (
             <time
               dateTime={dateTime}
               className="select-none pt-0.5 text-11 leading-5 tabular-nums text-[var(--text-tertiary)] opacity-0 group-hover/message:opacity-100"
@@ -618,13 +618,13 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             </time>
           ) : (
             attribution ? <GroupMaskMessageAvatar messageId={message.id} attribution={attribution} />
-              : <BotAvatar bot={props.avatar ?? { name: authorName, avatar: null, avatarColor: null }} size="sm" />
+              : <BotAvatar bot={resolvedAvatar} size="sm" />
           )}
         </div>
         <div className="chat-bubble-layout flex min-w-0 flex-1 flex-col items-start gap-1">
-          {!continued ? (
+          {!continuedRow ? (
             <span className="flex min-w-0 max-w-full select-none items-baseline gap-1.5">
-              <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{authorName}</span>
+              <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{displayAuthorName}</span>
               {isPlanCard ? <BotGroupOrganizerTag /> : null}
               {props.stepNumber ? <BotGroupNameTag>{t('bots.groupChat.timeline.stepTag', { count: props.stepNumber })}</BotGroupNameTag> : null}
               {props.ownerOf ? <BotGroupNameTag>{t('bots.groupChat.ownerOf', { name: props.ownerOf })}</BotGroupNameTag> : null}
@@ -639,9 +639,11 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             message.authorKind === 'bot' && hasRichAnswer(share?.content ?? message.content) && 'w-full')}>
             <ChatMessageReactions corner groupId={props.reactionGroupId} message={message} members={members} reactionRevision={props.reactionRevision} onChanged={props.onChanged} />
             {message.process && message.process.groupId === props.reactionGroupId ? <BotGroupProcess process={message.process}
-              member={members.find(member => member.botId === message.authorBotId)} /> : null}
+              member={failureMember} /> : null}
             <ChatBubble data-testid="bot-group-bubble" className="flex flex-col gap-2">
-              {isPlanCard ? (
+              {isRuntimeFailure ? (
+                <BotGroupRuntimeFailureNotice name={displayAuthorName} code={message.runtimeFailureCode} reason={message.runtimeFailureReason} align="left" />
+              ) : isPlanCard ? (
                 <div>
                   <BotGroupPlanCard
                     plan={props.plan}

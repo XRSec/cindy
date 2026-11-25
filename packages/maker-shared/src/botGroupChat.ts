@@ -115,6 +115,7 @@ export interface BotGroupExecutionFailureView {
   reason?: BotGroupRuntimeFailureReason;
   planId: string | null;
   updatedAt?: number;
+  process?: BotGroupProcessRef;
 }
 
 /** Decode only public fields from Chat Server; legacy /executions rows also work. */

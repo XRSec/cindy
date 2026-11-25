@@ -26,6 +26,12 @@ function taskKey(roomId: string, threadRootId?: string): string {
   return threadRootId ? `${roomId}:thread:${threadRootId}` : roomId;
 }
 
+export interface GroupAssistantCompanion {
+  botId: string;
+  displayName: string;
+  accessRevision: number;
+}
+
 export function createGroupAssistantTasks(deps: {
   current: () => boolean;
   store: () => { read(): Record<string, ChatAssistantSessionRecord>; save(value: Record<string, ChatAssistantSessionRecord>): void };
@@ -33,22 +39,56 @@ export function createGroupAssistantTasks(deps: {
   /** The given task when it is still usable, else a new ordinary task in `projectDir` (null: under 「对话」). */
   ensureSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created?: boolean } | { ok: false; errorCode: string; message: string }>;
+  /** Run the group's Cindy on the owner's selected companion lane (same companion as AI reply mode). */
+  ensureCompanionSession?: (input: {
+    botId: string;
+    roomId: string;
+    title: string;
+    topic?: GroupTaskTopic;
+    projectDir: string | null;
+    continueConversation?: boolean;
+    threadRootId?: string;
+    accessRevision: number;
+  }) => Promise<{ ok: true; sessionId: string; created?: boolean } | { ok: false; errorCode: string; message: string }>;
 }) {
   // One lookup per conversation at a time, so two requests arriving together share the same task.
   const lookups = new Map<string, Promise<GroupAssistantTask>>();
 
-  async function find(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
-    if (!deps.ensureSession) throw new Error('MEMBER_UNAVAILABLE');
+  async function find(
+    room: GroupProjectRoom & { name: string },
+    isCurrent: () => boolean,
+    threadRootId?: string,
+    request?: GroupRepository | null,
+    subject?: string,
+    companion?: GroupAssistantCompanion,
+  ): Promise<GroupAssistantTask> {
+    const useCompanion = !!companion && !!deps.ensureCompanionSession;
+    if (!useCompanion && !deps.ensureSession) throw new Error('MEMBER_UNAVAILABLE');
     const key = taskKey(room.id, threadRootId);
     const saved = deps.store().read()[key];
-    const folder = await deps.folders.forWork(room, { botId: 'cindy-default', request,
+    const folder = await deps.folders.forWork(room, { botId: useCompanion ? companion.botId : 'cindy-default', request,
       isCurrent: () => deps.current() && isCurrent() });
-    if (folder.continueConversation && saved?.resolved && saved.projectDir
+    if (!useCompanion && folder.continueConversation && saved?.resolved && saved.projectDir
       && await deps.folders.registered(saved.projectDir)) folder.dir = saved.projectDir;
     if (!isCurrent() || !deps.current()) throw new Error('OWNER_CHANGED');
-    const name = groupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, threadRootId ? subject ?? '' : undefined);
-    const ensured = await deps.ensureSession({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
-      title: name.title, projectDir: folder.dir });
+    const name = groupTaskName(
+      room.name,
+      useCompanion ? (companion.displayName.trim() || BOT_GROUP_ASSISTANT_NAME) : BOT_GROUP_ASSISTANT_NAME,
+      threadRootId ? subject ?? '' : undefined,
+    );
+    const ensured = useCompanion
+      ? await deps.ensureCompanionSession!({
+        botId: companion.botId,
+        roomId: room.id,
+        title: name.title,
+        ...(name.topic ? { topic: name.topic } : {}),
+        projectDir: folder.dir,
+        ...(folder.continueConversation ? { continueConversation: true } : {}),
+        ...(threadRootId ? { threadRootId } : {}),
+        accessRevision: companion.accessRevision,
+      })
+      : await deps.ensureSession!({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
+        title: name.title, projectDir: folder.dir });
     if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));
     if (!deps.current()) throw new Error('OWNER_CHANGED');
     const all = deps.store().read();
@@ -61,9 +101,16 @@ export function createGroupAssistantTasks(deps: {
 
   return {
     /** The group's task for a request made now. `isCurrent`: the request is still wanted. */
-    forRequest(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
+    forRequest(
+      room: GroupProjectRoom & { name: string },
+      isCurrent: () => boolean,
+      threadRootId?: string,
+      request?: GroupRepository | null,
+      subject?: string,
+      companion?: GroupAssistantCompanion,
+    ): Promise<GroupAssistantTask> {
       const key = taskKey(room.id, threadRootId);
-      const lookup = (lookups.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => find(room, isCurrent, threadRootId, request, subject));
+      const lookup = (lookups.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => find(room, isCurrent, threadRootId, request, subject, companion));
       lookups.set(key, lookup);
       void lookup.catch(() => undefined).finally(() => { if (lookups.get(key) === lookup) lookups.delete(key); });
       return lookup;

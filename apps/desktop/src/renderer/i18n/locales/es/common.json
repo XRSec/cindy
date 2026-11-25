@@ -11797,6 +11797,7 @@
         "title": "Modo de respuesta de IA",
         "settings": "Configuración de respuesta de IA",
         "companion": "mi amigo",
+        "companionHint": "Compartido por Cindy en este grupo y el modo de respuesta con IA.",
         "choose": "Elige un amigo",
         "enabled": "Respuestas automáticas",
         "triggerLabel": "Activación",

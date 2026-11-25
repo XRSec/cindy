@@ -5746,6 +5746,103 @@ it('reads historical group process from the execution computer after a home chan
   expect(mocks.remoteInvoke.mock.calls.every(([device]) => device === 'original-mac')).toBe(true);
 });
 
+it('keeps the viewProcess button on completed group process history and opens its session', async () => {
+  const process = { groupId: 'g1', executionId: 'done-view', sessionId: 'old-lane', clientId: 'source', deviceId: 'original-mac' };
+  mocks.remoteInvoke.mockResolvedValue([{ clientId: 'source', role: 'user', content: 'Request' },
+    { clientId: 'seal', role: 'assistant', content: 'Final answer', agentMeta: { turnCompleted: true } }]);
+  render(<Tooltip.Provider><BotGroupProcess process={process}
+    member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'original-mac' }} /></Tooltip.Provider>);
+  const button = await screen.findByRole('button', { name: 'bots.groupChat.progress.viewProcess' });
+  fireEvent.click(button);
+  expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/old-lane?device=original-mac');
+});
+
+it('renders avatar, collapsible process steps, and viewProcess button on runtime failure notices', async () => {
+  const source = msg({ id: 'source-msg', sequence: 1, content: 'Run ops' });
+  const process = { groupId: 'g1', executionId: 'failed-exec', sessionId: 'ops-lane', clientId: 'source', deviceId: 'original-mac' };
+  mocks.remoteInvoke.mockResolvedValue([
+    { clientId: 'source', role: 'user', content: 'Run ops' },
+    { clientId: 'note', role: 'assistant', content: 'Running ssh update', agentMeta: { assistantPhase: 'commentary' } },
+    { clientId: 'seal', role: 'assistant', content: 'Done', agentMeta: { turnCompleted: true } },
+  ]);
+  mocks.getBotGroup.mockResolvedValue({
+    ok: true,
+    group: detail({
+      serverBacked: true,
+      members: detail().members.map(member => ({ ...member, isOwned: true, homeDeviceId: 'original-mac' })),
+      messages: [source],
+      executionFailures: [{
+        executionId: 'failed-exec',
+        epoch: 1,
+        sourceMessageId: 'source-msg',
+        botId: 'mimi',
+        botName: '咪咪',
+        code: 'RUNTIME_ERROR',
+        planId: null,
+        process,
+      }],
+    }),
+  });
+  renderView();
+  await screen.findByText('bots.groupChat.notice.runtimeFailure.RUNTIME_ERROR:咪咪');
+  const processBlock = await waitFor(() => {
+    const el = document.querySelector('[data-teammate-process]');
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  fireEvent.click(processBlock.querySelector('button')!);
+  await screen.findByText('Running ssh update');
+  const viewBtn = await screen.findByRole('button', { name: 'bots.groupChat.progress.viewProcess' });
+  fireEvent.click(viewBtn);
+  expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/ops-lane?device=original-mac');
+});
+
+it('renders collapsible process and viewProcess button on local assistant failure cards even when process history fails to load', async () => {
+  Object.assign(window.electronAPI, {
+    localDb: {
+      messages: {
+        aroundClientId: vi.fn().mockRejectedValueOnce(new Error('missing')),
+        onCreated: () => () => {},
+      },
+    },
+  });
+  const source = msg({ id: 'source-msg', sequence: 1, content: 'Ask Cindy' });
+  const process = { groupId: 'g1', executionId: 'assistant-failed', sessionId: 'assistant-lane', clientId: 'group-cindy:assistant-failed:1' };
+  mocks.getBotGroup.mockResolvedValue({
+    ok: true,
+    group: detail({
+      serverBacked: true,
+      members: [
+        ...detail().members,
+        { ...detail().members[0]!, botId: 'cindy-assistant', name: 'Cindy', displayName: 'Cindy', avatar: 'cindy', isOwned: false, assistant: true },
+      ],
+      messages: [source],
+      executionFailures: [{
+        executionId: 'assistant-failed',
+        epoch: 1,
+        sourceMessageId: 'source-msg',
+        botId: 'cindy-assistant',
+        botName: 'Cindy',
+        code: 'RUNTIME_ERROR',
+        planId: null,
+        process,
+      }],
+    }),
+  });
+  renderView();
+  await screen.findByText('bots.groupChat.notice.runtimeFailure.RUNTIME_ERROR:Cindy');
+  const processBlock = await waitFor(() => {
+    const el = document.querySelector('[data-teammate-process]');
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  fireEvent.click(processBlock.querySelector('button')!);
+  await screen.findByText('chat.teammateProcess.unavailable');
+  const viewBtn = await screen.findByRole('button', { name: 'bots.groupChat.progress.viewProcess' });
+  fireEvent.click(viewBtn);
+  expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/assistant-lane');
+});
+
 // Unit: reconcile main's explicit empty-record explanation with #8979's
 // availability prefetch; settle every bounded window before asserting the result.
 it('waits for readable completed process before explaining final-only history', async () => {

@@ -11663,6 +11663,7 @@
         "title": "AI 代答模式",
         "settings": "AI 代答设置",
         "companion": "我的伙伴",
+        "companionHint": "「群里的 Cindy」与 AI 代答共用这位伙伴。",
         "choose": "选择一位伙伴",
         "enabled": "自动代答",
         "triggerLabel": "触发方式",
