@@ -659,6 +659,7 @@ import {
 import { broadcastSubagentRunsChanged } from '../localDb/ipc/subagentRuns.js';
 import { resolveGhostFsSessionSnapshot } from './ghostFsSessionSnapshot.js';
 import { clearSubagentObservationRewindState } from '../subagentObservationRewindFence.js';
+import { readAntigravitySubagentsForSession } from '../maker-host/antigravity-child-work.js';
 import {
   applyAgentSwitchToSessionRow,
   applyAgentSwitchResumeFallbackAtomically,
@@ -4129,7 +4130,13 @@ function resolvePendingInteraction(requestId: string, decision: InteractionDecis
   const askUserNoFollowUpTurn =
     resolver.kind === 'ask_user_question' &&
     (decision.kind !== 'ask_user_question' || decision.dismissed === true);
-  if (plannedNoFollowUpTurn || askUserNoFollowUpTurn) {
+  // Background subagent permission approvals resolve while no foreground turn is active;
+  // wake the input coordinator once all blocking interactions for the session have cleared.
+  const permissionNoActiveTurn =
+    resolver.kind === 'permission' &&
+    !hasPendingAgentInteractionForSession(resolver.sessionId) &&
+    !sessionTurnActivityTracker.isSessionTurnDispatchBoundaryBusy(resolver.sessionId);
+  if (plannedNoFollowUpTurn || askUserNoFollowUpTurn || permissionNoActiveTurn) {
     agentInputCoordinatorHolder?.onInteractionResolved(resolver.sessionId);
     agentInputCoordinatorHolder?.onBotCapabilityRefreshReady(resolver.sessionId);
   }
@@ -7403,6 +7410,48 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           row.workingDir,
           row.sdkSessionId ?? null,
           taskId,
+        );
+      } catch {
+        return null;
+      }
+    },
+  );
+
+  ipcMain.handle(
+    MAKER_INVOKE.GET_ANTIGRAVITY_SUBAGENTS,
+    async (event, sessionId: unknown, focusId?: unknown) => {
+      if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+      if (typeof sessionId !== 'string' || !sessionId) return null;
+      const targetFocusId = typeof focusId === 'string' && focusId ? focusId : null;
+      try {
+        const { dataOwnerId } = getActiveAppSession();
+        const active = maker.listActiveSessions().find((x) => x.id === sessionId);
+        if (active) {
+          if (active.remoteHostId || active.agentKind !== 'antigravity') return null;
+          return await readAntigravitySubagentsForSession(
+            app.getPath('userData'),
+            dataOwnerId,
+            active.sdkSessionId ?? null,
+            targetFocusId,
+          );
+        }
+        const db = getDbClient().drizzle;
+        const rows = await db
+          .select({
+            agentKind: sessions.agentKind,
+            sdkSessionId: sessions.sdkSessionId,
+            remoteHostId: sessions.remoteHostId,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        const row = rows[0];
+        if (!row || row.remoteHostId || !row.sdkSessionId) return null;
+        return await readAntigravitySubagentsForSession(
+          app.getPath('userData'),
+          dataOwnerId,
+          row.sdkSessionId,
+          targetFocusId,
         );
       } catch {
         return null;

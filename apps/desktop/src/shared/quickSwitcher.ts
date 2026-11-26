@@ -5,6 +5,9 @@ export interface QuickSwitcherSession extends ConversationSearchSessionSummary {
   remoteHostId: string | null;
   pinnedAt: string | null;
   lastActivityAt?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  summary?: string | null;
 }
 
 export interface QuickSwitcherCatalogPage {

@@ -54,7 +54,7 @@ describe('groupOrchestratorHook & IPC handlers', () => {
   });
 
   it('bare /new bumps group epoch, releases main group lanes, and posts a lightweight reset notice without creating task threads', async () => {
-    const postMainMessage = vi.fn(async () => ({ id: 'msg-1' }));
+    const postMainMessage = vi.fn(async (_msg: { text: string }) => ({ id: 'msg-1' }));
     const postThreadReply = vi.fn(async () => ({ id: 'reply-1' }));
     const releaseGroupLanes = vi.fn(async () => ['s-1']);
 
@@ -76,7 +76,7 @@ describe('groupOrchestratorHook & IPC handlers', () => {
   });
 
   it('/new <message> in local UI resets epoch & lanes, then passes rewrittenText to native group send flow', async () => {
-    const postMainMessage = vi.fn(async () => ({ id: 'msg-1' }));
+    const postMainMessage = vi.fn(async (_msg: { text: string }) => ({ id: 'msg-1' }));
     const postThreadReply = vi.fn(async () => ({ id: 'reply-1' }));
     const releaseGroupLanes = vi.fn(async () => ['s-1']);
 

@@ -26,9 +26,39 @@ export interface RunningBashTask {
   service?: boolean;
 }
 
+export interface RunningSubagentTask {
+  taskId: string;
+  title?: string;
+  subagentType?: string;
+  lastToolName?: string;
+  summary?: string;
+  provider: AgentTaskUpdate['provider'];
+}
+
 /** 状态栏文案用:仍在工作的后台命令数(不含长驻服务)。 */
 export function countWorkingBashTasks(tasks: readonly RunningBashTask[]): number {
   return tasks.filter((task) => !task.service).length;
+}
+
+export function listRunningSubagentTasks(
+  taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined,
+): RunningSubagentTask[] {
+  if (!taskUpdates || taskUpdates.size === 0) return [];
+  const out = new Map<string, RunningSubagentTask>();
+  for (const update of taskUpdates.values()) {
+    if (update.taskType === 'local_bash' || update.taskType === 'local_workflow') continue;
+    if (update.status !== 'running') continue;
+    if (out.has(update.taskId)) continue;
+    out.set(update.taskId, {
+      taskId: update.taskId,
+      provider: update.provider,
+      ...(update.title ? { title: update.title } : {}),
+      ...(update.subagentType ? { subagentType: update.subagentType } : {}),
+      ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),
+      ...(update.summary ? { summary: update.summary } : {}),
+    });
+  }
+  return [...out.values()];
 }
 
 /**

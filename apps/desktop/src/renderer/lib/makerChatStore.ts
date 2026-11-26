@@ -824,6 +824,8 @@ export interface AgentTaskUpdate {
   };
   lastToolName?: string;
   taskType?: string;
+  subagentType?: string;
+  command?: string;
   /** 后台命令(local_bash)是会自己结束的工作还是长驻服务;main 按命令写法判断,缺省按 work。 */
   backgroundCommandKind?: 'work' | 'service';
   workflowName?: string;
@@ -3050,6 +3052,7 @@ export interface SessionChatState {
 
 export type SessionChatLightState = Pick<
   SessionChatState,
+  | 'agentKind'
   | 'agentStatus'
   | 'isStreaming'
   | 'error'
@@ -5871,6 +5874,10 @@ function normalizeAgentTaskUpdate(
       ? { lastToolName: raw.lastToolName }
       : {}),
     ...(typeof raw.taskType === 'string' && raw.taskType ? { taskType: raw.taskType } : {}),
+    ...(typeof raw.subagentType === 'string' && raw.subagentType
+      ? { subagentType: raw.subagentType }
+      : {}),
+    ...(typeof raw.command === 'string' && raw.command ? { command: raw.command } : {}),
     ...(raw.backgroundCommandKind === 'work' || raw.backgroundCommandKind === 'service'
       ? { backgroundCommandKind: raw.backgroundCommandKind }
       : {}),
@@ -5912,6 +5919,8 @@ function mergeAgentTaskUpdate(
     summary: next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
+    subagentType: next.subagentType ?? prev.subagentType,
+    command: next.command ?? prev.command,
     backgroundCommandKind: next.backgroundCommandKind ?? prev.backgroundCommandKind,
     // CLI 节流帧不带 workflowProgress(undefined = 沿用旧树),必须保留上一帧。
     workflowProgress: next.workflowProgress ?? prev.workflowProgress,
@@ -5935,7 +5944,7 @@ const WAKE_AGENT_TASK_TYPES: ReadonlySet<string> = new Set(['local_agent', 'loca
 
 function isWakeAgentTask(task: AgentTaskUpdate): boolean {
   return (
-    task.provider === 'claude-code' &&
+    (task.provider === 'claude-code' || task.provider === 'antigravity') &&
     typeof task.taskType === 'string' &&
     WAKE_AGENT_TASK_TYPES.has(task.taskType)
   );
@@ -6586,7 +6595,11 @@ export function handleStreamEvent(
       // 时置桥接,重复的终态帧不重新标记。
       const wasAlreadyTerminal =
         existing?.status === 'completed' || existing?.status === 'failed';
+      // Antigravity Reactive Wakeups stream in `turnScope: 'background'` without
+      // emitting a foreground `isRunning: true` turn to consume `pendingTaskWake`;
+      // only Claude Code opens a foreground wake turn after task completion.
       const wakesAfterTerminal =
+        merged.provider === 'claude-code' &&
         !wasAlreadyTerminal &&
         !state.turnStoppedByUser &&
         (merged.status === 'completed' || merged.status === 'failed') &&
@@ -10591,6 +10604,7 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
 function selectLightState(state: SessionChatState): SessionChatLightState {
   const queueHead = state.pendingQueue[0];
   return {
+    agentKind: state.agentKind,
     agentSwitchIntent: state.agentSwitchIntent,
     agentStatus: state.agentStatus,
     isStreaming: state.isStreaming,
@@ -10653,6 +10667,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
 
 function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): boolean {
   return (
+    a.agentKind === b.agentKind &&
     a.agentSwitchIntent === b.agentSwitchIntent &&
     a.agentStatus === b.agentStatus &&
     a.isStreaming === b.isStreaming &&
@@ -19560,9 +19575,18 @@ export const makerChatStore = {
       taskType?: string;
       toolUseId?: string;
       title?: string;
+      subagentType?: string;
       outputFile?: string;
       provider?: 'pi' | 'claude-code' | 'antigravity';
       backgroundCommandKind?: 'work' | 'service';
+      model?: string;
+      lastToolName?: string;
+      summary?: string;
+      usage?: {
+        totalTokens?: number;
+        toolUses?: number;
+        durationMs?: number;
+      };
     }>,
     opts?: {
       staleRunningCandidates?: ReadonlySet<string>;
@@ -19594,8 +19618,13 @@ export const makerChatStore = {
             ...(t.taskType ? { taskType: t.taskType } : {}),
             ...(t.toolUseId ? { parentToolUseId: t.toolUseId } : {}),
             ...(t.title ? { title: t.title } : {}),
+            ...(t.subagentType ? { subagentType: t.subagentType } : {}),
             ...(t.outputFile ? { outputFile: t.outputFile } : {}),
             ...(t.backgroundCommandKind ? { backgroundCommandKind: t.backgroundCommandKind } : {}),
+            ...(t.model ? { model: t.model } : {}),
+            ...(t.lastToolName ? { lastToolName: t.lastToolName } : {}),
+            ...(t.summary ? { summary: t.summary } : {}),
+            ...(t.usage ? { usage: t.usage } : {}),
           },
         } as CCAgentStreamEvent);
       }

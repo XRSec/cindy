@@ -27,6 +27,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
 vi.mock('../../maker-host/auxiliary-title-one-shot.js', () => ({
   generateTitleWithAuxiliaryModel: vi.fn(),
   generateTitleWithAuxiliaryModelResult: vi.fn(),
+  readNativeSessionTitle: vi.fn(),
 }));
 vi.mock('../../i18n.desktop.js', () => ({
   getResolvedMainLocale: vi.fn(() => 'en'),
@@ -42,7 +43,10 @@ import {
   regenerateMakerSessionTitle,
   type RegenerateTitleDeps,
 } from '../title.js';
-import { generateTitleWithAuxiliaryModel } from '../../maker-host/auxiliary-title-one-shot.js';
+import {
+  generateTitleWithAuxiliaryModel,
+  readNativeSessionTitle,
+} from '../../maker-host/auxiliary-title-one-shot.js';
 import type { TitleOneShotResult } from '../../maker-host/title-one-shot.js';
 import { getResolvedMainLocale } from '../../i18n.desktop.js';
 import type { RegenerateTitleMaterial } from '../../localDb/latestMessageText.js';
@@ -420,6 +424,38 @@ describe('generateMakerSessionTitle', () => {
     expect(request.agentKind).toBe('claude-code');
     expect(request.prompt).toContain('帮我排查登录失败');
     expect(request.prompt).not.toContain('  帮我排查登录失败');
+  });
+
+  it('prefers native antigravity sessionTitle and falls back to auxiliary model when absent or throwing', async () => {
+    vi.mocked(generateTitleWithAuxiliaryModel).mockClear();
+    vi.mocked(readNativeSessionTitle).mockResolvedValueOnce('原生 AGY 标题');
+    await expect(generateMakerSessionTitle('帮我检查部署脚本', 'antigravity', 's-agy')).resolves.toBe(
+      '原生 AGY 标题',
+    );
+    expect(generateTitleWithAuxiliaryModel).not.toHaveBeenCalled();
+
+    vi.mocked(readNativeSessionTitle).mockRejectedValueOnce(new Error('maker not ready'));
+    vi.mocked(generateTitleWithAuxiliaryModel).mockResolvedValueOnce('AGY 兜底标题');
+    await expect(generateMakerSessionTitle('帮我检查部署脚本', 'antigravity', 's-agy')).resolves.toBe(
+      'AGY 兜底标题',
+    );
+    expect(generateTitleWithAuxiliaryModel).toHaveBeenCalledOnce();
+  });
+
+  it('forwards agentKind=antigravity to the auxiliary title model instead of returning null', async () => {
+    vi.mocked(generateTitleWithAuxiliaryModel).mockClear();
+    vi.mocked(readNativeSessionTitle).mockResolvedValueOnce(undefined);
+    vi.mocked(generateTitleWithAuxiliaryModel).mockResolvedValueOnce('AGY 新会话标题');
+
+    await expect(generateMakerSessionTitle('帮我检查部署脚本', 'antigravity', 's-agy')).resolves.toBe(
+      'AGY 新会话标题',
+    );
+    const [request] = vi.mocked(generateTitleWithAuxiliaryModel).mock.calls[0] as [
+      { sessionId: string; agentKind: string | null; prompt: string },
+    ];
+    expect(request.sessionId).toBe('s-agy');
+    expect(request.agentKind).toBe('antigravity');
+    expect(request.prompt).toContain('帮我检查部署脚本');
   });
 
   it.each([

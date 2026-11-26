@@ -1205,6 +1205,11 @@ function isStaleTurnError(err: unknown): boolean {
   return /\[STALE_TURN\]/i.test(msg);
 }
 
+function isSteerBlockedByPendingPermissionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /waiting for (?:a )?permission|waiting for .*question answer/i.test(msg);
+}
+
 /**
  * steer 投递结果不确定(maker-core 的两类特征串):ack 超时 'did not acknowledge
  * within',或 Stop/close 赢在 ack 返回前的 post-send abort 'delivery uncertain'。
@@ -3338,6 +3343,26 @@ export class AgentInputCoordinator {
           this.onTurnEvent(sessionId, 'done');
         }
         log.info('steer fallback to normal turn dispatch (no active turn)', {
+          sessionId,
+          clientId: item.clientId,
+        });
+        if (opts?.fallbackToTurn === false) {
+          this.clearDirectSteeringItem(latest, item.clientId);
+          this.emit(sessionId);
+          return finishSteerRequest(false);
+        }
+        this.emit(sessionId);
+        this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
+        if (opts?.touchUserSend) this.touchUserSend(sessionId);
+        return finishSteerRequest(true);
+      }
+
+      if (isSteerBlockedByPendingPermissionError(err)) {
+        if (!markerStillPresent) {
+          this.emit(sessionId);
+          return finishSteerRequest(false);
+        }
+        log.info('steer blocked by pending permission/question; falling back to pendingQueue', {
           sessionId,
           clientId: item.clientId,
         });

@@ -331,7 +331,7 @@ export function BotCapabilitySettings({
                     type="button"
                     aria-label={t('settings.mcp.editAria')}
                     onClick={() => setMcpDialog({ initial: item.customConfig })}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     <Pencil size={14} />
                   </button>
@@ -340,7 +340,7 @@ export function BotCapabilitySettings({
                   type="button"
                   aria-label={t('settings.mcp.deleteAria')}
                   onClick={() => void deletePrivateMcp(item)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <Trash2 size={14} />
                 </button>

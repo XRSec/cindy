@@ -4,8 +4,14 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import type { AttachedFile } from '@/lib/fileTypes';
 
 export type PendingSideChatStatus = 'creating' | 'ready' | 'failed' | 'cancelled';
+
+export interface PendingSideChatAutoSend {
+  prompt: string;
+  attachments?: AttachedFile[];
+}
 
 export interface PendingSideChatRecord {
   tabId: string;
@@ -19,6 +25,8 @@ export interface PendingSideChatRecord {
   errorMessage?: string;
   hasTransferredAttachments: boolean;
   hasQueuedSend: boolean;
+  /** One-shot auto-send payload from `/btw <question>`, consumed once by the mounted side-chat view. */
+  initialAutoSend?: PendingSideChatAutoSend | null;
   onRetry?: () => void;
   ownerGeneration: DataOwnerGeneration;
 }
@@ -158,6 +166,15 @@ export function setPendingSideChatQueuedSend(tabId: string, queued: boolean): bo
     emit();
   }
   return true;
+}
+
+export function consumePendingSideChatAutoSend(tabId: string): PendingSideChatAutoSend | null {
+  const current = getPendingSideChat(tabId);
+  if (!current || current.status === 'cancelled' || !current.initialAutoSend) return null;
+  const payload = current.initialAutoSend;
+  records.set(tabId, { ...current, initialAutoSend: null });
+  emit();
+  return payload;
 }
 
 export function cancelPendingSideChat(tabId: string): PendingSideChatRecord | undefined {

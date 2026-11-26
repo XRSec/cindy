@@ -16,18 +16,57 @@ import path from 'node:path';
 
 import {
   BACKGROUND_TASK_OUTPUT_EXTENSION,
-  BACKGROUND_TASK_OUTPUT_TAIL_MAX_BYTES,
   type BackgroundTaskOutputTailResult,
 } from '../../shared/backgroundTaskOutput.js';
 import { buildSystemPathBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
 
+/** 单次最多从文件末尾读取 64KB(对齐 Claude Desktop `PN` 尾部读取器)。 */
+export const BACKGROUND_TASK_TAIL_READ_MAX_BYTES = 65_536;
+/** 返回给渲染进程的最大字符上限(超出时干净裁掉首行残片并标 truncated)。 */
+export const BACKGROUND_TASK_TAIL_MAX_CHARS = 8_000;
+
+export interface ReadBackgroundTaskOutputTailOptions {
+  maxBytes?: number;
+  maxChars?: number;
+  maxLines?: number;
+}
+
+export type BackgroundTaskOutputTailReadResult =
+  | (Extract<BackgroundTaskOutputTailResult, { ok: true }> & {
+      byteSize?: number;
+    })
+  | Extract<BackgroundTaskOutputTailResult, { ok: false }>;
+
 const SYSTEM_PATH_BLOCKLIST = buildSystemPathBlocklist();
 const OPEN_NO_FOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+const ANTIGRAVITY_TASK_LOG_PATH_RE =
+  /[\\/]\.gemini[\\/]antigravity-cli[\\/]brain[\\/][a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[\\/]\.system_generated[\\/]tasks[\\/]task-\d+\.log$/i;
+
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
+
+/** 剥离 ANSI 控制序列并折叠 `\r` 进度覆盖写,保留 `\n` 行结构。 */
+export function cleanTerminalTailText(raw: string): string {
+  if (!raw) return '';
+  const withoutAnsi = raw.replace(ANSI_ESCAPE_RE, '');
+  if (!withoutAnsi.includes('\r')) return withoutAnsi;
+  return withoutAnsi
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) return line;
+      const segments = line.split('\r').filter((segment) => segment.length > 0);
+      return segments.length > 0 ? segments[segments.length - 1] : '';
+    })
+    .join('\n');
+}
 
 function isAllowedOutputPath(filePath: string): boolean {
+  const hasAllowedExt =
+    path.extname(filePath) === BACKGROUND_TASK_OUTPUT_EXTENSION ||
+    ANTIGRAVITY_TASK_LOG_PATH_RE.test(filePath);
   return (
     path.isAbsolute(filePath) &&
-    path.extname(filePath) === BACKGROUND_TASK_OUTPUT_EXTENSION &&
+    hasAllowedExt &&
     isPathAllowedAgainst(filePath, SYSTEM_PATH_BLOCKLIST)
   );
 }
@@ -39,11 +78,21 @@ function missingOr(error: unknown, fallback: 'forbidden' | 'read_failed') {
 
 export async function readBackgroundTaskOutputTail(
   filePath: unknown,
-  maxBytes = BACKGROUND_TASK_OUTPUT_TAIL_MAX_BYTES,
-): Promise<BackgroundTaskOutputTailResult> {
+  maxBytesOrOptions:
+    | number
+    | ReadBackgroundTaskOutputTailOptions = BACKGROUND_TASK_TAIL_READ_MAX_BYTES,
+): Promise<BackgroundTaskOutputTailReadResult> {
   if (typeof filePath !== 'string' || !isAllowedOutputPath(filePath)) {
     return { ok: false, reason: 'forbidden' };
   }
+  const options: ReadBackgroundTaskOutputTailOptions =
+    typeof maxBytesOrOptions === 'number'
+      ? { maxBytes: maxBytesOrOptions }
+      : maxBytesOrOptions;
+  const maxBytes = options.maxBytes ?? BACKGROUND_TASK_TAIL_READ_MAX_BYTES;
+  const maxChars = options.maxChars ?? BACKGROUND_TASK_TAIL_MAX_CHARS;
+  const maxLines = options.maxLines;
+
   let realPath: string;
   let handle: fs.FileHandle;
   let expected: { dev: bigint; ino: bigint };
@@ -78,7 +127,7 @@ export async function readBackgroundTaskOutputTail(
     const { bytesRead } =
       length > 0 ? await handle.read(buffer, 0, length, start) : { bytesRead: 0 };
     let text = buffer.subarray(0, bytesRead).toString('utf8');
-    const truncated = start > 0;
+    let truncated = start > 0;
     if (truncated) {
       // 截断起点可能落在行中间(甚至多字节字符中间),丢掉首行残片。整段只有一条长行
       // (长进度行 / 单行 JSON)时残片就是全部可用输出,保留它,只去掉被切坏的字符。
@@ -86,8 +135,25 @@ export async function readBackgroundTaskOutputTail(
       const rest = firstNewline >= 0 ? text.slice(firstNewline + 1) : '';
       text = rest.trim() ? rest : text.replace(/^\uFFFD+/, '');
     }
+    text = cleanTerminalTailText(text);
+    if (typeof maxLines === 'number' && maxLines > 0 && text.length > 0) {
+      const hasTrailingNewline = text.endsWith('\n');
+      const body = hasTrailingNewline ? text.slice(0, -1) : text;
+      const lines = body.split('\n');
+      if (lines.length > maxLines) {
+        truncated = true;
+        text = `${lines.slice(-maxLines).join('\n')}${hasTrailingNewline ? '\n' : ''}`;
+      }
+    }
+    if (text.length > maxChars) {
+      truncated = true;
+      const sliced = text.slice(-maxChars);
+      const firstNewline = sliced.indexOf('\n');
+      const rest = firstNewline >= 0 ? sliced.slice(firstNewline + 1) : '';
+      text = rest.trim() ? rest : sliced;
+    }
     const ageMs = Math.max(0, Date.now() - Number(stat.mtimeMs));
-    return { ok: true, text, size, ageMs, truncated };
+    return { ok: true, text, size, byteSize: size, ageMs, truncated };
   } catch {
     return { ok: false, reason: 'read_failed' };
   } finally {
@@ -107,7 +173,7 @@ export interface BackgroundTaskOutputSource {
 export async function readSessionBackgroundTaskOutputTail(
   source: BackgroundTaskOutputSource | undefined,
   taskId: unknown,
-): Promise<BackgroundTaskOutputTailResult> {
+): Promise<BackgroundTaskOutputTailReadResult> {
   if (typeof taskId !== 'string' || !taskId) return { ok: false, reason: 'forbidden' };
   const outputFile = source
     ?.listBackgroundTasks()

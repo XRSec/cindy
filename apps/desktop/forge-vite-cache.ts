@@ -2,6 +2,7 @@ import path from 'node:path';
 import { namedHookWithTaskFn } from '@electron-forge/plugin-base';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import type { ForgeMultiHookMap } from '@electron-forge/shared-types';
+// @ts-expect-error local build helper is an untyped .mjs script
 import { runCachedViteBuilds } from './scripts/local-vite-runner.mjs';
 
 /**

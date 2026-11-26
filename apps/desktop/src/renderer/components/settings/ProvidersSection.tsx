@@ -1611,7 +1611,7 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
         title: text('installConfirmTitle'),
         description: text('installConfirmDescription'),
         confirmText: text('installConfirmButton'),
-        cancelText: t('common.cancel'),
+        cancelText: t('settings.providers.custom.cancel'),
       });
       if (!confirmed || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
       command = { action: 'install' };

@@ -6,6 +6,7 @@ import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
 import {
   countWorkingBashTasks,
   listRunningClaudeBashTasks,
+  listRunningSubagentTasks,
   useBackgroundBashTasks,
 } from '@/hooks/useBackgroundBashTasks';
 import { buildRenderItems } from '@/components/chat/MessageStream';
@@ -67,6 +68,47 @@ describe('useBackgroundBashTasks & MessageStream Antigravity integration', () =>
       { taskId: 'conv-1/task-3', title: 'Start dev server', service: true },
     ]);
     expect(countWorkingBashTasks(running)).toBe(1);
+  });
+
+  it('lists running subagents across providers, excludes local_bash/local_workflow, and deduplicates aliases', () => {
+    const agySub: AgentTaskUpdate = {
+      provider: 'antigravity',
+      taskId: 'child-uuid-1',
+      parentToolUseId: 'call-sub-1',
+      status: 'running',
+      taskType: 'local_agent',
+      subagentType: 'moCode',
+      title: 'MS-C Live UX Polish',
+      lastToolName: 'edit_file',
+    };
+    const bashTask: AgentTaskUpdate = {
+      provider: 'antigravity',
+      taskId: 'conv-1/task-2',
+      status: 'running',
+      taskType: 'local_bash',
+    };
+    const settledSub: AgentTaskUpdate = {
+      provider: 'claude-code',
+      taskId: 'cc-sub-done',
+      status: 'completed',
+      taskType: 'local_agent',
+    };
+    const map = new Map<string, AgentTaskUpdate>([
+      ['child-uuid-1', agySub],
+      ['call-sub-1', agySub],
+      ['conv-1/task-2', bashTask],
+      ['cc-sub-done', settledSub],
+    ]);
+
+    expect(listRunningSubagentTasks(map)).toEqual([
+      {
+        taskId: 'child-uuid-1',
+        provider: 'antigravity',
+        title: 'MS-C Live UX Polish',
+        subagentType: 'moCode',
+        lastToolName: 'edit_file',
+      },
+    ]);
   });
 
   it('stopAll invokes stopAgentTask for running Antigravity background shells', async () => {

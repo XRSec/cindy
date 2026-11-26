@@ -381,16 +381,19 @@ device-link 帧、IPC 或服务端接口。
 本机并发预算由使用者或宿主决定，CI 保留完整单测。根据实际改动选择最小但充分的检查：
 
 ```bash
+pnpm --filter desktop typecheck:prod
 pnpm --filter desktop typecheck
 pnpm --filter desktop lint
 pnpm --filter desktop exec vitest run <测试文件路径>
 pnpm --filter desktop test
 pnpm build
+pnpm package:local -- --region cn --ditto
 pnpm test:unit:related
 pnpm test:unit
 ```
 
-- 改 TypeScript 至少运行相关类型检查和定向测试。
+- 改 TypeScript 至少运行相关类型检查和定向测试；日常改动生产代码可先跑 `typecheck:prod`（6 GiB 增量检查 `tsconfig.main.json` / `tsconfig.renderer.json`），完整 `typecheck` 会额外校验分片覆盖与 10 GiB 测试分片。
+- macOS 本地迭代打包可使用 `pnpm package:local`（默认复用原生/Vite 缓存与已签名 `.app` 骨架做增量打包，加 `--full` 强制全量重打，`--ditto` 安装到 `/Applications`）。
 - 跨模块、共享 package、构建链或广泛重构再扩大到 Desktop 全量测试、构建或根级单测。
 - 调整 Desktop Vitest worker 或测试分池前，先读取
   [`desktop-unit-test-performance.md`](desktop-unit-test-performance.md)，并用其中的

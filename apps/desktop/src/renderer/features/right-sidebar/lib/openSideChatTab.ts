@@ -39,6 +39,7 @@ import { hydrateSideChatState } from '../plugins/side-chat/state';
 import {
   buildPreviewSideChatSession,
   cancelPendingSideChat,
+  consumePendingSideChatAutoSend,
   createPendingSideChatDraftKey,
   failPendingSideChat,
   getPendingSideChat,
@@ -169,8 +170,20 @@ function settlePendingSideChatCreation(
       const message = formatSideChatOpenError(error);
       toast.error(message);
       flushDraft(draftKey);
-      const hasUserContent = draftHasContent(getDraft(draftKey)) || pending.hasQueuedSend;
+      const hasUserContent =
+        draftHasContent(getDraft(draftKey)) ||
+        pending.hasQueuedSend ||
+        Boolean(pending.initialAutoSend);
       if (hasUserContent) {
+        if (pending.initialAutoSend && !draftHasContent(getDraft(draftKey))) {
+          const fallbackAutoSend = consumePendingSideChatAutoSend(tabId);
+          if (fallbackAutoSend) {
+            saveDraft(draftKey, {
+              text: fallbackAutoSend.prompt ? textToTiptapDoc(fallbackAutoSend.prompt) : null,
+              attachments: fallbackAutoSend.attachments ?? [],
+            });
+          }
+        }
         failPendingSideChat(tabId, message);
       } else {
         clearDraft(draftKey);
@@ -392,7 +405,13 @@ export async function reopenLinkedSideChat(
 /** Open an independent follow-up immediately while forking on the parent's execution host. */
 export async function openSideChatTab(
   sessionId: string,
-  options: { prompt?: string; attachments?: AttachedFile[]; quote?: string; placement?: SideChatTabPlacement } = {},
+  options: {
+    prompt?: string;
+    attachments?: AttachedFile[];
+    quote?: string;
+    placement?: SideChatTabPlacement;
+    autoSend?: boolean;
+  } = {},
 ): Promise<boolean> {
   const deviceId = getStickySessionDeviceId(sessionId) ?? null;
   // Shared-task guests cannot create branches on the host (#9136). Answer
@@ -420,6 +439,9 @@ export async function openSideChatTab(
   const owner = getDataOwnerGeneration();
   const draftKey = createPendingSideChatDraftKey();
   const hasTransferredAttachments = Boolean(options.attachments?.length);
+  const shouldAutoSend = Boolean(
+    options.autoSend && (options.prompt?.trim() || options.attachments?.length),
+  );
   let registeredTabId: string | null = null;
   let creationPromise: Promise<Session> | null = null;
   try {
@@ -431,7 +453,7 @@ export async function openSideChatTab(
     await ensureHydrated(sessionId);
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     const previewSession = buildPreviewSideChatSession(sessionId, parentSession, draftKey, deviceId);
-    if (options.prompt || options.attachments?.length) {
+    if (!shouldAutoSend && (options.prompt || options.attachments?.length)) {
       saveDraft(draftKey, {
         text: options.prompt ? textToTiptapDoc(options.prompt) : null,
         attachments: options.attachments ?? [],
@@ -452,6 +474,9 @@ export async function openSideChatTab(
         status: 'creating',
         childSession: null,
         hasTransferredAttachments,
+        initialAutoSend: shouldAutoSend
+          ? { prompt: options.prompt ?? '', attachments: options.attachments }
+          : null,
         onRetry: () => {
           retryPendingSideChatCreation(sessionId, tabId);
         },

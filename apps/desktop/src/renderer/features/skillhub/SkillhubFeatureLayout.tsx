@@ -22,6 +22,7 @@ import { Outlet, useMatch } from 'react-router-dom';
 import { skillhubCatalogKey } from '../../../shared/skillhubCatalog';
 
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { useProjectAliases } from '@/features/cc-agent/hooks/useProjectAliases';
 import { useRegisterCCAgentSidebar } from '@/features/cc-agent/useRegisterCCAgentSidebar';
 import { createLogger } from '@/lib/logger';
 
@@ -138,15 +139,19 @@ export function useSkillhubStoreSync(): void {
   // 这就是点击闪烁和 DetailView 短暂 "skill not found" 的来源；因此必须等
   // isLoading=false 后再同步项目列表。
   const { sessions, isLoading: sessionsLoading } = useCCSessions();
+  const { aliases: projectAliases } = useProjectAliases();
   const localPlatform = window.electronAPI?.platform ?? '';
 
   const skillhubProjects = useMemo<SkillhubProject[] | null>(() => {
     if (sessionsLoading) return null;
     const { projects } = groupSkillhubSessions(sessions, {
-      includePinnedInProjects: true, includeDraftsInProjects: true, localPlatform,
+      projectAliases,
+      includePinnedInProjects: true,
+      includeDraftsInProjects: true,
+      localPlatform,
     });
     return selectSkillhubScanRoots(projects, { windows: localPlatform === 'win32' });
-  }, [sessions, sessionsLoading, localPlatform]);
+  }, [sessions, sessionsLoading, projectAliases, localPlatform]);
 
   useEffect(() => {
     setSkillhubDataOwner(dataOwnerId);

@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { CatalogDeviceScope, type CatalogDeviceControl } from '@/features/plugin/useCatalogDevice';
 import { useSkillhubTarget } from './SkillhubTargetContext';
 /**
@@ -220,7 +221,7 @@ export function SkillhubHomeContent({
   const projectGroups = useMemo(() => {
     const byRoot = new Map<string, SkillhubSkill[]>();
     for (const s of skills) {
-      if (s.scope !== 'project' || !s.projectRoot) continue;
+      if (s.scope !== 'project' || !s.projectRoot || isTeammateProjectPath(s.projectRoot)) continue;
       const arr = byRoot.get(s.projectRoot);
       if (arr) arr.push(s);
       else byRoot.set(s.projectRoot, [s]);

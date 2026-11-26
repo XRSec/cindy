@@ -27,7 +27,7 @@
  */
 
 import type { TFunction } from 'i18next';
-import type { CommandIntentAction } from '@cindy/maker-shared';
+import { normalizeAntigravityToolName, type CommandIntentAction } from '@cindy/maker-shared';
 
 import { INTENT_ROW_VERB_KEY } from '../../../shared/agentActionVerbKeys';
 
@@ -79,6 +79,25 @@ const TOOL_TO_VERB: Record<string, Verb> = {
   write: 'created',
   grep: 'searched',
   find: 'searched',
+  // Antigravity 原生工具。
+  run_command: 'ran',
+  read_file: 'read',
+  view_file: 'read',
+  list_dir: 'read',
+  edit_file: 'edited',
+  replace_file_content: 'edited',
+  multi_replace_file_content: 'edited',
+  write_file: 'created',
+  write_to_file: 'created',
+  create_file: 'created',
+  write_text_file: 'created',
+  'fs/write_text_file': 'created',
+  grep_search: 'searched',
+  find_by_name: 'searched',
+  search_web: 'fetched',
+  read_url_content: 'fetched',
+  update_steps: 'updated',
+  update_plan: 'updated',
 };
 
 const ORDER: Verb[] = [
@@ -127,7 +146,7 @@ export function verbLabelKeyForIntent(action: CommandIntentAction): string {
 
 /** Pure helper — exposed for unit testing the per-row label too. */
 export function verbForTool(toolName: string): Verb {
-  return TOOL_TO_VERB[toolName] ?? 'used';
+  return TOOL_TO_VERB[normalizeAntigravityToolName(toolName)] ?? 'used';
 }
 
 /**

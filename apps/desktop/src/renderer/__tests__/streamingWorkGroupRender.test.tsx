@@ -24,7 +24,7 @@ vi.mock('@/lib/agent-actions/workActivityProjection', async (importOriginal) => 
 });
 
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
-import { buildMessageStreamRenderProjection, WorkGroupRenderItemView, snapRenderWindowStartIdx, RENDER_WINDOW_INITIAL_ITEMS } from '@/components/chat/MessageStream';
+import { buildMessageStreamRenderProjection, WorkGroupRenderItemView, snapRenderWindowStartIdx, RENDER_WINDOW_INITIAL_ITEMS, RENDER_WINDOW_FIRST_PAINT_ITEMS } from '@/components/chat/MessageStream';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { projectWorkActivities } from '@/lib/agent-actions/workActivityProjection';
 import { createWorkGroupProjection } from '@/components/chat/streamingMessageProjection';
@@ -300,6 +300,56 @@ describe('remote running work preview', () => {
       expect([...container.querySelectorAll('[data-render-item-key]')]
         .map((node) => node.getAttribute('data-render-item-key'))).toEqual(['work-c2', 'work-c6']);
     } finally {
+      view.setActive(false);
+    }
+  });
+
+  // Regression (React #185): a streaming work group at the render-window boundary
+  // whose expanded/preview rows push itself out of the window unmounts and releases
+  // its hold, shrinking the window back and remounting in a loop.
+  it('does not hit React #185 when expanding a boundary work group pushes it out of the render window', async () => {
+    const row = (id: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
+      id: String(id), clientId: `osc-${id}`, role, content,
+      createdAt: new Date(Date.UTC(2026, 9, 30) + id * 1000).toISOString(),
+    });
+    const steps = [row(2, 'thinking', 'step 0')];
+    const previewBody = [
+      ...steps,
+      ...Array.from({ length: 45 }, (_, i) => row(3 + i, 'assistant', `Progress ${i}`)),
+    ];
+    // Initially 2 items (`user`, `work`). Expanding `previewBody` (46 items) pushes
+    // `snapRenderWindowStartIdx` past the 24-item lookback and unmounts `work`.
+    const items = projectHistoryView([row(1, 'user', 'Work'), ...steps], true);
+    const work = items.find((item) => item.type === 'work');
+    if (work?.type !== 'work') throw new Error('Expected a running work summary');
+    work.summary.preview = { ...work.summary, key: 'osc-preview', revision: 'rev-1', firstMessageId: steps[0]!.id, lastMessageId: previewBody.at(-1)!.id };
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: async () => ({
+        version: 1, hasMore: false, nextCursor: null,
+        messages: previewBody,
+      }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    await view.loadDetails(work.summary.preview, { allowCollapsed: true });
+    work.summary.preview = { ...work.summary.preview, revision: 'rev-2' };
+    function WindowedStream() {
+      const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot);
+      const projection = buildMessageStreamRenderProjection({
+        historyView: view, historySnapshot: snapshot, historyLiveMessages: [], isSessionStreaming: true,
+        generatedFilesItemCache: new Map(), buildRaw: () => ({ items: [], singleResultMap: new Map() }),
+      });
+      const start = snapRenderWindowStartIdx(projection.items, Math.max(0, projection.items.length - RENDER_WINDOW_FIRST_PAINT_ITEMS));
+      return projection.items.slice(start).map((item) => item.type === 'work_group'
+        ? <WorkGroupRenderItemView key={item.key} item={item} context={context} compact={false} />
+        : <div key={item.key}>{item.type === 'message' ? String(item.message.content) : null}</div>);
+    }
+    const mounted = render(<WindowedStream />);
+    try {
+      expect(view.getSnapshot().expanded.has(work.summary.preview.key)).toBe(true);
+    } finally {
+      mounted.unmount();
       view.setActive(false);
     }
   });

@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Google の使用量",
+    "quotaUnavailable": "現在、アカウントの利用枠を取得できません",
+    "quotaGuide": "この ACP バージョンでは利用枠やリセット時刻を取得できません。公式 Antigravity CLI の /usage で確認できます。",
+    "openQuotaGuide": "公式の利用枠を確認する方法",
+    "moneyUnavailable": "このインターフェースではクレジット残高や実際の請求額を確認できません。",
+    "context": "セッションのコンテキスト（最新の報告）",
+    "lastTurnTokens": "前のターンのトークン数",
+    "unavailable": "取得できません",
+    "modelControlsThinking": "このモデルは推論強度を自動で調整します。",
+    "noFastMode": "この接続では高速モードと標準モードを個別に切り替えられません。"
+  },
   "runtimePlugins": {
     "save": "保存",
     "promptUnsupported": "この Pi の実行場所ではシステム指示の追加に対応していません。",
@@ -2326,6 +2338,10 @@
         "label": "リストの表示",
         "hint": "ピン留め以外のセッションは、テキストなら1行、リストならプレビュー付きで表示します。",
         "aria": "セッションリストの表示を切り替える"
+      },
+      "rightSidebarExpandWindow": {
+        "label": "右サイドバーを開くときにウィンドウ幅を広げる",
+        "hint": "オフにするとウィンドウ全体の幅を保ったまま右サイドバーを開き、チャット領域を自動で狭めます"
       },
       "wallpaper": {
         "title": "壁紙",
@@ -11260,7 +11276,8 @@
       "back": "戻る",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "進行状況の詳細はまだありません"
+      "noProgress": "進行状況の詳細はまだありません",
+      "locateInChat": "チャット内で表示"
     },
     "resourceUsage": {
       "sections": {
@@ -15980,7 +15997,10 @@
       "stopBashTitle": "このセッションで実行中のバックグラウンドタスクを停止します（セッションのプロセスは終了しません）",
       "stopping": "停止中…",
       "remoteStopUnsupported": "リモートのパソコンの {{appName}} のバージョンが古いため、ここからバックグラウンドタスクを停止できません。アップデート後にもう一度お試しください",
-      "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
+      "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください",
+      "waitingSubagentSingle": "サブエージェントを待機中 · {{label}}",
+      "waitingSubagentMultiple": "{{count}} 件のサブエージェントを待機中 · {{label}}",
+      "concurrentBadge": "バックグラウンド {{count}} 件"
     },
     "interruptedBanner": {
       "text": "実行中にアプリが終了したため、タスクが中断されました。",
@@ -16932,7 +16952,8 @@
       "closeDescription": "左側のタスクリストにある対応タスクもアーカイブされます。",
       "closeDescriptionRunning": "左側のタスクリストにある対応タスクもアーカイブされ、Worker は停止します。",
       "closeConfirm": "閉じてアーカイブ",
-      "closeFailed": "サイドチャットを閉じられませんでした。もう一度お試しください。"
+      "closeFailed": "サイドチャットを閉じられませんでした。もう一度お試しください。",
+      "btwCommandDescription": "メインタスクの文脈で素早くサイドチャットに質問します。/btw の後の質問はすぐに送信されます。"
     },
     "botStartedTasks": {
       "started": "開始したタスク",
@@ -17023,22 +17044,75 @@
       "saveFailed": "コンテキストウィンドウの段階を保存できませんでした"
     },
     "quickSwitcher": {
-      "title": "プロジェクト・タスクの切り替え",
-      "placeholder": "プロジェクト名、タスク名、またはメッセージを検索…",
-      "hint": "プロジェクト名、タスク名、またはメッセージを入力して切り替えます。",
-      "loading": "タスク名を読み込み中…",
-      "noResults": "一致する項目がありません。別の名前を試してください。",
-      "incomplete": "一部の一覧を取得できないか、不完全です。接続元のデバイスを接続または更新して、検索を開き直してください。",
-      "unavailable": "この項目は利用できません。再検索して、デバイスやディレクトリへのアクセスを確認してください。",
-      "refine": "24 件を表示しています。入力を続けて絞り込めます。",
-      "keys": "↑ ↓ 選択 · Enter 開く · Esc 閉じる",
+      "title": "プロジェクトまたはタスクを切り替え",
+      "placeholder": "チャットやプロジェクトを検索、またはコマンドを入力…",
+      "placeholderFiltered": "検索…",
+      "placeholderCompose": "メッセージを入力してチャットを開始…",
+      "clear": "検索とフィルターをクリア",
+      "removeFilter": "フィルター {{label}} を削除",
+      "hint": "会話やプロジェクトを検索するか、Tab キーでメッセージを作成します。",
+      "loading": "会話を読み込み中…",
+      "noResults": "一致する項目がありません。Tab キーでこの内容からチャットを開始できます。",
+      "incomplete": "一部のディレクトリを利用できないか不完全です。接続元デバイスを再接続または更新してから再度開いてください。",
+      "unavailable": "この対象は利用できなくなりました。再検索してデバイスまたはディレクトリのアクセス権を確認してください。",
+      "refine": "上位 24 件を表示しています。入力を続けて絞り込んでください。",
+      "keys": "↑ ↓ 選択 · ← → 種類 · Tab メッセージ · ↵ 開く · Esc 閉じる",
       "project": "プロジェクト",
-      "session": "タスク",
+      "session": "チャット",
       "cancel": "キャンセル",
-      "offline": "デバイスがオフラインか接続中です。",
-      "missing": "タスクまたはディレクトリが存在しません。",
-      "changed": "プロジェクトが変更されました。もう一度検索してください。",
-      "access": "このデバイスまたはタスクへのアクセスが拒否されました。"
+      "offline": "このデバイスはオフラインか接続中です。",
+      "missing": "このタスクまたはディレクトリは存在しません。",
+      "changed": "このプロジェクトは変更されました。再検索して現在の場所を選択してください。",
+      "access": "このデバイスまたはタスクへのアクセスが拒否されました。",
+      "tabs": {
+        "all": "すべて",
+        "chats": "チャット",
+        "projects": "プロジェクト",
+        "running": "実行中",
+        "archived": "アーカイブ済み"
+      },
+      "sections": {
+        "running": "実行中",
+        "recent": "最近",
+        "actions": "新規作成とクイック操作",
+        "results": "一致項目",
+        "archived": "アーカイブ済み",
+        "compose": "送信先"
+      },
+      "archivedCollapse": "アーカイブ済み ({{count}})",
+      "actions": {
+        "newChat": "新しいチャット",
+        "newChatSubtitle": "既定のワークスペースで新しいタスクを開始",
+        "newDialogue": "プロジェクトなしのチャット",
+        "newDialogueSubtitle": "プロジェクトフォルダを紐付けずに会話を開始",
+        "openSettings": "設定を開く",
+        "openSettingsSubtitle": "環境設定、モデル、ショートカットを確認・変更"
+      },
+      "compose": {
+        "newChat": "新しいチャットを作成して送信",
+        "newChatSubtitle": "下書きを入力した状態で新規チャットを開く",
+        "inProject": "{{project}} で新しいタスクを作成して送信",
+        "inProjectSubtitle": "{{path}} でこのメッセージを下書きにセット",
+        "newDialogue": "プロジェクトなしのチャットを作成して送信",
+        "newDialogueSubtitle": "プロジェクトを紐付けずにメッセージを下書きにセット"
+      },
+      "time": {
+        "justNow": "たった今",
+        "withinHour": "1時間以内",
+        "today": "今日",
+        "yesterday": "昨日",
+        "thisWeek": "今週",
+        "older": "以前"
+      },
+      "footer": {
+        "select": "選択",
+        "type": "種類",
+        "compose": "メッセージ",
+        "search": "検索",
+        "open": "開く",
+        "send": "続行",
+        "close": "閉じる"
+      }
     },
     "agentStatus": {
       "waitingRemoteResponse": "リモートからの応答を待っています…",
@@ -23387,17 +23461,5 @@
     "review": "$t(macControlPermission.selectApp)\n「アプリを選択」が表示された場合は、制御できるアプリを限定できます。Mac 全体の制御を許可すると、すべてのアプリとデータにアクセスできます。同意する場合は各項目を読んで確認し、最後に画面下部で許可します。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nリモートのキーボードとマウスは Mac 全体を操作するため、Mac 全体の制御が必要です。「＋」で追加するときは「Override System Protections」を選び、一覧にある場合は ⓘ で「Control Your Entire Mac and All Apps」をオンにします。一部のアプリだけを許可していると、macOS はリモートのキーボードとマウス操作をすべてブロックします。許可する前に、macOS が示すアクセス範囲を確認してください。",
     "chosenAppsOnly": "{{app}} は選択したアプリしか制御できないため、macOS がリモートのキーボードとマウス操作をすべてブロックしています。リモート操作するには、「System & App Protection Override」で {{app}} の右の ⓘ をクリックし、「Control Your Entire Mac and All Apps」をオンにします。"
-  },
-  "googleSubscription": {
-    "usage": "Google の使用量",
-    "quotaUnavailable": "現在、アカウントの利用枠を取得できません",
-    "quotaGuide": "この ACP バージョンでは利用枠やリセット時刻を取得できません。公式 Antigravity CLI の /usage で確認できます。",
-    "openQuotaGuide": "公式の利用枠を確認する方法",
-    "moneyUnavailable": "このインターフェースではクレジット残高や実際の請求額を確認できません。",
-    "context": "セッションのコンテキスト（最新の報告）",
-    "lastTurnTokens": "前のターンのトークン数",
-    "unavailable": "取得できません",
-    "modelControlsThinking": "このモデルは推論強度を自動で調整します。",
-    "noFastMode": "この接続では高速モードと標準モードを個別に切り替えられません。"
   }
 }

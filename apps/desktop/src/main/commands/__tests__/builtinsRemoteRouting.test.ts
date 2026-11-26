@@ -217,3 +217,25 @@ describe('/cmd 远程路由', () => {
     expect(last?.result?.spawnError).toContain('DEVICE_LINK_DEVICE_OFFLINE');
   });
 });
+
+describe('/btw side-question command', () => {
+  it('registers /btw alongside /side and emits a btw desktop command payload with args', async () => {
+    const { registry, remoteInvoke } = makeHarness();
+    const names = registry.list().map((c) => c.name);
+    expect(names).toContain('side');
+    expect(names).toContain('btw');
+
+    await registry.execute('btw', {
+      sessionId: 'main-task',
+      workingDir: '/repo',
+      args: 'why did test fail?',
+    });
+    expect(remoteInvoke).not.toHaveBeenCalled();
+    expect(sentPayloads().at(-1)).toMatchObject({
+      command: 'btw',
+      sessionId: 'main-task',
+      workingDir: '/repo',
+      args: 'why did test fail?',
+    });
+  });
+});

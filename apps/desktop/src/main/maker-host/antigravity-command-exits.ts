@@ -6,6 +6,11 @@ import {
   attachAntigravityExitMeta,
   type AntigravityExitMeta,
 } from '@cindy/maker-core/agents/antigravity';
+import {
+  extractTaskBriefFallbackTitle,
+  humanizeAntigravityStateDetail,
+  stripSubagentMarkup,
+} from '@cindy/maker-shared/agent-task';
 import { normalizeAntigravityToolName } from '@cindy/maker-shared/tool-use-descriptor';
 
 const NATIVE_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -34,15 +39,41 @@ interface ReceiptShape {
   recipient?: unknown;
   sender?: unknown;
   priority?: unknown;
+  timestamp?: unknown;
   hideFromUser?: unknown;
   content?: unknown;
   sourceMetadata?: {
     tool?: {
       conversationId?: unknown;
       stepIndex?: unknown;
-      toolCall?: { name?: unknown; id?: unknown };
+      toolCall?: { name?: unknown; id?: unknown; argumentsJson?: unknown };
     };
   };
+}
+
+const MAX_CONVERSATION_DELIVERY_CACHES = 64;
+const deliveredReceiptsByConversation = new Map<string, Set<string>>();
+
+function getOrCreateDeliveredSet(cacheKey: string): Set<string> {
+  let existing = deliveredReceiptsByConversation.get(cacheKey);
+  if (existing) {
+    deliveredReceiptsByConversation.delete(cacheKey);
+    deliveredReceiptsByConversation.set(cacheKey, existing);
+    return existing;
+  }
+  existing = new Set<string>();
+  if (deliveredReceiptsByConversation.size >= MAX_CONVERSATION_DELIVERY_CACHES) {
+    const oldest = deliveredReceiptsByConversation.keys().next().value;
+    if (oldest !== undefined) deliveredReceiptsByConversation.delete(oldest);
+  }
+  deliveredReceiptsByConversation.set(cacheKey, existing);
+  return existing;
+}
+
+function parseReceiptTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function clampSummary(text: string | undefined): string | undefined {
@@ -148,6 +179,8 @@ export function parseAntigravityMailboxEvent(
   if (entry.id !== filename.slice(0, -'.json'.length)) return;
   if (entry.recipient !== undefined && entry.recipient !== conversationId) return;
   if (typeof entry.content !== 'string') return;
+  const timestampMs = parseReceiptTimestampMs(entry.timestamp);
+  const tsField = timestampMs !== undefined ? { timestampMs } : {};
 
   // 1. Standard bound `run_command` exit receipt.
   const commandExit = parseAntigravityCommandExit(receipt, conversationId, filename);
@@ -156,6 +189,7 @@ export function parseAntigravityMailboxEvent(
     return attachAntigravityExitMeta(commandExit, {
       eventKind: 'command_exit',
       status: parsed?.status ?? 'completed',
+      ...tsField,
       ...(parsed?.summary ? { summary: parsed.summary } : {}),
       ...(parsed?.outputFile ? { outputFile: parsed.outputFile } : {}),
     });
@@ -172,6 +206,7 @@ export function parseAntigravityMailboxEvent(
           {
             eventKind: 'command_exit',
             status: parsed.status,
+            ...tsField,
             ...(parsed.summary ? { summary: parsed.summary } : {}),
             ...(parsed.outputFile ? { outputFile: parsed.outputFile } : {}),
           },
@@ -191,6 +226,7 @@ export function parseAntigravityMailboxEvent(
         eventKind: 'subagent_exit',
         childConversationId: childId,
         status: 'failed',
+        ...tsField,
         ...(summary ? { summary } : {}),
       },
     );
@@ -200,7 +236,7 @@ export function parseAntigravityMailboxEvent(
   if (entry.sender === 'system' && RESTART_STOP_NOTICE_RE.test(entry.content)) {
     return attachAntigravityExitMeta(
       { taskId: '*', toolUseId: '' },
-      { eventKind: 'all_stopped', status: 'stopped' },
+      { eventKind: 'all_stopped', status: 'stopped', ...tsField },
     );
   }
 
@@ -219,13 +255,14 @@ export function parseAntigravityMailboxEvent(
     const childId = entry.sender;
     const embedded = EMBEDDED_MESSAGE_HEADER_RE.exec(entry.content);
     const body = embedded?.[3] ?? entry.content;
-    const summary = clampSummary(body);
+    const summary = clampSummary(stripSubagentMarkup(body));
     return attachAntigravityExitMeta(
       { taskId: childId, toolUseId: '' },
       {
         eventKind: 'subagent_exit',
         childConversationId: childId,
         status: 'completed',
+        ...tsField,
         ...(summary ? { summary } : {}),
       },
     );
@@ -238,13 +275,14 @@ export function parseAntigravityMailboxEvent(
     embedded[2] !== 'MESSAGE_PRIORITY_LOW'
   ) {
     const childId = embedded[1];
-    const summary = clampSummary(embedded[3]);
+    const summary = clampSummary(stripSubagentMarkup(embedded[3]));
     return attachAntigravityExitMeta(
       { taskId: childId, toolUseId: '' },
       {
         eventKind: 'subagent_exit',
         childConversationId: childId,
         status: 'completed',
+        ...tsField,
         ...(summary ? { summary } : {}),
       },
     );
@@ -256,17 +294,27 @@ export function parseAntigravityMailboxEvent(
 export function parseAntigravitySubagentDescriptor(
   descriptor: unknown,
   filename: string,
-): { childConversationId: string; state: string; title?: string } | undefined {
+): {
+  childConversationId: string;
+  state: string;
+  title?: string;
+  subagentType?: string;
+  stateDetail?: string;
+  lastStepTimeMs?: number;
+} | undefined {
   if (!descriptor || typeof descriptor !== 'object') return undefined;
   const raw = descriptor as {
     conversationId?: unknown;
     state?: unknown;
+    stateDetail?: unknown;
+    lastStepTime?: unknown;
     role?: unknown;
     typeName?: unknown;
     subagentDescriptor?: {
       role?: unknown;
       typeName?: unknown;
       name?: unknown;
+      stateDetail?: unknown;
     };
   };
   const fallbackId = filename.endsWith('.json') ? filename.slice(0, -'.json'.length) : '';
@@ -280,14 +328,26 @@ export function parseAntigravitySubagentDescriptor(
   const subDesc = raw.subagentDescriptor && typeof raw.subagentDescriptor === 'object'
     ? raw.subagentDescriptor
     : undefined;
-  const rawTitle = [subDesc?.role, subDesc?.typeName, subDesc?.name, raw.role, raw.typeName].find(
+  const rawTypeName = [subDesc?.typeName, raw.typeName].find(
+    (v): v is string => typeof v === 'string' && v.trim().length > 0,
+  );
+  const subagentType = rawTypeName?.trim();
+  const rawTitle = [subDesc?.role, subDesc?.name, raw.role, subDesc?.typeName, raw.typeName].find(
     (v): v is string => typeof v === 'string' && v.trim().length > 0,
   );
   const title = rawTitle?.trim();
+  const rawDetail = [raw.stateDetail, subDesc?.stateDetail].find(
+    (v): v is string => typeof v === 'string' && v.trim().length > 0,
+  );
+  const stateDetail = rawDetail?.trim();
+  const lastStepTimeMs = parseReceiptTimestampMs(raw.lastStepTime);
   return {
     childConversationId: childId,
     state,
     ...(title ? { title } : {}),
+    ...(subagentType ? { subagentType } : {}),
+    ...(stateDetail ? { stateDetail } : {}),
+    ...(lastStepTimeMs !== undefined ? { lastStepTimeMs } : {}),
   };
 }
 
@@ -333,6 +393,7 @@ async function observeMailbox(
   signal: AbortSignal,
   onExit: (exit: AntigravityCommandExit) => void,
 ): Promise<void> {
+  const watcherStartedAt = Date.now();
   const profile = await fs.realpath(geminiDir);
   const brainRoot = path.join(profile, 'antigravity-cli', 'brain');
   const stateDir = path.join(brainRoot, conversationId, '.system_generated');
@@ -346,14 +407,24 @@ async function observeMailbox(
   let mailboxChangedWhileOpening = false;
   let openingSubagents = false;
   let subagentsChangedWhileOpening = false;
+  let baselinedReadJson = false;
+
+  interface ChildSpawnMeta {
+    callId: string;
+    title?: string;
+    subagentType?: string;
+  }
 
   const pendingMessages = new Set<string>();
-  const deliveredMessages = new Set<string>();
+  const deliveredMessages = getOrCreateDeliveredSet(`${profile}:${conversationId}`);
   const pendingSubagents = new Set<string>();
   const lastSubagentStates = new Map<string, string>();
+  const lastSubagentFingerprints = new Map<string, string>();
   const settledSubagentIds = new Set<string>();
-  const childSpawnCallIds = new Map<string, string>();
+  const childSpawnMeta = new Map<string, ChildSpawnMeta>();
   const childTitles = new Map<string, string>();
+  const childTypes = new Map<string, string>();
+  const childStateDetails = new Map<string, { lastToolName?: string; summary?: string }>();
   const childTranscriptStates = new Map<string, ChildTranscriptProgressState>();
   const childLogWatchers = new Map<string, FSWatcher>();
   const childThrottleTimers = new Map<string, NodeJS.Timeout>();
@@ -402,33 +473,68 @@ async function observeMailbox(
   };
   signal.addEventListener('abort', cleanupAllChildWatches, { once: true });
 
-  const resolveChildSpawnCallId = async (childId: string): Promise<string> => {
-    const cached = childSpawnCallIds.get(childId);
+  const resolveChildSpawnMeta = async (childId: string): Promise<ChildSpawnMeta> => {
+    const cached = childSpawnMeta.get(childId);
     if (cached !== undefined) return cached;
     const childMailbox = path.join(brainRoot, childId, '.system_generated', 'messages');
     try {
-      if (await fs.realpath(childMailbox) !== childMailbox || signal.aborted) return '';
-      const dir = await fs.opendir(childMailbox);
+      if (await fs.realpath(childMailbox) !== childMailbox || signal.aborted) {
+        return { callId: '' };
+      }
+      const entries = await fs.readdir(childMailbox, { withFileTypes: true });
       let checked = 0;
-      for await (const entry of dir) {
-        if (signal.aborted || checked++ >= 16) break;
+      for (const entry of entries) {
+        if (signal.aborted || checked >= 24) break;
         if (!entry.isFile() || !NATIVE_RECEIPT_FILE.test(entry.name)) continue;
+        checked++;
         const msg = await readReceipt(path.join(childMailbox, entry.name));
         if (!msg || typeof msg !== 'object') continue;
-        const tool = (msg as ReceiptShape).sourceMetadata?.tool;
+        const msgShape = msg as ReceiptShape;
+        if (msgShape.sender !== undefined && msgShape.sender !== conversationId) continue;
+        const tool = msgShape.sourceMetadata?.tool;
         const toolName = typeof tool?.toolCall?.name === 'string'
           ? normalizeAntigravityToolName(tool.toolCall.name)
           : undefined;
         const callId = typeof tool?.toolCall?.id === 'string' ? tool.toolCall.id : '';
         if (tool?.conversationId === conversationId && toolName === 'invoke_subagent' && callId) {
-          childSpawnCallIds.set(childId, callId);
-          return callId;
+          let argTitle: string | undefined;
+          let argType: string | undefined;
+          if (typeof tool.toolCall?.argumentsJson === 'string' && tool.toolCall.argumentsJson.trim()) {
+            try {
+              const args = JSON.parse(tool.toolCall.argumentsJson) as Record<string, unknown>;
+              const prompt = typeof args.Prompt === 'string'
+                ? args.Prompt
+                : typeof args.prompt === 'string'
+                  ? args.prompt
+                  : undefined;
+              const brief = extractTaskBriefFallbackTitle(prompt);
+              const rawType = typeof args.TypeName === 'string' && args.TypeName.trim()
+                ? args.TypeName.trim()
+                : brief.subagentType;
+              const rawRole = typeof args.Role === 'string' && args.Role.trim()
+                ? args.Role.trim()
+                : brief.title;
+              argType = rawType;
+              argTitle = rawRole;
+            } catch {
+              // Ignore malformed argumentsJson.
+            }
+          }
+          const resolved: ChildSpawnMeta = {
+            callId,
+            ...(argTitle ? { title: argTitle } : {}),
+            ...(argType ? { subagentType: argType } : {}),
+          };
+          if (argTitle && !childTitles.has(childId)) childTitles.set(childId, argTitle);
+          if (argType && !childTypes.has(childId)) childTypes.set(childId, argType);
+          childSpawnMeta.set(childId, resolved);
+          return resolved;
         }
       }
     } catch {
       // Child inbox may not exist yet.
     }
-    return '';
+    return { callId: '' };
   };
 
   const getOrCreateChildProgressState = (childId: string): ChildTranscriptProgressState => {
@@ -450,15 +556,28 @@ async function observeMailbox(
     try {
       const state = getOrCreateChildProgressState(childId);
       const snapshot = await readIncrementalChildTranscriptProgress(brainRoot, childId, state);
-      if (signal.aborted || settledSubagentIds.has(childId) || !snapshot) return;
-      const title = childTitles.get(childId);
+      const stateDetail = childStateDetails.get(childId);
+      const lastToolName = snapshot?.lastToolName ?? stateDetail?.lastToolName;
+      const summary = stateDetail?.summary ?? snapshot?.summary;
+      if (
+        signal.aborted ||
+        settledSubagentIds.has(childId) ||
+        (!snapshot && !lastToolName && !summary)
+      ) {
+        return;
+      }
+      const spawn = await resolveChildSpawnMeta(childId);
+      if (signal.aborted || settledSubagentIds.has(childId)) return;
+      const title = childTitles.get(childId) ?? spawn.title;
+      const subagentType = childTypes.get(childId) ?? spawn.subagentType;
       const fingerprint = [
         title ?? '',
-        snapshot.model ?? '',
-        snapshot.usage?.totalTokens ?? '',
-        snapshot.usage?.toolUses ?? '',
-        snapshot.lastToolName ?? '',
-        snapshot.summary ?? '',
+        subagentType ?? '',
+        snapshot?.model ?? '',
+        snapshot?.usage?.totalTokens ?? '',
+        snapshot?.usage?.toolUses ?? '',
+        lastToolName ?? '',
+        summary ?? '',
       ].join('|');
       if (fingerprint === state.lastEmittedFingerprint) return;
 
@@ -476,21 +595,20 @@ async function observeMailbox(
         return;
       }
 
-      const spawnCallId = await resolveChildSpawnCallId(childId);
-      if (signal.aborted || settledSubagentIds.has(childId)) return;
       state.lastEmittedAt = Date.now();
       state.lastEmittedFingerprint = fingerprint;
       onExit(
         attachAntigravityExitMeta(
-          { taskId: childId, toolUseId: spawnCallId },
+          { taskId: childId, toolUseId: spawn.callId },
           {
             eventKind: 'subagent_progress',
             childConversationId: childId,
             ...(title ? { title } : {}),
-            ...(snapshot.model ? { model: snapshot.model } : {}),
-            ...(snapshot.summary ? { summary: snapshot.summary } : {}),
-            ...(snapshot.lastToolName ? { lastToolName: snapshot.lastToolName } : {}),
-            ...(snapshot.usage ? { usage: snapshot.usage } : {}),
+            ...(subagentType ? { subagentType } : {}),
+            ...(snapshot?.model ? { model: snapshot.model } : {}),
+            ...(summary ? { summary } : {}),
+            ...(lastToolName ? { lastToolName } : {}),
+            ...(snapshot?.usage ? { usage: snapshot.usage } : {}),
           },
         ),
       );
@@ -564,13 +682,19 @@ async function observeMailbox(
           Symbol.for('cindy.antigravityExitMeta')
         ];
         if (meta?.eventKind === 'all_stopped') {
+          if (meta.timestampMs !== undefined && meta.timestampMs + 2_000 < watcherStartedAt) {
+            rememberBounded(deliveredMessages, name, MAX_DELIVERED_RECEIPTS);
+            continue;
+          }
           cleanupAllChildWatches();
         }
         if (meta?.eventKind === 'subagent_exit' && meta.childConversationId && !event.toolUseId) {
           const childId = meta.childConversationId;
-          settledSubagentIds.add(childId);
-          stopChildWatch(childId);
-          const spawnCallId = await resolveChildSpawnCallId(childId);
+          if (meta.timestampMs === undefined || meta.timestampMs + 2_000 >= watcherStartedAt) {
+            settledSubagentIds.add(childId);
+            stopChildWatch(childId);
+          }
+          const spawn = await resolveChildSpawnMeta(childId);
           const progressState = getOrCreateChildProgressState(childId);
           const finalSnapshot = await readIncrementalChildTranscriptProgress(
             brainRoot,
@@ -578,12 +702,14 @@ async function observeMailbox(
             progressState,
           );
           if (signal.aborted) break;
-          const title = childTitles.get(childId);
+          const title = childTitles.get(childId) ?? spawn.title;
+          const subagentType = childTypes.get(childId) ?? spawn.subagentType;
           const enriched = attachAntigravityExitMeta(
-            { taskId: event.taskId, toolUseId: spawnCallId },
+            { taskId: event.taskId, toolUseId: spawn.callId },
             {
               ...meta,
               ...(title ? { title } : {}),
+              ...(subagentType ? { subagentType } : {}),
               ...(finalSnapshot?.model ? { model: finalSnapshot.model } : {}),
               ...(finalSnapshot?.lastToolName ? { lastToolName: finalSnapshot.lastToolName } : {}),
               ...(finalSnapshot?.usage ? { usage: finalSnapshot.usage } : {}),
@@ -614,12 +740,22 @@ async function observeMailbox(
         const parsed = parseAntigravitySubagentDescriptor(raw, name);
         if (!parsed || parsed.childConversationId === conversationId) continue;
         const childId = parsed.childConversationId;
+        if (parsed.subagentType) childTypes.set(childId, parsed.subagentType);
         if (parsed.title) childTitles.set(childId, parsed.title);
-        if (lastSubagentStates.get(childId) === parsed.state) continue;
+        const humanizedDetail = humanizeAntigravityStateDetail(parsed.stateDetail);
+        if (humanizedDetail.lastToolName || humanizedDetail.summary) {
+          childStateDetails.set(childId, humanizedDetail);
+        } else {
+          childStateDetails.delete(childId);
+        }
+        const descFp = `${parsed.state}|${parsed.stateDetail ?? ''}`;
+        if (lastSubagentFingerprints.get(childId) === descFp) continue;
         const mapped = mapSubagentDescriptorState(parsed.state);
         if (!mapped) continue;
+        const prevState = lastSubagentStates.get(childId);
+        lastSubagentFingerprints.set(childId, descFp);
         lastSubagentStates.set(childId, parsed.state);
-        const spawnCallId = await resolveChildSpawnCallId(childId);
+        const spawn = await resolveChildSpawnMeta(childId);
         const progressState = getOrCreateChildProgressState(childId);
         const snapshot = await readIncrementalChildTranscriptProgress(
           brainRoot,
@@ -627,22 +763,41 @@ async function observeMailbox(
           progressState,
         );
         if (signal.aborted) break;
-        const title = childTitles.get(childId);
+        const title = childTitles.get(childId) ?? spawn.title;
+        const subagentType = childTypes.get(childId) ?? spawn.subagentType;
+        const lastToolName = snapshot?.lastToolName ?? humanizedDetail.lastToolName;
+        const liveSummary = humanizedDetail.summary ?? snapshot?.summary;
         if (mapped.eventKind === 'subagent_state') {
+          // When already alive and only stateDetail changed, emit via throttled subagent_progress.
+          if (prevState === parsed.state) {
+            void scanChildProgress(childId);
+            continue;
+          }
+          progressState.lastEmittedAt = Date.now();
+          progressState.lastEmittedFingerprint = [
+            title ?? '',
+            subagentType ?? '',
+            snapshot?.model ?? '',
+            snapshot?.usage?.totalTokens ?? '',
+            snapshot?.usage?.toolUses ?? '',
+            lastToolName ?? '',
+            liveSummary ?? '',
+          ].join('|');
           if (mapped.alive && !settledSubagentIds.has(childId)) {
             ensureAliveChildrenMonitored(childId);
           }
           onExit(
             attachAntigravityExitMeta(
-              { taskId: childId, toolUseId: spawnCallId },
+              { taskId: childId, toolUseId: spawn.callId },
               {
                 eventKind: 'subagent_state',
                 childConversationId: childId,
                 alive: mapped.alive,
                 ...(title ? { title } : {}),
+                ...(subagentType ? { subagentType } : {}),
                 ...(snapshot?.model ? { model: snapshot.model } : {}),
-                ...(snapshot?.summary ? { summary: snapshot.summary } : {}),
-                ...(snapshot?.lastToolName ? { lastToolName: snapshot.lastToolName } : {}),
+                ...(liveSummary ? { summary: liveSummary } : {}),
+                ...(lastToolName ? { lastToolName } : {}),
                 ...(snapshot?.usage ? { usage: snapshot.usage } : {}),
               },
             ),
@@ -655,14 +810,16 @@ async function observeMailbox(
         childTranscriptStates.delete(childId);
         onExit(
           attachAntigravityExitMeta(
-            { taskId: childId, toolUseId: spawnCallId },
+            { taskId: childId, toolUseId: spawn.callId },
             {
               eventKind: 'subagent_exit',
               childConversationId: childId,
               status: mapped.status,
+              ...(parsed.lastStepTimeMs !== undefined ? { timestampMs: parsed.lastStepTimeMs } : {}),
               ...(title ? { title } : {}),
+              ...(subagentType ? { subagentType } : {}),
               ...(snapshot?.model ? { model: snapshot.model } : {}),
-              ...(snapshot?.lastToolName ? { lastToolName: snapshot.lastToolName } : {}),
+              ...(lastToolName ? { lastToolName } : {}),
               ...(snapshot?.usage ? { usage: snapshot.usage } : {}),
             },
           ),
@@ -692,20 +849,53 @@ async function observeMailbox(
     }
   };
 
+  const baselineHistoricalReadReceipts = async () => {
+    if (baselinedReadJson) return;
+    baselinedReadJson = true;
+    const readJsonObj = await readReceipt(path.join(mailbox, 'read.json'));
+    if (!readJsonObj || typeof readJsonObj !== 'object' || Array.isArray(readJsonObj)) return;
+    for (const [msgId, isRead] of Object.entries(readJsonObj as Record<string, unknown>)) {
+      if (isRead !== true || signal.aborted) continue;
+      const filename = `${msgId}.json`;
+      if (!NATIVE_RECEIPT_FILE.test(filename) || deliveredMessages.has(filename)) continue;
+      try {
+        const st = await fs.stat(path.join(mailbox, filename));
+        if (st.mtimeMs + 2_000 < watcherStartedAt) {
+          rememberBounded(deliveredMessages, filename, MAX_DELIVERED_RECEIPTS);
+        }
+      } catch {
+        rememberBounded(deliveredMessages, filename, MAX_DELIVERED_RECEIPTS);
+      }
+    }
+  };
+
   const scanMailbox = async () => {
-    let count = 0;
-    const directory = await fs.opendir(mailbox);
-    for await (const entry of directory) {
-      if (signal.aborted || count++ >= MAX_PENDING_RECEIPTS) break;
-      if (entry.isFile()) enqueueMessage(entry.name);
+    await baselineHistoricalReadReceipts();
+    const entries = await fs.readdir(mailbox, { withFileTypes: true });
+    for (const entry of entries) {
+      if (signal.aborted) break;
+      if (!entry.isFile() || !NATIVE_RECEIPT_FILE.test(entry.name) || deliveredMessages.has(entry.name)) {
+        continue;
+      }
+      if (pendingMessages.size >= MAX_PENDING_RECEIPTS) {
+        try {
+          const st = await fs.stat(path.join(mailbox, entry.name));
+          if (st.mtimeMs + 10_000 < watcherStartedAt) {
+            rememberBounded(deliveredMessages, entry.name, MAX_DELIVERED_RECEIPTS);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+      }
+      enqueueMessage(entry.name);
     }
   };
 
   const scanSubagents = async () => {
-    let count = 0;
-    const directory = await fs.opendir(subagentsDir);
-    for await (const entry of directory) {
-      if (signal.aborted || count++ >= MAX_PENDING_RECEIPTS) break;
+    const entries = await fs.readdir(subagentsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (signal.aborted) break;
       if (entry.isFile()) enqueueSubagent(entry.name);
     }
   };

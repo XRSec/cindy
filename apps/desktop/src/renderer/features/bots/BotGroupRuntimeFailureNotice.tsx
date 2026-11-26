@@ -19,7 +19,7 @@ export function BotGroupRuntimeFailureNotice({
     <p
       className={
         align === 'left'
-          ? 'whitespace-pre-line text-left text-14 leading-6 text-[var(--text-primary)]'
+          ? 'whitespace-pre-line text-left text-14 leading-[1.714286] text-[var(--text-primary)]'
           : 'mx-auto max-w-[560px] whitespace-pre-line text-center text-13 leading-5 text-[var(--text-primary)]'
       }
     >

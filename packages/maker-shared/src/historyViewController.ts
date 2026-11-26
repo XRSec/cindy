@@ -113,6 +113,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private cacheGeneration = 0;
   private detailRuns = new Map<string, { promise: Promise<void> }>();
   private expandedHolds = new Map<string, number>();
+  private retainCycles = new Map<string, number>();
+  private retainCycleResetScheduled = false;
   private active = true;
   private networkAvailable = true;
   private pagePromise: Promise<void> | null = null;
@@ -410,6 +412,16 @@ export class HistoryViewController<T extends HistoryMessageSource> {
    */
   retainExpanded(keys: readonly string[]): () => void {
     for (const key of keys) {
+      if (!this.state.expanded.has(key)) {
+        this.retainCycles.set(key, (this.retainCycles.get(key) ?? 0) + 1);
+        if (!this.retainCycleResetScheduled) {
+          this.retainCycleResetScheduled = true;
+          queueMicrotask(() => {
+            this.retainCycles.clear();
+            this.retainCycleResetScheduled = false;
+          });
+        }
+      }
       this.expandedHolds.set(key, (this.expandedHolds.get(key) ?? 0) + 1);
       this.setExpanded(key, true);
     }
@@ -425,6 +437,9 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           continue;
         }
         this.expandedHolds.delete(key);
+        // Break synchronous layout-effect mount/unmount oscillation (e.g. a
+        // work group crossing the render-window boundary) before React #185.
+        if ((this.retainCycles.get(key) ?? 0) >= 8) continue;
         collapsed.push(key);
       }
       this.collapseDetails(collapsed);
@@ -581,6 +596,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.generation++;
     this.cacheGeneration++;
     this.detailRuns.clear();
+    this.expandedHolds.clear();
+    this.retainCycles.clear();
     this.publish({ items: [], details: new Map(), expanded: new Set(), ready: false,
       nextCursor: null, hasMore: false, loading: false, error: null, stale: false, readReceipt: undefined }, 'reset');
     this.sendIntent();

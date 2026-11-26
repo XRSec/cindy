@@ -804,6 +804,9 @@ export function useCCAgentChat(
   // 这个窗口里 SDK 可能已经上报 done / isRunning=false；只看运行态会把 Stop
   // 换成不可用的 Send，用户就失去取消这次插话的入口。
   const hasPendingSteer = lightState.steeringQueueClientIds.length > 0;
+  // Antigravity background subagents run asynchronously across idle parent turns;
+  // keep ChatInput in direct-send mode whenever no foreground turn is streaming/running.
+  const isAntigravity = lightState.agentKind === 'antigravity';
   const isAgentBusy =
     lightState.isStreaming ||
     lightState.agentStatus.isRunning ||
@@ -811,8 +814,12 @@ export function useCCAgentChat(
     // 远程会话豁免 pendingTaskWake:device-link 与 SSH 镜像事件有设计内的丢失
     // 窗口(断连/重连),taskUpdates 不在 reconcile 对账覆盖内,终态 drop 后无自愈
     // 路径。与 makerChatStore.hasBackgroundAgentWork 的远程豁免同口径。
-    (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
-    (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
+    (!isAntigravity &&
+      lightState.pendingTaskWake > 0 &&
+      sessionId &&
+      !isRemoteSessionSticky(sessionId) &&
+      !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
+    (!isAntigravity && sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
     (pendingQueueLength > 0 && !lightState.queuePaused);
 
   const setQueueExpanded = useCallback(

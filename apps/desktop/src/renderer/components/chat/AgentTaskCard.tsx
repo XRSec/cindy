@@ -15,17 +15,30 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  PI_SUBAGENT_TOOL_NAME,
+  cleanSubagentPreviewText,
   deriveAgentTaskStatus,
-
+  extractTaskBriefFallbackTitle,
+  formatAgentTaskTitle,
+  isAntigravityRunCommandToolName,
+  isAntigravitySubagentToolName,
+  isClaudeSubagentToolName,
+  isSubagentResultError,
+  stripSubagentMarkup,
+  subagentSpawnReceiptName,
+  subagentSpawnResultIndicatesRunning,
   type AgentTaskStatus,
-
   type AgentTaskTerminalStatus,
 } from '@cindy/maker-shared/agent-task';
 
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   BackgroundCommandDetails,
   RunningElapsed,
+  detectLocalServerPort,
+  parseCommandExitCode,
   parseTaskTimestamp,
 } from './AgentTaskLiveDetails';
 import { Collapse } from '@/components/ui/collapse';
@@ -33,7 +46,7 @@ import { Spinner } from '@/components/ui/spinner';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTaskStop';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
-import { getWorkflowProgressFor, isRemoteSessionSticky } from '@/lib/makerTransport';
+import * as makerTransport from '@/lib/makerTransport';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { extractWorkflowTaskId } from '@/features/right-sidebar/plugins/background-tasks/listSessionTasks';
@@ -47,16 +60,7 @@ import { cn } from '@/lib/utils';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { CODEX_SUBAGENT_EFFORTS } from '../../../shared/subagentModelSettings';
-import {
-  PI_SUBAGENT_TOOL_NAME,
-  formatAgentTaskTitle,
-  isAntigravityRunCommandToolName,
-  isAntigravitySubagentToolName,
-  isClaudeSubagentToolName,
-  isSubagentResultError,
-  subagentSpawnReceiptName,
-  subagentSpawnResultIndicatesRunning,
-} from '@cindy/maker-shared/agent-task';
+import type { AntigravitySubagentRecord } from '../../../shared/antigravityChildWork';
 
 // 徽标可显示的思考强度档:协议全部合法档(效果词表 effortLevels 四语齐)。
 const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
@@ -148,7 +152,8 @@ function readHistoryFileStatus(
   const key = `${sessionId} ${taskId}`;
   let pending = historyFileStatusCache.get(key);
   if (!pending) {
-    pending = getWorkflowProgressFor(sessionId, taskId)
+    pending = makerTransport
+      .getWorkflowProgressFor(sessionId, taskId)
       .then((progress) => {
         const mapped = fileStatusToTaskStatus(progress?.status);
         // 只缓存终态:null(文件缺失/未收口)可能是终态通知先于落盘的窄窗口,
@@ -165,6 +170,39 @@ function readHistoryFileStatus(
   return pending;
 }
 
+const antigravityHistoryCache = new Map<
+  string,
+  Promise<readonly AntigravitySubagentRecord[]>
+>();
+
+function readAntigravitySessionHistory(
+  sessionId: string,
+): Promise<readonly AntigravitySubagentRecord[]> {
+  if (typeof makerTransport.getAntigravitySubagentsFor !== 'function') {
+    return Promise.resolve([]);
+  }
+  let pending = antigravityHistoryCache.get(sessionId);
+  if (!pending) {
+    pending = makerTransport
+      .getAntigravitySubagentsFor(sessionId)
+      .then((res) => {
+        const list = Array.isArray(res?.subagents) ? res.subagents : [];
+        if (list.length === 0 || list.some((entry) => entry.status === 'running')) {
+          antigravityHistoryCache.delete(sessionId);
+        }
+        return list;
+      })
+      .catch(() => {
+        antigravityHistoryCache.delete(sessionId);
+        return [];
+      });
+    antigravityHistoryCache.set(sessionId, pending);
+  }
+  return pending;
+}
+
+const MARKDOWN_HINT_RE = /(?:^|\n)\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```|\|.+\|)|\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)/;
+
 export function AgentTaskCard({
   renderItemKey,
   toolCall,
@@ -178,15 +216,49 @@ export function AgentTaskCard({
 }: AgentTaskCardProps) {
   const { t } = useTranslation();
   const blockId = `task:${toolCall?.clientId ?? update?.taskId ?? 'unknown'}`;
+  const isWorkflow = update?.taskType === 'local_workflow' || toolCall?.toolName === 'Workflow';
+  const isBash = update?.taskType === 'local_bash'
+    || (!isWorkflow
+      && isAntigravityRunCommandToolName(toolCall?.toolName)
+      && Boolean(
+        toolCall?.toolInput
+          && typeof toolCall.toolInput === 'object'
+          && ((toolCall.toolInput as Record<string, unknown>).IsDaemon === true
+            || (toolCall.toolInput as Record<string, unknown>).is_daemon === true),
+      ));
+  const isSubagent = !isWorkflow && !isBash;
+  const provider = update?.provider
+    ?? (toolCall?.toolName?.startsWith('collab:')
+      ? 'codex'
+      : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
+        ? 'pi'
+        : isAntigravitySubagentToolName(toolCall?.toolName) || isAntigravityRunCommandToolName(toolCall?.toolName)
+          ? 'antigravity'
+          : 'claude-code');
+
+  const [agHistoryRecord, setAgHistoryRecord] = useState<AntigravitySubagentRecord | null>(null);
+  useEffect(() => {
+    if (!isSubagent || provider !== 'antigravity' || update || !sessionId || !toolCall?.toolUseId) {
+      setAgHistoryRecord(null);
+      return;
+    }
+    let disposed = false;
+    const targetToolUseId = toolCall.toolUseId;
+    void readAntigravitySessionHistory(sessionId).then((records) => {
+      if (disposed) return;
+      const matched = records.find((item) => item.toolUseId === targetToolUseId) ?? null;
+      setAgHistoryRecord(matched);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [isSubagent, provider, sessionId, toolCall?.toolUseId, update]);
+
   // subagent-model-chip: 子代理模型 —— 实时态优先 update.model(progress 事件
   // 带),历史重载(update 缺省)回退到从子消息反查的 subagentModel。Claude
   // Agent/Task 的 input.model 只是请求值,可能被运行时个性化配置覆盖,不能冒充
   // 实际模型；Codex collab spawn 沿用既有显式模型展示。`model: null` 是实时聚合卡
-  // 的显式清除指令,不能再落到历史/输入兜底,
-  // 否则多 receiver 模型冲突时旧徽标会被重新显示。V1 多 receiver 的实时聚合结论
-  // 不落库;重载后既无法证明所有 receiver 都已上报、也无法证明模型一致,所以历史态
-  // 同样不从首条子消息或 spawn 参数猜回单一徽标。默认继承主模型时 Codex live tracker
-  // 会按 spawn 当刻的运行时模型冻结到 update.model；历史态若没有这条事实仍不猜。
+  // 的显式清除指令,不能再落到历史/输入兜底。
   const receiverThreadIds = readInputStringArray(toolCall?.toolInput, 'receiverThreadIds');
   const isPiDurableSubagent = update?.provider === 'pi' && update.taskType === 'pi_subagent';
   const codexSpawnModel = toolCall?.toolName?.startsWith('collab:') === true
@@ -199,12 +271,8 @@ export function AgentTaskCard({
       ? undefined
       : update?.model ?? (ambiguousMultiReceiverHistory
         ? undefined
-        : subagentModel ?? codexSpawnModel),
+        : subagentModel ?? agHistoryRecord?.model ?? codexSpawnModel),
   );
-  // codex spawn 可为子代理显式指定思考强度(translator 透传 reasoningEffort);
-  // 已知档位才走 effortLevels 词表,未知值不显示。CC 无此参数,行为不变。
-  // 显示集合含 minimal:设置页白名单(CODEX_SUBAGENT_EFFORTS)刻意不含它,但
-  // seed/glm 系模型的 spawn 参数可显式给 minimal(协议合法档),徽标不静默降级。
   const effortRaw = isPiDurableSubagent
     ? update?.reasoningEffort ?? readInputString(toolCall?.toolInput, ['reasoningEffort', 'thinking'])
     : readInputString(toolCall?.toolInput, ['reasoningEffort']);
@@ -213,20 +281,11 @@ export function AgentTaskCard({
   const chipLabel = [modelLabel, effortLabel].filter(Boolean).join(' · ');
   const { expanded, setExpanded } = useExpandedBlockMemory(blockId);
   const toggle = useCallback(() => setExpanded((v) => !v), [setExpanded]);
-  const [piResultExpanded, setPiResultExpanded] = useState(false);
+  const [resultExpanded, setResultExpanded] = useState(false);
+  const [promptExpanded, setPromptExpanded] = useState(false);
 
-  // workflow-card: Workflow 工具在父会话事件流里是单个 local_workflow 任务(内部子 agent
-  // 不发独立 task 事件,只有 workflow 级聚合进度)。按 taskType / toolName 识别:标题优先取
-  // workflowName、头像换 Workflow 图标、provider 标签显示 "Workflow"。workflow 卡不展开 ——
-  // 主视图在右栏「后台任务」面板,整卡是打开面板并定位详情的入口。
-  const isWorkflow = update?.taskType === 'local_workflow' || toolCall?.toolName === 'Workflow';
-  // 历史重载(update 清空)从 tool_result 文本恢复任务 id —— 与面板
-  // listSessionTasks 同一提取实现,保证 focusTaskId 两边配得上。
   const workflowTaskId = update?.taskId ?? (isWorkflow ? extractWorkflowTaskId(result) : undefined);
 
-  // workflow 历史卡的状态真相:tool_result 只是启动回执(失败也存在),拿它断言
-  // completed 会给 failed/stopped 涂绿,与面板列表行(已做文件修正)同屏矛盾。
-  // 读一次 wf 文件终态覆盖(与面板同源);读不到(SSH 等声明过的降级边界)保持推导。
   const [historyFileStatus, setHistoryFileStatus] = useState<
     'completed' | 'failed' | 'stopped' | null
   >(null);
@@ -234,7 +293,6 @@ export function AgentTaskCard({
     if (!isWorkflow || update?.status || !sessionId || !workflowTaskId) return;
     let disposed = false;
     try {
-      // 经模块级缓存共享:同屏多张历史卡同 taskId 只读一次(见 readHistoryFileStatus)。
       void readHistoryFileStatus(sessionId, workflowTaskId).then((mapped) => {
         if (disposed) return;
         if (mapped) setHistoryFileStatus(mapped);
@@ -247,36 +305,18 @@ export function AgentTaskCard({
     };
   }, [isWorkflow, update?.status, sessionId, workflowTaskId]);
 
-
-
-  // bash-task-card: 后台 Bash(run_in_background)与子 Agent 共用本卡,但视觉上
-  // 是「后台命令」—— 终端图标 + shell provider 标签,避免用户把跑测试的 bash
-  // 误读成一个子 Agent。
-  const isBash = update?.taskType === 'local_bash';
-  const isSubagent = !isWorkflow && !isBash;
-  const provider = update?.provider
-    ?? (toolCall?.toolName?.startsWith('collab:')
-      ? 'codex'
-      : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
-        ? 'pi'
-        : isAntigravitySubagentToolName(toolCall?.toolName) || isAntigravityRunCommandToolName(toolCall?.toolName)
-          ? 'antigravity'
-          : 'claude-code');
-  // `<tool_use_error>` 是 Claude SDK 协议级标记,只对 Claude 子任务(Agent/Task)的
-  // 结果有意义。后台 Bash、PI subagent 与 Codex `collab:*` 的成功产物可能合法地以
-  // 该前缀开头,无条件判定会把成功任务误标成 failed。工具名已知时按工具名收窄,
-  // 只有历史回放(update 卡无 toolCall)才退回 provider 判定。
   const claudeProtocolResult =
     isSubagent
     && (toolCall?.toolName !== undefined
       ? isClaudeSubagentToolName(toolCall.toolName)
       : provider === 'claude-code');
+  const effectiveDurableStatus = durableStatus ?? agHistoryRecord?.status;
 
   const status = isWorkflow
     ? (update?.status ?? historyFileStatus ?? (result ? 'completed' : 'running'))
     : deriveAgentTaskStatus(update?.status, result, {
         persistedStatus,
-        durableStatus,
+        durableStatus: effectiveDurableStatus,
         resultIsLaunchReceipt:
           subagentSpawnReceiptName(toolCall?.toolName, toolCall?.toolInput, result) !== undefined
           || subagentSpawnResultIndicatesRunning(toolCall?.toolName, result),
@@ -288,69 +328,116 @@ export function AgentTaskCard({
     status === 'failed' && 'text-[var(--error-fg)]',
   );
   const AvatarIcon = isWorkflow ? Workflow : isBash ? SquareTerminal : Bot;
-  const title = compactText(
-    formatAgentTaskTitle(provider, (isWorkflow ? update?.workflowName : undefined) ??
-      update?.title ??
-      readInputString(toolCall?.toolInput, ['description', 'task', 'name', 'Role', 'TypeName', 'Name', 'toolSummary', 'Task']) ??
-      readInputString(toolCall?.toolInput, ['prompt', 'Prompt'])),
-    96,
-  ) ?? t(isWorkflow ? 'chat.agentTask.provider.workflow' : 'chat.agentTask.emptyTitle');
-  const description = compactText(
-    update?.description ??
-      readInputString(toolCall?.toolInput, ['prompt', 'description', 'task', 'Prompt', 'Task', 'toolSummary']),
+
+  const rawPrompt = readInputString(toolCall?.toolInput, ['prompt', 'Prompt', 'task', 'Task']);
+  const briefFallback = extractTaskBriefFallbackTitle(rawPrompt);
+  const cleanedUpdateTitle = update?.title
+    ? extractTaskBriefFallbackTitle(update.title).title ?? cleanSubagentPreviewText(update.title, 96) ?? update.title
+    : undefined;
+  const rawTitleCandidate = (isWorkflow ? update?.workflowName : undefined)
+    ?? cleanedUpdateTitle
+    ?? agHistoryRecord?.title
+    ?? readInputString(toolCall?.toolInput, ['description', 'task', 'name', 'Role'])
+    ?? briefFallback.title
+    ?? readInputString(toolCall?.toolInput, ['TypeName', 'Name', 'toolSummary', 'Task'])
+    ?? (isSubagent ? cleanSubagentPreviewText(rawPrompt, 96) ?? rawPrompt : rawPrompt);
+  const title = compactText(formatAgentTaskTitle(provider, rawTitleCandidate), 96)
+    ?? t(isWorkflow ? 'chat.agentTask.provider.workflow' : 'chat.agentTask.emptyTitle');
+
+  const subagentType = isSubagent
+    ? (update?.subagentType
+      ?? agHistoryRecord?.subagentType
+      ?? readInputString(toolCall?.toolInput, ['subagent_type', 'TypeName', 'agentType'])
+      ?? briefFallback.subagentType)
+    : undefined;
+  const showSubagentTypeChip = Boolean(
+    subagentType && subagentType.trim().toLowerCase() !== title.trim().toLowerCase(),
   );
-  // codex spawn 启动卡:translator 的 tool_result_full 只放结构化数据(agentPath
-  // 原文),用户可见句子在这里按 locale 组装。判据与 mobile 卡模型共用
-  // maker-shared 的 subagentSpawnReceiptName,不在端上内联复制。
+
+  const assignmentPrompt = isSubagent
+    ? detailText(agHistoryRecord?.prompt, rawPrompt, update?.description)
+    : undefined;
+  const showAssignmentPrompt = Boolean(
+    assignmentPrompt && assignmentPrompt.trim() !== title.trim(),
+  );
+  const promptNeedsCollapse = Boolean(
+    showAssignmentPrompt
+      && assignmentPrompt
+      && (assignmentPrompt.length > 220 || assignmentPrompt.split(/\r?\n/).length > 3),
+  );
+  const description = !isSubagent
+    ? compactText(
+        update?.description ??
+          readInputString(toolCall?.toolInput, ['prompt', 'description', 'task', 'Prompt', 'Task', 'toolSummary']),
+      )
+    : undefined;
+
   const spawnReceiptName = subagentSpawnReceiptName(toolCall?.toolName, toolCall?.toolInput, result);
   const resultIsPiLaunchReceipt = isPiDurableSubagent
     && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
-  // Claude / Antigravity async launch receipts are internal metadata addressed to
-  // the model (agentId / conversationId / log file); they are never the task's summary.
   const resultIsInternalLaunchReceipt = !isPiDurableSubagent
     && (provider === 'claude-code' || provider === 'antigravity')
     && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
-  // 判据与抑制规则同 maker-shared 的 buildAgentTaskCardModel:有 live update 时不显示
-  // 「已启动」句子(title + 状态已表达),否则 codex 卡会比 Claude 卡多一行冗余文案。
-  // PI/Claude detached tool_result 也是启动回执；终态卡必须优先显示后续 durable
-  // update.summary，不能把「已启动」错当最终答案。
-  const summary = spawnReceiptName
+
+  const rawSummary = spawnReceiptName
     ? (update
         ? detailText(update.summary)
         : t('chat.agentTask.subagentStarted', { name: formatAgentTaskTitle(provider, spawnReceiptName) }))
     : resultIsPiLaunchReceipt
       ? detailText(update?.summary, result)
       : resultIsInternalLaunchReceipt
-        ? detailText(update?.summary)
-        : detailText(result, update?.summary);
-  const piResultNeedsCollapse = Boolean(
-    isPiDurableSubagent
+        ? detailText(update?.summary, agHistoryRecord?.finalReport, agHistoryRecord?.summary)
+        : detailText(result, update?.summary, agHistoryRecord?.finalReport, agHistoryRecord?.summary);
+
+  const cleanedSubagentSummary = isSubagent ? stripSubagentMarkup(rawSummary) : rawSummary;
+  const liveSummaryPreview =
+    isSubagent && status === 'running'
+      ? cleanSubagentPreviewText(cleanedSubagentSummary, 120)
+      : undefined;
+  const liveActivityLine = useMemo(() => {
+    if (!isSubagent || status !== 'running') return undefined;
+    const tool = update?.lastToolName?.trim();
+    if (tool && liveSummaryPreview) {
+      if (liveSummaryPreview.toLowerCase().startsWith(tool.toLowerCase())) {
+        return liveSummaryPreview;
+      }
+      return `${tool} · ${liveSummaryPreview}`;
+    }
+    return liveSummaryPreview ?? tool;
+  }, [isSubagent, liveSummaryPreview, status, update?.lastToolName]);
+
+  // While running, live activity already renders on the header; keep expanded
+  // summary focused on settled output (or non-subagent summaries).
+  const summary = isSubagent && status === 'running' ? undefined : cleanedSubagentSummary;
+  const resultNeedsCollapse = Boolean(
+    isSubagent
       && summary
       && (summary.length > 320 || summary.split(/\r?\n/).length > 4),
   );
-  // 任务开始时间:本机会话优先取发起它的工具调用消息时间(重载后仍是真实启动时刻),
-  // 孤儿 update(workflow / 子 agent 内部启动)回退到 renderer 首次收到事件的时间。
-  // 远程会话的消息时间来自被控端时钟,与本机 Date.now() 相减会被两台电脑的时钟差放大,
-  // 改为优先用本机收到任务事件的时间(update.createdAt 由本机 store 盖章)。
+  const renderSummaryAsMarkdown = Boolean(
+    isSubagent && status !== 'running' && summary && MARKDOWN_HINT_RE.test(summary),
+  );
+
   const toolCallStartedAtMs = parseTaskTimestamp(toolCall?.createdAt);
   const updateStartedAtMs = parseTaskTimestamp(update?.createdAt);
-  const startedAtMs = sessionId && isRemoteSessionSticky(sessionId)
+  const startedAtMs = sessionId && makerTransport.isRemoteSessionSticky(sessionId)
     ? updateStartedAtMs ?? toolCallStartedAtMs
-    : toolCallStartedAtMs ?? updateStartedAtMs;
-  // 终态用时:provider 给了 durationMs 就用它;后台命令没有 usage,用首末事件时间差兜底。
-  // 运行中有开始时间时改为每秒刷新的「已运行」,不再显示 provider 上一帧的静态时长。
+    : toolCallStartedAtMs ?? agHistoryRecord?.startedAtMs ?? updateStartedAtMs;
   const showLiveElapsed = status === 'running' && startedAtMs !== undefined;
   const endedAtMs = status === 'running' ? undefined : parseTaskTimestamp(update?.updatedAt);
   const duration = showLiveElapsed
     ? undefined
     : formatDuration(
         update?.usage?.durationMs
+          ?? agHistoryRecord?.durationMs
           ?? (startedAtMs !== undefined && endedAtMs !== undefined && endedAtMs >= startedAtMs
             ? endedAtMs - startedAtMs
             : undefined),
         t,
       );
-  const bashCommand = isBash ? readInputString(toolCall?.toolInput, ['command', 'CommandLine']) : undefined;
+  const bashCommand = isBash
+    ? (update?.command ?? readInputString(toolCall?.toolInput, ['command', 'CommandLine']))
+    : undefined;
   const providerLabel = isWorkflow
     ? t('chat.agentTask.provider.workflow')
     : isBash
@@ -363,13 +450,10 @@ export function AgentTaskCard({
             ? t('sidebar.filterVendor.antigravity', { defaultValue: 'Antigravity' })
             : t('chat.agentTask.provider.claude');
 
-  // 停止按钮:Claude / Antigravity 后台任务沿用 stopBackgroundTask；PI 只开放 Cindy durable runner
-  // 明确标成 taskType=pi_subagent 的异步任务。普通 PI 前台委派没有 durable 控制面，
-  // 不能仅凭 provider 猜测可停止。Codex 仍无 stopTask 通道。
-  // 点击后交给会话归属端的 stopAgentTask(device-link 远程会话隧道到被控端);成功与否
-  // 都由 task_notification / durable status 事件流收口(状态翻 stopped → 按钮自然消失),
-  // 这里只管在飞态防连点。
   const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    if (status !== 'running') setStopping(false);
+  }, [status]);
   const providerCanStop = update?.provider === 'claude-code'
     || update?.provider === 'antigravity'
     || (update?.provider === 'pi' && update.taskType === 'pi_subagent');
@@ -380,29 +464,28 @@ export function AgentTaskCard({
     providerCanStop &&
     Boolean(sessionId && canManageBackgroundTasks(sessionId));
   const handleStop = useCallback(() => {
-    if (!sessionId || !update?.taskId) return;
+    if (!sessionId || !update?.taskId || stopping) return;
     setStopping(true);
     void stopBackgroundTask(sessionId, update.taskId)
       .catch((error: unknown) => {
-        // 失败时卡片仍显示 running,用户可重试;只有远程电脑版本过旧时提示升级。
+        setStopping(false);
         reportBackgroundTaskStopFailure(error, t);
-      })
-      .finally(() => setStopping(false));
-  }, [sessionId, update?.taskId, t]);
+      });
+  }, [sessionId, stopping, update?.taskId, t]);
 
-  // workflow 卡整卡点击 → 打开右栏后台任务面板并定位本任务(workflowTaskId 在
-  // 组件顶部与状态修正共用同一次推导)。三者缺一就退回传统展开交互,让
-  // description/summary 就地可读,不做「点了没反应」的假入口。
-  //
-  // panelReachable:内嵌宿主(协同 worker 面板 / workdir-browse 窄 rail / Orca
-  // split)里右栏显示的是别的会话(或压根没在场),往本会话 bucket 写 tab 用户看
-  // 不到 —— 那里必须退回展开区,否则卡片既点不动、又因面板入口化丢掉了展开区。
   const panelReachable = useSidebarPanelReachable(sessionId);
   const canOpenInPanel = Boolean(sessionId) && Boolean(workflowTaskId) && panelReachable;
-  const subagentFocusId = update?.taskId ?? toolCall?.toolUseId;
+  const subagentFocusId = update?.taskId ?? agHistoryRecord?.childConversationId ?? toolCall?.toolUseId;
   const canOpenSubagentInPanel =
     isPiDurableSubagent &&
     sessionAgentKind === 'pi' &&
+    Boolean(sessionId) &&
+    Boolean(subagentFocusId) &&
+    panelReachable;
+  const canOpenTaskInBackgroundPanel =
+    !isWorkflow &&
+    !canOpenSubagentInPanel &&
+    (isSubagent || isBash) &&
     Boolean(sessionId) &&
     Boolean(subagentFocusId) &&
     panelReachable;
@@ -417,9 +500,11 @@ export function AgentTaskCard({
       focusProvider: provider,
     });
   }, [provider, sessionId, subagentFocusId]);
+  const openTaskInBackgroundPanel = useCallback(() => {
+    if (!sessionId || !subagentFocusId) return;
+    void openBackgroundTasksTab(sessionId, { focusTaskId: subagentFocusId });
+  }, [sessionId, subagentFocusId]);
 
-  // workflow 摘要行:当前运行中 agent 的 phaseTitle + 已收口/总数。收口判定走
-  // workflowAgentVisualState 归一(与方块条 / 面板同一词表源,done 与 failed 都算收口)。
   const workflowSummary = useMemo(() => {
     if (!isWorkflow) return null;
     const entries = update?.workflowProgress;
@@ -440,7 +525,6 @@ export function AgentTaskCard({
     return total > 0 ? { phase, done, total } : null;
   }, [isWorkflow, update?.workflowProgress]);
 
-  // 方块条数据:workflow_agent 条目按 spawn 顺序透传(state/label)。
   const workflowAgentCells = useMemo(() => {
     if (!isWorkflow) return [];
     return (update?.workflowProgress ?? [])
@@ -451,166 +535,221 @@ export function AgentTaskCard({
       }));
   }, [isWorkflow, update?.workflowProgress]);
 
+  const resolvedTotalTokens = update?.usage?.totalTokens ?? agHistoryRecord?.totalTokens;
+  const resolvedToolUses = update?.usage?.toolUses ?? agHistoryRecord?.toolUses;
+  const bashResultText = isBash ? detailText(result, update?.summary) : undefined;
+  const bashLocalPort = useMemo(
+    () => (isBash ? detectLocalServerPort(bashResultText, bashCommand) : undefined),
+    [bashCommand, bashResultText, isBash],
+  );
+  const bashExitCode = useMemo(
+    () => (isBash && status !== 'running' ? parseCommandExitCode(bashResultText) : undefined),
+    [bashResultText, isBash, status],
+  );
   const meta = useMemo(() => {
     const parts: Array<{ key: string; text: string }> = [
       { key: 'provider', text: providerLabel },
     ];
-    if (typeof update?.usage?.totalTokens === 'number') {
+    if (typeof resolvedTotalTokens === 'number') {
       parts.push({
         key: 'tokens',
-        text: t('chat.agentTask.tokens', { count: formatCompactTokens(update.usage.totalTokens) }),
+        text: t('chat.agentTask.tokens', { count: formatCompactTokens(resolvedTotalTokens) }),
       });
     }
-    if (typeof update?.usage?.toolUses === 'number') {
-      parts.push({ key: 'toolUses', text: t('chat.agentTask.toolUses', { count: update.usage.toolUses }) });
+    if (typeof resolvedToolUses === 'number') {
+      parts.push({ key: 'toolUses', text: t('chat.agentTask.toolUses', { count: resolvedToolUses }) });
     }
     if (duration) parts.push({ key: 'duration', text: duration });
     return parts;
-  }, [duration, providerLabel, t, update?.usage?.totalTokens, update?.usage?.toolUses]);
+  }, [duration, providerLabel, resolvedToolUses, resolvedTotalTokens, t]);
 
   return (
-    // data-message-client-id:MessageStream 的消息级 focus(后台任务面板行点击 /
-    // 搜索跳转)靠该锚点滚动定位 —— 普通消息行有,任务卡也必须有,否则面板点
-    // Agent/Bash 行会静默无反应。
     <div
       data-render-item-key={renderItemKey}
       className="flex w-full justify-start"
       {...(toolCall?.clientId ? { 'data-message-client-id': toolCall.clientId } : {})}
     >
       <div className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2">
-        {/* 头部按钮:普通卡 = 展开 toggle;workflow 卡 = 打开后台任务面板入口。
-            button 不能嵌套,停止按钮以兄弟节点挂在右侧(仅 running 时出现)。 */}
         <div className="flex w-full items-start gap-2">
-        <button
-          type="button"
-          onClick={isWorkflow && canOpenInPanel ? openInPanel : toggle}
-          className="flex min-w-0 flex-1 items-start gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          {...(isWorkflow && canOpenInPanel
-            ? { 'aria-label': t('chat.agentTask.openInPanel') }
-            : {
-                'aria-expanded': expanded,
-                'aria-label': expanded
-                  ? t('chat.agentTask.hideDetails')
-                  : t('chat.agentTask.showDetails'),
-              })}
-        >
-          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
-            <AvatarIcon size={14} aria-hidden="true" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-2">
-              {isSubagent && <span className="shrink-0 text-11 text-[var(--text-secondary)]">{t('rightSidebar.tabs.kinds.subagents')}</span>}
-              <span className="min-w-0 flex-1 truncate text-14 font-medium leading-[1.428571] text-[var(--text-primary)]">
-                {title}
-              </span>
-              <span className={cn('inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-12 leading-[1.333333]', statusIconClassName)}>
-                <Spinner icon={StatusIcon} size={12} spinning={status === 'running'} />
-                {t(`chat.agentTask.status.${status}`)}
-              </span>
+          <button
+            type="button"
+            onClick={isWorkflow && canOpenInPanel ? openInPanel : toggle}
+            className="flex min-w-0 flex-1 items-start gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            {...(isWorkflow && canOpenInPanel
+              ? { 'aria-label': t('chat.agentTask.openInPanel') }
+              : {
+                  'aria-expanded': expanded,
+                  'aria-label': expanded
+                    ? t('chat.agentTask.hideDetails')
+                    : t('chat.agentTask.showDetails'),
+                })}
+          >
+            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+              <AvatarIcon size={14} aria-hidden="true" />
             </span>
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-12 leading-[1.333333] text-[var(--text-tertiary)]">
-              {meta.map((part) => (
-                <Fragment key={part.key}>
-                  <span>{part.text}</span>
-                  {/* subagent-model-chip: 模型(codex 卡可另含思考强度)chip 紧跟在
-                      provider 之后,与 meta 文本同处第二行。 */}
-                  {part.key === 'provider' && chipLabel && (
-                    <span
-                      data-agent-task-model-chip="true"
-                      // 字体不特殊处理:size / weight / color 全部继承 meta 行
-                      // (text-12 / normal / --text-tertiary),只保留 chip 的底色与圆角。
-                      className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5"
-                    >
-                      {chipLabel}
-                    </span>
-                  )}
-                </Fragment>
-              ))}
-              {showLiveElapsed && startedAtMs !== undefined && <RunningElapsed startedAtMs={startedAtMs} />}
-            </span>
-            {workflowSummary && (
-              <span
-                data-workflow-progress-line="true"
-                className="mt-0.5 block truncate text-12 leading-4 text-[var(--text-tertiary)]"
-              >
-                {workflowSummary.phase
-                  ? t('chat.agentTask.workflowProgressLine', {
-                      phase: workflowSummary.phase,
-                      done: workflowSummary.done,
-                      total: workflowSummary.total,
-                    })
-                  : t('chat.agentTask.workflowProgressCount', {
-                      done: workflowSummary.done,
-                      total: workflowSummary.total,
-                    })}
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                {isSubagent && (
+                  <span className="shrink-0 text-11 leading-[1.33] text-[var(--text-secondary)]">
+                    {t('rightSidebar.tabs.kinds.subagents')}
+                  </span>
+                )}
+                {showSubagentTypeChip && subagentType && (
+                  <span
+                    data-agent-task-type-chip="true"
+                    className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 leading-[1.33] text-[var(--text-secondary)]"
+                  >
+                    {subagentType}
+                  </span>
+                )}
+                <span className="min-w-0 flex-1 truncate text-14 font-medium leading-[1.428571] text-[var(--text-primary)]">
+                  {title}
+                </span>
+                <span className={cn('inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-12 leading-[1.333333]', statusIconClassName)}>
+                  <Spinner icon={StatusIcon} size={12} spinning={status === 'running'} />
+                  {t(`chat.agentTask.status.${status}`)}
+                </span>
               </span>
-            )}
-            {workflowAgentCells.length > 0 && (
-              // 逐 agent 状态方块条:卡片紧凑场景截断到 40 格,总览细节进面板。
-              <span className="mt-1 block">
-                <WorkflowAgentStrip cells={workflowAgentCells} maxVisible={40} />
+              <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-12 leading-[1.333333] text-[var(--text-tertiary)]">
+                {meta.map((part) => (
+                  <Fragment key={part.key}>
+                    <span>{part.text}</span>
+                    {part.key === 'provider' && chipLabel && (
+                      <span
+                        data-agent-task-model-chip="true"
+                        className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5"
+                      >
+                        {chipLabel}
+                      </span>
+                    )}
+                    {part.key === 'provider' && bashLocalPort !== undefined && (
+                      <span className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-11 leading-[1.33] text-[var(--text-secondary)]">
+                        {`localhost:${bashLocalPort}`}
+                      </span>
+                    )}
+                  </Fragment>
+                ))}
+                {bashExitCode !== undefined && (
+                  <span
+                    className={cn(
+                      'font-mono tabular-nums',
+                      bashExitCode !== 0 && 'text-[var(--error-fg)]',
+                    )}
+                  >
+                    {`Exit ${bashExitCode}`}
+                  </span>
+                )}
+                {showLiveElapsed && startedAtMs !== undefined && <RunningElapsed startedAtMs={startedAtMs} />}
               </span>
-            )}
-          </span>
-          {isWorkflow && canOpenInPanel ? (
-            <PanelRight
-              size={14}
-              className="mt-1 shrink-0 text-[var(--text-tertiary)]"
-              aria-hidden="true"
-            />
-          ) : (
-            <ChevronRight
-              size={14}
-              className={cn(
-                'mt-1 shrink-0 text-[var(--text-tertiary)]',
-                'transition-transform duration-[var(--motion-fast,150ms)] motion-reduce:transition-none',
-                expanded && 'rotate-90',
+              {liveActivityLine && (
+                <span
+                  data-subagent-live-progress="true"
+                  className="mt-0.5 block truncate text-12 leading-[1.33] text-[var(--text-tertiary)]"
+                >
+                  {liveActivityLine}
+                </span>
               )}
-              aria-hidden="true"
-            />
+              {workflowSummary && (
+                <span
+                  data-workflow-progress-line="true"
+                  className="mt-0.5 block truncate text-12 leading-[1.33] text-[var(--text-tertiary)]"
+                >
+                  {workflowSummary.phase
+                    ? t('chat.agentTask.workflowProgressLine', {
+                        phase: workflowSummary.phase,
+                        done: workflowSummary.done,
+                        total: workflowSummary.total,
+                      })
+                    : t('chat.agentTask.workflowProgressCount', {
+                        done: workflowSummary.done,
+                        total: workflowSummary.total,
+                      })}
+                </span>
+              )}
+              {workflowAgentCells.length > 0 && (
+                <span className="mt-1 block">
+                  <WorkflowAgentStrip cells={workflowAgentCells} maxVisible={40} />
+                </span>
+              )}
+            </span>
+            {isWorkflow && canOpenInPanel ? (
+              <PanelRight
+                size={14}
+                className="mt-1 shrink-0 text-[var(--text-tertiary)]"
+                aria-hidden="true"
+              />
+            ) : (
+              <ChevronRight
+                size={14}
+                className={cn(
+                  'mt-1 shrink-0 text-[var(--text-tertiary)]',
+                  'transition-transform duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
+                  expanded && 'rotate-90',
+                )}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+          {canOpenSubagentInPanel && (
+            <button
+              type="button"
+              onClick={openSubagentInPanel}
+              title={t('chat.agentTask.openInPanel')}
+              aria-label={t('chat.agentTask.openInPanel')}
+              data-agent-task-open-subagents="true"
+              className={cn(
+                'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
+                'text-[var(--text-secondary)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+                'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              )}
+            >
+              <PanelRight size={12} aria-hidden="true" />
+            </button>
           )}
-        </button>
-        {canOpenSubagentInPanel && (
-          <button
-            type="button"
-            onClick={openSubagentInPanel}
-            title={t('chat.agentTask.openInPanel')}
-            aria-label={t('chat.agentTask.openInPanel')}
-            data-agent-task-open-subagents="true"
-            className={cn(
-              'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
-              'text-[var(--text-secondary)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
-              'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            )}
-          >
-            <PanelRight size={12} aria-hidden="true" />
-          </button>
-        )}
-        {canStop && (
-          <button
-            type="button"
-            onClick={handleStop}
-            disabled={stopping}
-            title={t('chat.agentTask.stop')}
-            aria-label={t('chat.agentTask.stop')}
-            data-agent-task-stop="true"
-            className={cn(
-              'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
-              'text-[var(--text-secondary)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
-              'transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            )}
-          >
-            <Square size={11} aria-hidden="true" />
-          </button>
-        )}
+          {canOpenTaskInBackgroundPanel && (
+            <button
+              type="button"
+              onClick={openTaskInBackgroundPanel}
+              title={t('chat.agentTask.openInPanel')}
+              aria-label={t('rightSidebar.tabs.kinds.backgroundTasks')}
+              data-agent-task-open-background-tasks="true"
+              className={cn(
+                'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
+                'text-[var(--text-secondary)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+                'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              )}
+            >
+              <PanelRight size={12} aria-hidden="true" />
+            </button>
+          )}
+          {canStop && (
+            <button
+              type="button"
+              onClick={handleStop}
+              disabled={stopping}
+              aria-busy={stopping || undefined}
+              title={t('chat.agentTask.stop')}
+              aria-label={t('chat.agentTask.stop')}
+              data-agent-task-stop="true"
+              className={cn(
+                'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
+                'text-[var(--text-secondary)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+                'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              )}
+            >
+              {stopping ? (
+                <Spinner icon={LoaderCircle} size={12} spinning />
+              ) : (
+                <Square size={11} aria-hidden="true" />
+              )}
+            </button>
+          )}
         </div>
 
-        {/* live workflow 卡不渲染展开区(详情在后台任务面板);历史 workflow 卡
-            (无 live taskId,面板无数据)保留展开区兜底展示 description/summary。 */}
         {!(isWorkflow && canOpenInPanel) && (
           <Collapse open={expanded}>
-            <div className="mt-2 border-l-2 border-[var(--agent-actions-rail)] pl-3 text-13 leading-5 text-[var(--text-secondary)]">
+            <div className="mt-2 border-l-2 border-[var(--agent-actions-rail)] pl-3 text-13 leading-[1.54] text-[var(--text-secondary)]">
               {isBash && (
                 <BackgroundCommandDetails
                   sessionId={sessionId}
@@ -619,41 +758,77 @@ export function AgentTaskCard({
                   taskId={update?.taskId}
                   running={status === 'running'}
                   expanded={expanded}
+                  resultText={status === 'running' ? undefined : bashResultText}
                 />
+              )}
+              {showAssignmentPrompt && assignmentPrompt && (
+                <div className="mb-2">
+                  <div className="mb-0.5 text-11 font-medium leading-[1.33] text-[var(--text-tertiary)]">
+                    {t('rightSidebar.subagents.assignment')}
+                  </div>
+                  <p
+                    className={cn(
+                      'whitespace-pre-wrap text-12 leading-[1.45] text-[var(--text-tertiary)]',
+                      promptNeedsCollapse && !promptExpanded && 'line-clamp-3',
+                    )}
+                  >
+                    {assignmentPrompt}
+                  </p>
+                  {promptNeedsCollapse && (
+                    <button
+                      type="button"
+                      aria-expanded={promptExpanded}
+                      onClick={() => setPromptExpanded((current) => !current)}
+                      className="mt-0.5 rounded-full text-11 leading-[1.33] text-[var(--accent-emphasis)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    >
+                      {t(promptExpanded
+                        ? 'chat.agentTask.hideDetails'
+                        : 'chat.agentTask.showDetails')}
+                    </button>
+                  )}
+                </div>
               )}
               {description && <p className="mb-1">{description}</p>}
               {summary && (
                 <>
-                  <p
-                    data-agent-task-result-preview={isPiDurableSubagent ? 'true' : undefined}
+                  <div
+                    data-agent-task-result-preview={resultNeedsCollapse ? 'true' : undefined}
                     className={cn(
-                      'mb-1 whitespace-pre-wrap',
-                      piResultNeedsCollapse && !piResultExpanded && 'line-clamp-4',
+                      'mb-1',
+                      resultNeedsCollapse && !resultExpanded && 'line-clamp-4',
                     )}
                   >
-                    {summary}
-                  </p>
-                  {piResultNeedsCollapse && (
+                    {renderSummaryAsMarkdown ? (
+                      <div className="space-y-1.5 break-words [&_code]:rounded-lg [&_code]:bg-[var(--surface-chip)] [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-12 [&_ol]:list-decimal [&_ol]:pl-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-[var(--msg-code-block-border)] [&_pre]:bg-[var(--msg-code-block-bg)] [&_pre]:p-2 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_strong]:font-semibold [&_strong]:text-[var(--text-primary)] [&_ul]:list-disc [&_ul]:pl-4">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {summary}
+                        </ReactMarkdown>
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap">{summary}</p>
+                    )}
+                  </div>
+                  {resultNeedsCollapse && (
                     <button
                       type="button"
-                      aria-expanded={piResultExpanded}
-                      onClick={() => setPiResultExpanded((current) => !current)}
-                      className="mb-1 rounded-full text-12 text-[var(--accent-emphasis)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                      aria-expanded={resultExpanded}
+                      onClick={() => setResultExpanded((current) => !current)}
+                      className="mb-1 rounded-full text-12 leading-[1.33] text-[var(--accent-emphasis)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                     >
-                      {t(piResultExpanded
+                      {t(resultExpanded
                         ? 'chat.agentTask.hideFullResult'
                         : 'chat.agentTask.showFullResult')}
                     </button>
                   )}
                 </>
               )}
-              {update?.lastToolName && (
-                <p className="text-12 leading-4 text-[var(--text-tertiary)]">
+              {status === 'running' && update?.lastToolName && !isSubagent && (
+                <p className="text-12 leading-[1.33] text-[var(--text-tertiary)]">
                   {t('chat.agentTask.lastTool', { tool: update.lastToolName })}
                 </p>
               )}
               {update?.outputFile && (
-                <p className="text-12 leading-4 text-[var(--text-tertiary)]">
+                <p className="text-12 leading-[1.33] text-[var(--text-tertiary)]">
                   {t('chat.agentTask.outputFile', { path: update.outputFile })}
                 </p>
               )}

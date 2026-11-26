@@ -13,7 +13,7 @@ import { createAsyncQueue } from '../shared/async-queue.js';
 import { AcpSubscriptionSession, type AcpAvailableCommand, type AcpDiscoveredModel } from './subscription-session.js';
 import { AcpError, record, type AcpRecord, type AcpResponse, type AcpTransport } from './client.js';
 import { normalizeToolCallFields, type AcpToolCallStatus } from './protocol.js';
-import { acpToolDisplayName } from './translator.js';
+import { acpToolDisplayName, renderAcpToolContent } from './translator.js';
 import {
   AntigravityTaskTracker,
   attachAntigravityExitMeta,
@@ -72,6 +72,8 @@ interface OpenAntigravityTool {
   background: boolean;
   canonicalName: string;
   rawInput?: AcpRecord;
+  content?: readonly unknown[];
+  rawOutput?: unknown;
   status?: AcpToolCallStatus;
   outputHash?: string;
   nativeCommand?: true;
@@ -186,7 +188,7 @@ export class AntigravityAgent extends BaseAgent {
   readonly capabilities: Capabilities = {
     switchModel: yes, availableModels: [], hasFastMode: false, effort: no, effortLevels: [], reasoningDisplay: ['off'],
     permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'acceptEdits', displayName: 'Accept edits' }, { id: 'auto', displayName: 'Auto' }, { id: 'bypassPermissions', displayName: 'Full access' }], setPermissionModeMidSession: yes, planMode: yes,
-    multimodal: { text: yes, image: yes, file: yes }, fork: no, rewind: yes, abort: yes,
+    multimodal: { text: yes, image: yes, file: yes }, fork: yes, rewind: yes, abort: yes,
     sameTurnSteer: yes, extraDirs: no, memory: { supported: no },
   };
   private loginSession?: AcpSubscriptionSession;
@@ -722,13 +724,12 @@ export class AntigravityAgent extends BaseAgent {
           const toolUseId = tool.toolCallId;
           const isError = tool.status === 'failed';
           const terminal = tool.status === 'completed' || isError;
-          const fullText = (tool.content ?? []).map(block => record(record(block).content))
-            .filter(block => block.type === 'text').map(block => String(block.text ?? '')).join('\n');
+          const immediateText = renderAcpToolContent(tool.content, tool.rawOutput);
           const settled = settledTools.get(toolUseId);
           if (settled) {
-            if (terminal && settled.awaitingOutput && fullText) {
+            if (terminal && settled.awaitingOutput && immediateText) {
               settled.awaitingOutput = false;
-              emit('tool_result_full', { toolUseId, fullText, isError }, settled.background);
+              emit('tool_result_full', { toolUseId, fullText: immediateText, isError }, settled.background);
             }
             return;
           }
@@ -753,23 +754,53 @@ export class AntigravityAgent extends BaseAgent {
               toolName: canonicalName,
               input: initialInput,
             };
-            call = { background, canonicalName, rawInput: initialInput };
+            call = {
+              background,
+              canonicalName,
+              rawInput: initialInput,
+              ...(tool.content !== undefined && tool.content.length > 0 ? { content: tool.content } : {}),
+              ...(tool.rawOutput !== undefined ? { rawOutput: tool.rawOutput } : {}),
+            };
             openTools.set(toolUseId, call);
             const nativeIdentity = tool.name !== undefined
               ? normalizeAntigravityToolName(tool.name)
               : (!mcpTool && canonicalName !== (tool.kind ?? 'Antigravity') ? canonicalName : undefined);
             emit('tool_use', { toolUseId, ...parseMessageToolUse({ role: 'tool_use', toolUseId, content }) }, background, nativeIdentity);
             taskTracker.onToolOpen(toolUseId, canonicalName, initialInput, background, terminal);
-          } else if (tool.rawInput !== undefined) {
-            const patchObj = record(tool.rawInput);
-            if (Object.keys(patchObj).length > 0) {
-              call.rawInput = { ...(call.rawInput ?? {}), ...patchObj };
+          } else {
+            if (tool.rawInput !== undefined) {
+              const patchObj = record(tool.rawInput);
+              if (Object.keys(patchObj).length > 0) {
+                call.rawInput = { ...(call.rawInput ?? {}), ...patchObj };
+              }
+            }
+            if (
+              tool.content !== undefined &&
+              tool.content.length > 0 &&
+              (call.content === undefined || renderAcpToolContent(tool.content, undefined).length > 0)
+            ) {
+              call.content = tool.content;
+            }
+            if (
+              tool.rawOutput !== undefined &&
+              (call.rawOutput === undefined ||
+                typeof tool.rawOutput === 'string' ||
+                renderAcpToolContent(undefined, tool.rawOutput).length > 0)
+            ) {
+              call.rawOutput = tool.rawOutput;
             }
           }
+          const effectiveContent = renderAcpToolContent(tool.content, undefined)
+            ? tool.content
+            : (call.content ?? tool.content);
+          const effectiveRawOutput = renderAcpToolContent(undefined, tool.rawOutput)
+            ? tool.rawOutput
+            : (call.rawOutput ?? tool.rawOutput);
+          const fullText = renderAcpToolContent(effectiveContent, effectiveRawOutput);
           if (call.canonicalName === 'run_command' || (tool.name && normalizeAntigravityToolName(tool.name) === 'run_command')) {
             call.nativeCommand = true;
           }
-          const input = record(tool.rawInput);
+          const input = record(call.rawInput ?? tool.rawInput);
           if (input.is_daemon === true || input.IsDaemon === true) {
             call.daemon = true;
             commandWake?.pending.delete(toolUseId);
@@ -783,7 +814,7 @@ export class AntigravityAgent extends BaseAgent {
               call.canonicalName,
               call.rawInput,
               fullText,
-              tool.rawOutput,
+              effectiveRawOutput,
               isError,
               call.background,
             );
@@ -796,12 +827,12 @@ export class AntigravityAgent extends BaseAgent {
             return;
           }
           if (alreadyOpen) {
-            taskTracker.onToolProgress(toolUseId, call.rawInput, fullText, tool.rawOutput, call.background);
+            taskTracker.onToolProgress(toolUseId, call.rawInput, fullText, effectiveRawOutput, call.background);
           }
           if (call.background && call.nativeCommand && !call.nativeExitTaskId) watchCommandCall(toolUseId);
           const started = tool.status === 'in_progress' && call.status !== 'in_progress';
           if (tool.status) call.status = tool.status;
-          const rawOutput = record(tool.rawOutput).output;
+          const rawOutput = record(effectiveRawOutput).output;
           const output = fullText || (typeof rawOutput === 'string' ? rawOutput : '');
           const outputHash = output ? createHash('sha256').update(output).digest('hex') : undefined;
           const newOutput = outputHash !== undefined && outputHash !== call.outputHash;
@@ -1056,6 +1087,7 @@ export class AntigravityAgent extends BaseAgent {
           promptDispatched = false;
           turnController = undefined;
           cancelTurn = undefined;
+          session.notifyTitleTurnSettled();
         }
         sendOpts?.signal?.removeEventListener('abort', cancelled);
       };
@@ -1305,6 +1337,8 @@ export class AntigravityAgent extends BaseAgent {
       countPendingWakeContinuations: () => commandWake && Date.now() < commandWake.deadline ? 1 : 0,
       cancelPendingBackgroundWake,
       getUsageSnapshot: () => ({ ...usage }),
+      getSessionTitle: () => session.sessionTitle,
+      waitForSessionTitle: (timeoutMs?: number) => session.waitForSessionTitle(timeoutMs),
       send: (message, sendOpts) => send(message, sendOpts),
       steer: (message, sendOpts) => steer(message, sendOpts),
       abort: async () => {

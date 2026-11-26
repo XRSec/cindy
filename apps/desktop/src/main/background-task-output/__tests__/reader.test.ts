@@ -4,7 +4,12 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readBackgroundTaskOutputTail, readSessionBackgroundTaskOutputTail } from '../reader';
+import {
+  BACKGROUND_TASK_TAIL_MAX_CHARS,
+  BACKGROUND_TASK_TAIL_READ_MAX_BYTES,
+  readBackgroundTaskOutputTail,
+  readSessionBackgroundTaskOutputTail,
+} from '../reader';
 
 let dir: string;
 
@@ -111,6 +116,48 @@ describe('readBackgroundTaskOutputTail', () => {
       ok: false,
       reason: 'not_found',
     });
+  });
+
+  it('reads up to 64KB by default, strips ANSI + folds \\r, returns byteSize, and caps text cleanly', async () => {
+    expect(BACKGROUND_TASK_TAIL_READ_MAX_BYTES).toBe(65_536);
+    expect(BACKGROUND_TASK_TAIL_MAX_CHARS).toBe(8_000);
+
+    const ansiFile = path.join(dir, 'ansi.output');
+    await fs.writeFile(
+      ansiFile,
+      '\u001b[32m✓\u001b[39m build ok\ndownloading 10%\rdownloading 100%\n',
+    );
+    const ansiRes = await readBackgroundTaskOutputTail(ansiFile);
+    expect(ansiRes).toMatchObject({
+      ok: true,
+      text: '✓ build ok\ndownloading 100%\n',
+      truncated: false,
+    });
+    if (ansiRes.ok) {
+      expect(ansiRes.byteSize).toBe(ansiRes.size);
+    }
+
+    const largeFile = path.join(dir, 'large64k.output');
+    const chunk = Array.from({ length: 2000 }, (_, i) => `row-${String(i).padStart(4, '0')}-${'x'.repeat(32)}`).join('\n') + '\n';
+    await fs.writeFile(largeFile, chunk);
+    const largeRes = await readBackgroundTaskOutputTail(largeFile);
+    expect(largeRes).toMatchObject({
+      ok: true,
+      truncated: true,
+      size: Buffer.byteLength(chunk),
+      byteSize: Buffer.byteLength(chunk),
+    });
+    if (largeRes.ok) {
+      expect(largeRes.text.length).toBeLessThanOrEqual(BACKGROUND_TASK_TAIL_MAX_CHARS);
+      expect(largeRes.text.startsWith('row-')).toBe(true);
+      expect(largeRes.text.endsWith('row-1999-' + 'x'.repeat(32) + '\n')).toBe(true);
+    }
+
+    const lineCapped = await readBackgroundTaskOutputTail(largeFile, { maxLines: 3 });
+    expect(lineCapped).toMatchObject({ ok: true, truncated: true });
+    if (lineCapped.ok) {
+      expect(lineCapped.text.trim().split('\n')).toHaveLength(3);
+    }
   });
 });
 

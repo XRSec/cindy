@@ -94,14 +94,56 @@ function contentBlockText(block: AcpRecord): string {
   }
 }
 
-/** Renders ACP tool call content (text, diffs, terminal refs) as the detail-panel text. */
+function extractRawOutputText(rawOutput: unknown): string {
+  if (typeof rawOutput === 'string') return rawOutput;
+  if (Array.isArray(rawOutput)) {
+    const blockTexts = rawOutput
+      .map((entry) => {
+        const item = asRecord(entry);
+        return item.type === 'content'
+          ? contentBlockText(asRecord(item.content))
+          : contentBlockText(item);
+      })
+      .filter(Boolean);
+    if (blockTexts.length > 0) return blockTexts.join('\n');
+    return rawOutput.length > 0 ? stringify(rawOutput) : '';
+  }
+  if (typeof rawOutput === 'object' && rawOutput !== null) {
+    const obj = rawOutput as AcpRecord;
+    if (Array.isArray(obj.content)) {
+      const blockTexts = obj.content
+        .map((entry) => {
+          const item = asRecord(entry);
+          return item.type === 'content'
+            ? contentBlockText(asRecord(item.content))
+            : contentBlockText(item);
+        })
+        .filter(Boolean);
+      if (blockTexts.length > 0) return blockTexts.join('\n');
+      if (obj.structuredContent !== undefined && obj.structuredContent !== null) {
+        return stringify(obj.structuredContent);
+      }
+      return '';
+    }
+    if (!('ok' in obj)) {
+      if (typeof obj.output === 'string') return obj.output;
+      if (typeof obj.combinedOutput === 'string') return obj.combinedOutput;
+    }
+    return Object.keys(obj).length > 0 ? stringify(rawOutput) : '';
+  }
+  return stringify(rawOutput);
+}
+
+/** Renders ACP tool call content (text, diffs, terminal refs, or MCP/structured rawOutput) as the detail-panel text. */
 export function renderAcpToolContent(content: readonly unknown[] | undefined, rawOutput: unknown): string {
   const parts: string[] = [];
   for (const entry of content ?? []) {
     const item = asRecord(entry);
-    if (item.type === 'content') {
+    if (item.type === 'content' || (item.type === undefined && item.content !== undefined)) {
       const text = contentBlockText(asRecord(item.content));
       if (text) parts.push(text);
+    } else if (item.type === 'text' && typeof item.text === 'string') {
+      if (item.text) parts.push(item.text);
     } else if (item.type === 'diff') {
       const path = asNonEmptyString(item.path) ?? 'file';
       const oldText = typeof item.oldText === 'string' ? item.oldText : '';
@@ -113,7 +155,7 @@ export function renderAcpToolContent(content: readonly unknown[] | undefined, ra
     }
   }
   if (parts.length === 0 && rawOutput !== undefined && rawOutput !== null) {
-    const text = stringify(rawOutput);
+    const text = extractRawOutputText(rawOutput);
     if (text) parts.push(text);
   }
   return clip(parts.join('\n'));

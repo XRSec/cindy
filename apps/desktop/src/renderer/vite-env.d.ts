@@ -6060,6 +6060,11 @@ interface ElectronAPI {
       sessionId: string,
       taskId: string,
     ) => Promise<import('../shared/workflow-progress').WorkflowProgress | null>;
+    /** Antigravity 子代理历史与实时步骤快照(只读);非本机 Antigravity 会话返回 null。 */
+    getAntigravitySubagents: (
+      sessionId: string,
+      focusId?: string | null,
+    ) => Promise<import('../shared/antigravityChildWork').AntigravitySessionSubagentsResult | null>;
     /** 运行中后台命令的输出文件末尾一段(只读);路径由主进程按任务登记解析。 */
     readBackgroundTaskOutputTail: (
       sessionId: string,

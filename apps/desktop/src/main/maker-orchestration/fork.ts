@@ -194,8 +194,18 @@ function parseJsonContent(content: string): unknown {
   }
 }
 
+function agentHandoffLabel(agentKind: ForkEngineKind): string {
+  if (agentKind === 'codex') return 'Codex';
+  if (agentKind === 'pi') return 'Pi';
+  if (agentKind === 'antigravity') return 'Antigravity';
+  // Rebuild framing does not name the engine; plugin engines keep the generic switch-handoff label.
+  if (agentKind === 'acp') return 'plugin';
+  return 'Claude Code';
+}
+
 /** 用实际复制的前缀建立交接，和子任务、恢复卡一起原子保存。 */
 function buildCodexForkRecoveryMarker(opts: {
+  agentKind?: 'codex' | 'antigravity';
   source: { model: string; providerId: string | null; sdkSessionId: string | null };
   rows: Array<Pick<ForkTimelineMessage, 'clientId' | 'role' | 'content' | 'createdAt' | 'toolUseId' | 'agentMeta' | 'agentKind'>>;
   targetContextWindow?: number | null;
@@ -203,6 +213,8 @@ function buildCodexForkRecoveryMarker(opts: {
   sessionId: string;
   now: number;
 }) {
+  const sourceAgentKind = opts.agentKind ?? 'codex';
+  const label = agentHandoffLabel(sourceAgentKind);
   const replay = buildHandoff(opts.rows.filter((row) => row.role !== 'error').map((row) => ({
     role: row.role,
     content: parseJsonContent(row.content),
@@ -210,8 +222,8 @@ function buildCodexForkRecoveryMarker(opts: {
     toolUseId: row.toolUseId,
     agentMeta: row.agentMeta,
   })), {
-    fromLabel: 'Codex',
-    toLabel: 'Codex',
+    fromLabel: label,
+    toLabel: label,
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
     reason: 'native-session-recovery',
@@ -225,7 +237,7 @@ function buildCodexForkRecoveryMarker(opts: {
     content: JSON.stringify({
       reason: 'native-session-recovery',
       consumed: false,
-      sourceAgentKind: 'codex',
+      sourceAgentKind,
       sourceModel: opts.source.model,
       sourceProviderId: opts.source.providerId,
       sourceSdkSessionId: opts.source.sdkSessionId,
@@ -258,12 +270,7 @@ async function seedForkHandoffAfterSameEngineRebuild(opts: {
       agentMeta: row.agentMeta,
     }));
   const lastUser = [...opts.rows].reverse().find((row) => row.role === 'user');
-  // Rebuild framing does not name the engine; plugin engines keep the generic switch-handoff label.
-  const label =
-    opts.agentKind === 'codex' ? 'Codex'
-      : opts.agentKind === 'pi' ? 'Pi'
-        : opts.agentKind === 'antigravity' ? 'Antigravity'
-          : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
+  const label = agentHandoffLabel(opts.agentKind);
   const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
     targetContextWindow: opts.targetContextWindow,
     fromLabel: label,
@@ -305,17 +312,18 @@ interface ParsedContextRebuildBoundary {
 function parseContextRebuildBoundary(content: string): ParsedContextRebuildBoundary | null {
   try {
     const parsed = JSON.parse(content) as Record<string, unknown>;
+    const rawReason = parsed.reason === 'message-rewind' ? 'native-session-recovery' : parsed.reason;
     if (
-      parsed.reason !== 'context-overflow' &&
-      parsed.reason !== 'model-window-switch' &&
-      parsed.reason !== 'pi-prompt-timeout' &&
-      parsed.reason !== 'native-session-recovery' &&
-      parsed.reason !== 'idle-gap'
+      rawReason !== 'context-overflow' &&
+      rawReason !== 'model-window-switch' &&
+      rawReason !== 'pi-prompt-timeout' &&
+      rawReason !== 'native-session-recovery' &&
+      rawReason !== 'idle-gap'
     ) {
       return null;
     }
     return {
-      reason: parsed.reason,
+      reason: rawReason,
       ...(parsed.sourceAgentKind === 'cc' ||
       parsed.sourceAgentKind === 'codex' ||
       parsed.sourceAgentKind === 'pi' ||
@@ -701,8 +709,8 @@ function findFirstUserAfterSwitchBoundary(
   targetRole: string,
   targetAgentKind: ForkEngineKind,
 ): string | null {
-  // A plugin engine fork carries its own handoff of the whole copied record.
-  if (targetRole !== 'user' || targetAgentKind === 'acp') return null;
+  // Portable handoff forks ('acp' and 'antigravity') carry their own handoff of the whole copied record.
+  if (targetRole !== 'user' || targetAgentKind === 'acp' || targetAgentKind === 'antigravity') return null;
   let boundaryIndex = -1;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     if (rows[i].role === 'agent_switch') {
@@ -1107,9 +1115,10 @@ export async function forkSessionAtMessage(
   // Codex: 从当前时间线倒扫 agent_switch，把 copy boundary 之后、确实写入所选
   // 原生 thread 的 user turn 计为 rollback 数；其它引擎片段不能混算。
   const isCodex = forkSource.agentKind === 'codex';
+  const usesPortableHandoffFork = forkSource.agentKind === 'antigravity';
   // pi 复用 codex 的粗粒度 tail-turn fork:countCodexTailTurns 只按 sdkSessionId
   // 数边界后的 user turn(引擎无关),pi 的 forkSdkSession 按 tailTurnsToDrop rewind
-  // 到目标 user 消息。只有 Claude(cc)走 message-uuid 锚点路径。
+  // 到目标 user 消息。只有 Claude(cc)走 message-uuid 锚点路径；antigravity 走可移植 handoff。
   const usesTailTurnFork = isCodex || forkSource.agentKind === 'pi';
   let assistantUuid: string | undefined;
   let lastTurnId: string | undefined;
@@ -1121,7 +1130,7 @@ export async function forkSessionAtMessage(
     target.role,
     forkSource.agentKind,
   );
-  if (!usesTailTurnFork && forkSource.sdkSessionId) {
+  if (!usesTailTurnFork && !usesPortableHandoffFork && forkSource.sdkSessionId) {
     claudeAnchorIndex = forkSource.agentDeviceId ? null : await loadClaudeTranscriptAnchorIndex({
       sdkSessionId: forkSource.sdkSessionId,
       workingDir: source.workingDir,
@@ -1137,7 +1146,7 @@ export async function forkSessionAtMessage(
     if (!assistantUuid && !resetHandoffBoundaryClientId) {
       throw forkError('NO_PRIOR_ASSISTANT', '请在 AI 回复之后的提问上 fork');
     }
-  } else if (forkSource.reuseVendorSession && forkSource.sdkSessionId) {
+  } else if (!usesPortableHandoffFork && forkSource.reuseVendorSession && forkSource.sdkSessionId) {
     if (isCodex) {
       lastTurnId = resolveCodexTurnAnchor(sourceMessages, forkSource.sdkSessionId);
       if (!lastTurnId) forkAtTimestampMs = resolveCodexForkEventTimestamp(sourceMessages);
@@ -1160,16 +1169,21 @@ export async function forkSessionAtMessage(
   let uuidMap = new Map<string, string>();
   let initialContextTokens: number | undefined;
   let usedNativeForkAnchor = false;
-  let needsHistoryRecovery = isCodex
-    && !forkSource.reuseVendorSession
-    && forkSource.rebuildReason === 'native-session-recovery';
+  let needsHistoryRecovery =
+    usesPortableHandoffFork ||
+    (isCodex &&
+      !forkSource.reuseVendorSession &&
+      forkSource.rebuildReason === 'native-session-recovery');
   if (
+    !usesPortableHandoffFork &&
     forkSource.reuseVendorSession &&
     forkSource.sdkSessionId &&
     (usesTailTurnFork || assistantUuid)
   ) {
     const agentKind = dbToMakerAgentKind(forkSource.agentKind);
-    if (agentKind === 'antigravity') throw new Error('ANTIGRAVITY_FORK_NOT_SUPPORTED');
+    if (agentKind === 'antigravity') {
+      throw new Error('ANTIGRAVITY_LOCAL_ONLY');
+    }
     const sourceSdkSessionId = forkSource.sdkSessionId;
     const forkOptions = {
       sourceSdkSessionId,
@@ -1255,21 +1269,33 @@ export async function forkSessionAtMessage(
   // A long prefix needs two fresh opaque IDs per row. Use native UUIDs to
   // avoid hashing twice per row on the main thread before the DB worker runs.
   const newMessageIds = sourceMessages.map(() => ({ id: randomUUID(), clientId: randomUUID() }));
-  const recoveryMarker = needsHistoryRecovery ? buildCodexForkRecoveryMarker({
-    source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
-    targetContextWindow: await resolveDesktopHandoffWindow(sourceSessionId, {
-      ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
-    }),
-  }) : undefined;
-  // pi 与 codex 一样:uuidMap 空、无 Claude transcript 锚点,跳过 Claude 专用的
+  const shouldWriteRecoveryMarker =
+    needsHistoryRecovery && (!usesPortableHandoffFork || sourceMessages.length > 0);
+  const recoveryMarker = shouldWriteRecoveryMarker
+    ? buildCodexForkRecoveryMarker({
+        agentKind: forkSource.agentKind === 'antigravity' ? 'antigravity' : 'codex',
+        source: forkSource,
+        rows: sourceMessages,
+        newMessageIds,
+        sessionId: newSessionId,
+        now,
+        targetContextWindow: await resolveDesktopHandoffWindow(sourceSessionId, {
+          ...forkSource,
+          agentKind: dbToMakerAgentKind(forkSource.agentKind),
+          remoteHostId: source.remoteHostId,
+        }),
+      })
+    : undefined;
+  // pi / codex / antigravity 均无 Claude transcript 锚点,跳过 Claude 专用的
   // synthetic uuid 补全 / parentUuid 采集(只有 Claude cc 需要)。
-  const txUuidMap = usesTailTurnFork
+  const skipsClaudeUuidRemap = usesTailTurnFork || usesPortableHandoffFork;
+  const txUuidMap = skipsClaudeUuidRemap
     ? uuidMap
     : augmentClaudeForkUuidMapForSyntheticRows(sourceMessages, uuidMap, claudeAnchorIndex);
-  const legacyTranscriptParentUuids = usesTailTurnFork
+  const legacyTranscriptParentUuids = skipsClaudeUuidRemap
     ? []
     : collectLegacyClaudeTranscriptParentUuids(sourceMessages, claudeAnchorIndex);
-  const toolParentUuids = usesTailTurnFork
+  const toolParentUuids = skipsClaudeUuidRemap
     ? []
     : collectClaudeToolParentUuids(sourceMessages, claudeAnchorIndex);
   // 6. 任务级窗口档位随 fork 继承（同一任务意图）；启动时仍会按新路由重新收敛，

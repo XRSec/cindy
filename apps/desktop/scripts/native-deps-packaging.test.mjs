@@ -1,9 +1,14 @@
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { preparePackagedNodePty } from '../forge-node-pty';
 import { prunePackagedRuntime } from '../forge-prune-runtime';
+import { repackIncrementalAsar } from './package-local.mjs';
+
+const require = createRequire(import.meta.url);
+const asar = require('@electron/asar');
 
 const windowsFiles = [
   'pty.node',
@@ -153,5 +158,50 @@ describe('native dependency packaging', () => {
     for (const parts of removed) expect(fs.existsSync(path.join(modules, ...parts))).toBe(false);
     for (const parts of kept)
       expect(fs.readFileSync(path.join(modules, ...parts), 'utf8')).toBe('fixture');
+  });
+
+  it('repackIncrementalAsar unpacks native binaries even when asarBaseDir is under a dot-prefixed cache directory', async () => {
+    const asarBaseDir = path.join(root, '.cache', 'cindy-local-base', 'cn-arm64', 'asar-base');
+    const viteDir = path.join(root, 'vite-out');
+    const outResources = path.join(root, 'out-resources');
+    const appAsarPath = path.join(outResources, 'app.asar');
+    fs.mkdirSync(outResources, { recursive: true });
+
+    const baseFiles = [
+      ['package.json', '{"name":"desktop","main":".vite/build/index.js"}'],
+      ['node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.3.node', 'sharp-node'],
+      ['node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.3.dylib', 'libvips-dylib'],
+      ['native/sqlite-vec/darwin-arm64/vec0.dylib', 'vec0-dylib'],
+    ];
+    for (const [rel, content] of baseFiles) {
+      const target = path.join(asarBaseDir, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    }
+
+    const viteEntry = path.join(viteDir, 'build', 'index.js');
+    fs.mkdirSync(path.dirname(viteEntry), { recursive: true });
+    fs.writeFileSync(viteEntry, 'console.log("ok");');
+
+    await repackIncrementalAsar({ asarBaseDir, viteDir, appAsarPath });
+
+    const header = JSON.parse(asar.getRawHeader(appAsarPath).headerString);
+    const getEntry = (relPath) => {
+      let cur = header;
+      for (const seg of relPath.split('/')) {
+        cur = cur?.files?.[seg];
+      }
+      return cur;
+    };
+
+    expect(
+      getEntry('node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.3.node')?.unpacked,
+    ).toBe(true);
+    expect(
+      getEntry('node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.3.dylib')
+        ?.unpacked,
+    ).toBe(true);
+    expect(getEntry('native/sqlite-vec/darwin-arm64/vec0.dylib')?.unpacked).toBe(true);
+    expect(getEntry('.vite/build/index.js')?.unpacked).not.toBe(true);
   });
 });

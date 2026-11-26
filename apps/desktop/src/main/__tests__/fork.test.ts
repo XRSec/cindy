@@ -670,6 +670,125 @@ describe('forkSessionAtMessage', () => {
     expect(forkSdkSessionMock).not.toHaveBeenCalled();
     expect(txCalls).toHaveLength(0);
   });
+
+  it('creates side chats and user/assistant forks on antigravity via portable handoff without Claude UUIDs or SDK fork', async () => {
+    const agySource = makeSourceRow({
+      source: 'desktop',
+      agentKind: 'antigravity',
+      model: 'gemini-2.5-pro',
+      providerId: 'google-subscription',
+      sdkSessionId: 'agy-session-1',
+    });
+    const user1 = makeMessageRow({
+      id: 'u1',
+      clientId: 'u1-cid',
+      role: 'user',
+      content: '"Explain architecture"',
+      agentKind: 'antigravity',
+      agentMeta: null,
+      createdAt: 1000,
+      rowid: 1,
+    });
+    const reply1 = makeMessageRow({
+      id: 'a1',
+      clientId: 'a1-cid',
+      role: 'assistant',
+      content: '"Here is the architecture"',
+      agentKind: 'antigravity',
+      agentMeta: JSON.stringify({ model: 'gemini-2.5-pro' }), // no Claude uuid!
+      createdAt: 2000,
+      rowid: 2,
+    });
+    const user2 = makeMessageRow({
+      id: 'u2',
+      clientId: 'u2-cid',
+      role: 'user',
+      content: '"Follow-up question"',
+      agentKind: 'antigravity',
+      agentMeta: null,
+      createdAt: 3000,
+      rowid: 3,
+    });
+
+    // 1. createSideChat on antigravity (assistant reply has no Claude uuid)
+    selectQueue.push(
+      [agySource],
+      [{ clientId: reply1.clientId }],
+      [agySource],
+      [reply1],
+      [],
+      [user1, reply1],
+      [makeSourceRow({ id: 'agy-side-child', source: 'side-chat', agentKind: 'antigravity', sdkSessionId: null })],
+    );
+    const sideChild = await createSideChat('src-session');
+    expect(sideChild.id).toBe('agy-side-child');
+    expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    const sideTx = txCalls.find(call => call.name === 'fork.session')?.args as {
+      newSession: Record<string, unknown>;
+      recoveryMarker?: { content: string };
+    };
+    expect(sideTx.newSession).toMatchObject({
+      source: 'side-chat',
+      agentKind: 'antigravity',
+      sdkSessionId: null,
+      parentSessionId: 'src-session',
+    });
+    expect(sideTx.recoveryMarker).toBeDefined();
+    const parsedSideMarker = JSON.parse(sideTx.recoveryMarker!.content) as Record<string, unknown>;
+    expect(parsedSideMarker).toMatchObject({
+      reason: 'native-session-recovery',
+      consumed: false,
+      sourceAgentKind: 'antigravity',
+    });
+    expect(String(parsedSideMarker.handoff)).toContain('Explain architecture');
+    expect(String(parsedSideMarker.handoff)).toContain('Here is the architecture');
+
+    // 2. forkSessionAtMessage on user message #2 across a message-rewind / native-session-recovery boundary
+    txCalls.length = 0;
+    const rebuiltSource = makeSourceRow({
+      source: 'desktop',
+      agentKind: 'antigravity',
+      model: 'gemini-2.5-pro',
+      providerId: 'google-subscription',
+      sdkSessionId: null,
+    });
+    queryOneMock
+      .mockResolvedValueOnce({
+        id: 'rewind-marker',
+        content: JSON.stringify({
+          reason: 'message-rewind',
+          sourceAgentKind: 'antigravity',
+          consumed: false,
+          handoff: 'prior handoff',
+        }),
+        created_at: 4000,
+        rowid: 4,
+      })
+      .mockResolvedValueOnce(null);
+    selectQueue.push(
+      [rebuiltSource],
+      [user2],
+      [user1, reply1],
+      [makeSourceRow({ id: 'agy-user-fork', agentKind: 'antigravity', sdkSessionId: null })],
+    );
+    const forkedAtUser = await forkSessionAtMessage('src-session', 'u2-cid');
+    expect(forkedAtUser.id).toBe('agy-user-fork');
+    expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    const userForkTx = txCalls.find(call => call.name === 'fork.session')?.args as {
+      newSession: Record<string, unknown>;
+      recoveryMarker?: { content: string };
+    };
+    expect(userForkTx.newSession).toMatchObject({
+      agentKind: 'antigravity',
+      sdkSessionId: null,
+      forkedAtMessageId: 'u2-cid',
+    });
+    expect(JSON.parse(userForkTx.recoveryMarker!.content)).toMatchObject({
+      reason: 'native-session-recovery',
+      consumed: false,
+      sourceAgentKind: 'antigravity',
+    });
+  });
   it.each([
     { marker: 200000, projectedWindow: 200000 },
     { marker: null, projectedWindow: 272000 },

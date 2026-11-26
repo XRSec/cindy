@@ -1613,4 +1613,54 @@ describe('getRunningSnapshot 后台 subagent 折算(真 store)', () => {
       globalWindow.window = previousWindow;
     }
   });
+
+  it('keeps running Antigravity wake subagents alive across parent end_turn instead of sweeping them to stopped', () => {
+    const sid = 'antigravity-wake-subagent-' + Math.random().toString(36).slice(2, 8);
+    try {
+      makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, true));
+      makerChatStore.__applyStreamEventForTest(sid, {
+        sessionId: sid,
+        type: 'agent_task_update',
+        source: 'antigravity',
+        data: {
+          provider: 'antigravity',
+          taskId: 'e915cc84-77d0-49fd-b0f1-541f5da006ad',
+          parentToolUseId: 'call-agy-sub-1',
+          status: 'running',
+          taskType: 'local_agent',
+          subagentType: 'moCode',
+          title: 'MS-C Live UX & Full Integration Polish',
+          lastToolName: 'read_file',
+        },
+      } as never);
+      // Parent turn ends while async Antigravity subagent continues in the background.
+      makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, false));
+
+      const task = makerChatStore.getSnapshot(sid).taskUpdates?.get(
+        'e915cc84-77d0-49fd-b0f1-541f5da006ad',
+      );
+      expect(task?.status).toBe('running');
+      expect(task?.subagentType).toBe('moCode');
+      expect(makerChatStore.hasBackgroundAgentWork(sid)).toBe(true);
+
+      // Antigravity Reactive Wakeup arrives in background turnScope without foreground isRunning:true;
+      // completing the subagent must NOT leave a stale pendingTaskWake counter!
+      makerChatStore.__applyStreamEventForTest(sid, {
+        sessionId: sid,
+        type: 'agent_task_update',
+        source: 'antigravity',
+        data: {
+          provider: 'antigravity',
+          taskId: 'e915cc84-77d0-49fd-b0f1-541f5da006ad',
+          parentToolUseId: 'call-agy-sub-1',
+          status: 'completed',
+          taskType: 'local_agent',
+        },
+      } as never);
+      expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+      expect(makerChatStore.hasBackgroundAgentWork(sid)).toBe(false);
+    } finally {
+      makerChatStore.purgeSession(sid);
+    }
+  });
 });

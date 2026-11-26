@@ -6,9 +6,13 @@ import { projectHash } from '../lib/projectHash';
 
 const mocks = vi.hoisted(() => ({
   mode: 'local', sessions: [] as Session[], loading: true, syncProjects: vi.fn(),
+  projectAliases: new Map<string, string>(),
   state: { skills: [] as SkillhubSkill[], syncResults: new Map<string, SkillhubSyncResult>(), bootstrapped: false },
 }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: mocks.sessions, isLoading: mocks.loading }) }));
+vi.mock('@/features/cc-agent/hooks/useProjectAliases', () => ({
+  useProjectAliases: () => ({ aliases: mocks.projectAliases, updateAlias: vi.fn() }),
+}));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'local', mode: mocks.mode }) }));
 vi.mock('@/features/cc-agent/useRegisterCCAgentSidebar', () => ({ useRegisterCCAgentSidebar: vi.fn() }));
 vi.mock('../hooks/useSkillSync', () => ({ useSkillSync: vi.fn() }));
@@ -23,6 +27,7 @@ beforeEach(() => {
   mocks.mode = 'local';
   mocks.loading = true;
   mocks.sessions = [];
+  mocks.projectAliases = new Map();
   mocks.syncProjects.mockClear();
   mocks.state = { skills: [], syncResults: new Map(), bootstrapped: false };
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { platform: 'linux' } });

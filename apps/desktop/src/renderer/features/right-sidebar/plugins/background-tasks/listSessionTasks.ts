@@ -18,21 +18,27 @@
 
 import {
   PI_SUBAGENT_TOOL_NAME,
+  cleanSubagentPreviewText,
   deriveAgentTaskStatus,
+  extractTaskBriefFallbackTitle,
   isAgentTaskToolName,
   isAntigravityRunCommandToolName,
   isAntigravitySubagentToolName,
   isClaudeSubagentToolName,
   isSubagentResultError,
   lookupSubagentRunStatus,
+  lookupSubagentRunSummary,
   normalizeAgentTaskTerminalStatus,
+  stripSubagentMarkup,
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
   type SubagentRunStatusIndex,
+  type SubagentRunSummaryIndex,
 } from '@cindy/maker-shared/agent-task';
 
 import type { Message } from '@/lib/ccAgent.types';
 import type { AgentTaskStatus, AgentTaskUpdate } from '@/lib/makerChatStore';
+import type { AntigravitySubagentRecord } from '../../../../../shared/antigravityChildWork';
 
 export interface SessionTaskItem {
   /** 稳定 key:taskId ?? toolUseId ?? clientId。 */
@@ -46,6 +52,18 @@ export interface SessionTaskItem {
   update?: AgentTaskUpdate;
   toolCallClientId?: string;
   toolUseId?: string;
+  subagentType?: string;
+  model?: string;
+  durationMs?: number;
+  totalTokens?: number;
+  toolUses?: number;
+  startedAtMs?: number;
+  lastToolName?: string;
+  summary?: string;
+  command?: string;
+  backgroundCommandKind?: 'work' | 'service';
+  prompt?: string;
+  childConversationId?: string;
   /**
    * workflow 的最终输出文本(配对 tool_result,保留换行、截断到 2000):
    * 详情视图在事件树与 wf 文件都拿不到时(老被控端 / SSH / 未落盘即退出)
@@ -143,18 +161,34 @@ function deriveKind(toolName: string | undefined, update: AgentTaskUpdate | unde
  * - bash:update.title ?? description/toolSummary ?? command/CommandLine;
  * - 其余:update.title ?? description/task/name/Role/TypeName/Name/toolSummary ?? prompt/Prompt。
  */
+function parseIsoTimestamp(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/**
+ * 标题链(口径 = AgentTaskCard):
+ * - workflow:update.workflowName 优先;
+ * - bash:update.title ?? description/toolSummary ?? command/CommandLine;
+ * - 其余:update.title ?? agSubagent/subagent_runs 标题 ?? description/task/name/Role/briefFallback/TypeName/Name/toolSummary/Task ?? prompt/Prompt。
+ */
 function deriveTitle(
   kind: SessionTaskItem['kind'],
   update: AgentTaskUpdate | undefined,
   toolInput: unknown,
+  fallbackTitle?: string,
 ): string {
+  const rawPrompt = readInputString(toolInput, ['prompt', 'Prompt']);
+  const briefFallback = extractTaskBriefFallbackTitle(rawPrompt);
+  const promptTitle = briefFallback.title ?? cleanSubagentPreviewText(rawPrompt, TITLE_MAX) ?? rawPrompt;
   if (kind === 'workflow') {
     return (
       compactText(
         update?.workflowName ??
           update?.title ??
           readInputString(toolInput, ['description', 'task', 'name', 'Role', 'TypeName', 'Name', 'toolSummary', 'Task']) ??
-          readInputString(toolInput, ['prompt', 'Prompt']),
+          promptTitle,
         TITLE_MAX,
       ) ?? ''
     );
@@ -169,11 +203,17 @@ function deriveTitle(
       ) ?? ''
     );
   }
+  const updateTitle = update?.title
+    ? extractTaskBriefFallbackTitle(update.title).title ?? cleanSubagentPreviewText(update.title, TITLE_MAX) ?? update.title
+    : undefined;
   return (
     compactText(
-      update?.title ??
-        readInputString(toolInput, ['description', 'task', 'name', 'Role', 'TypeName', 'Name', 'toolSummary', 'Task']) ??
-        readInputString(toolInput, ['prompt', 'Prompt']),
+      updateTitle ??
+        fallbackTitle ??
+        readInputString(toolInput, ['description', 'task', 'name', 'Role']) ??
+        briefFallback.title ??
+        readInputString(toolInput, ['TypeName', 'Name', 'toolSummary', 'Task']) ??
+        promptTitle,
       TITLE_MAX,
     ) ?? ''
   );
@@ -273,14 +313,35 @@ export function listSessionTasks(input: {
   isSessionStreaming: boolean;
   /** Host `subagent_runs` status; same source and precedence as the chat cards. */
   subagentRunStatuses?: SubagentRunStatusIndex;
+  /** Host `subagent_runs` summary metadata for historical reload hydration. */
+  subagentRunSummaries?: SubagentRunSummaryIndex;
+  /** Antigravity Brain subagents metadata (`subagents/*.json` + `messages/*.json`). */
+  antigravitySubagents?: readonly AntigravitySubagentRecord[];
 }): SessionTaskLists {
-  const { messages, taskUpdates, isSessionStreaming, subagentRunStatuses } = input;
+  const {
+    messages,
+    taskUpdates,
+    isSessionStreaming,
+    subagentRunStatuses,
+    subagentRunSummaries,
+    antigravitySubagents,
+  } = input;
+
+  const antigravityByToolUseId = new Map<string, AntigravitySubagentRecord>();
+  const antigravityByChildId = new Map<string, AntigravitySubagentRecord>();
+  if (antigravitySubagents) {
+    for (const record of antigravitySubagents) {
+      antigravityByChildId.set(record.childConversationId, record);
+      if (record.toolUseId) antigravityByToolUseId.set(record.toolUseId, record);
+    }
+  }
 
   // Pass 0:tool_result 的 toolUseId 查表(与 buildRenderItems Pass 0 同口径)。
   // 同时留住结果内容引用:历史 workflow(update 已随重载清空)从结果文本里
   // 提取 CLI 任务 id,详情视图才能按它读 wf 记录文件。
   const settledToolUseIds = new Set<string>();
   const resultContentByToolUseId = new Map<string, unknown>();
+  const resultTimestampByToolUseId = new Map<string, number>();
   for (const m of messages) {
     if (m.role !== 'tool_result') continue;
     if (typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
@@ -288,6 +349,8 @@ export function listSessionTasks(input: {
       // 同一 toolUseId 多行结果按「末条胜出」覆盖(与共享 buildMessageToolResultPairing
       // 及聊天流一致):先写中间 <tool_use_error>、后写最终成功结果时,不得因首条误判 failed。
       resultContentByToolUseId.set(m.toolUseId, m.content);
+      const ts = parseIsoTimestamp(m.createdAt);
+      if (ts !== undefined) resultTimestampByToolUseId.set(m.toolUseId, ts);
     }
   }
 
@@ -301,17 +364,19 @@ export function listSessionTasks(input: {
     if (msg.role !== 'tool_use') continue;
     const { toolName, toolInput, toolUseId } = readToolCall(msg);
 
+    const update = findUpdate(taskUpdates, toolUseId, msg.clientId);
     const isTaskTool = isAgentTaskToolName(toolName);
     const isWorkflowTool = toolName === 'Workflow';
+    const isDaemonRunCommand =
+      isAntigravityRunCommandToolName(toolName) &&
+      isRecord(toolInput) &&
+      (toolInput.IsDaemon === true || toolInput.is_daemon === true);
     const isBackgroundBash =
       (toolName === 'Bash' && isRecord(toolInput) && toolInput.run_in_background === true) ||
-      (isAntigravityRunCommandToolName(toolName) &&
-        isRecord(toolInput) &&
-        (toolInput.IsDaemon === true || toolInput.is_daemon === true));
+      isDaemonRunCommand ||
+      (isAntigravityRunCommandToolName(toolName) && update?.taskType === 'local_bash');
     // 其余工具(含前台 Bash)不是后台任务,不进列表。
     if (!isTaskTool && !isWorkflowTool && !isBackgroundBash) continue;
-
-    const update = findUpdate(taskUpdates, toolUseId, msg.clientId);
 
     // tool_result 存在性与内容定位:toolUseId 查表命中为主路径;adjacency 兜底只认
     // 自身不带 toolUseId 的紧邻结果行(旧数据形态)—— 带 toolUseId 的结果行
@@ -320,23 +385,38 @@ export function listSessionTasks(input: {
     let resultContent: unknown = settled && toolUseId
       ? resultContentByToolUseId.get(toolUseId)
       : undefined;
+    let resultTimestampMs = settled && toolUseId ? resultTimestampByToolUseId.get(toolUseId) : undefined;
     for (let j = i + 1; !settled && j < messages.length && messages[j].role === 'tool_result'; j++) {
       const resultToolUseId = messages[j].toolUseId;
       if (typeof resultToolUseId !== 'string' || resultToolUseId.length === 0) {
         settled = true;
         resultContent = messages[j].content;
+        resultTimestampMs = parseIsoTimestamp(messages[j].createdAt);
       }
     }
+
+    const agSubagent = isAntigravitySubagentToolName(toolName)
+      ? (toolUseId ? antigravityByToolUseId.get(toolUseId) : undefined)
+        ?? (update?.taskId ? antigravityByChildId.get(update.taskId) : undefined)
+      : undefined;
+    const runSummary = isWorkflowTool
+      ? undefined
+      : lookupSubagentRunSummary(subagentRunSummaries, toolUseId, update);
 
     // 历史 workflow(重载后 update 清空)兜底:从结果文本提取 CLI 任务 id,
     // 详情视图据此仍能读 wf 记录文件。adjacency 命中的无 toolUseId 旧形态同样
     // 参与提取 —— settled 判定支持的形态,taskId 恢复必须同口径支持。
-    const derivedTaskId =
-      isWorkflowTool && !update?.taskId ? extractWorkflowTaskId(resultContent) : undefined;
+    const derivedTaskId = isWorkflowTool && !update?.taskId
+      ? extractWorkflowTaskId(resultContent)
+      : agSubagent?.childConversationId;
 
-    const aliasKeys = [toolUseId, update?.taskId, update?.parentToolUseId, derivedTaskId].filter(
-      (k): k is string => typeof k === 'string' && k.length > 0,
-    );
+    const aliasKeys = [
+      toolUseId,
+      update?.taskId,
+      update?.parentToolUseId,
+      derivedTaskId,
+      agSubagent?.childConversationId,
+    ].filter((k): k is string => typeof k === 'string' && k.length > 0);
     // 同一任务已出过行(重复 toolCall / 别名撞车)→ 跳过,首行为准。
     if (aliasKeys.some((k) => seenAliasKeys.has(k))) continue;
     for (const k of aliasKeys) seenAliasKeys.add(k);
@@ -347,6 +427,9 @@ export function listSessionTasks(input: {
     // 的死任务(同步 Task 没有启动回执,永远不会有结果),断言 running 会让它
     // 永久转圈且无任何收口路径,按 stopped(被中断)呈现。
     const resultText = typeof resultContent === 'string' ? resultContent : undefined;
+    const isLaunchReceipt =
+      subagentSpawnReceiptName(toolName, toolInput, resultText) !== undefined
+      || subagentSpawnResultIndicatesRunning(toolName, resultText);
     // 重载后与聊天卡(AgentTaskCard)共用 deriveAgentTaskStatus:持久化终态
     // (agentMeta.agentTaskStatus)必须传入,否则列表与卡片会对同一任务给出不同终态。
     const persistedStatus = msg.agentMeta?.agentTaskStatus;
@@ -356,32 +439,29 @@ export function listSessionTasks(input: {
     const resultIsError = isClaudeSubagentToolName(toolName) && isSubagentResultError(resultText);
     const durableStatus = isWorkflowTool
       ? undefined
-      : lookupSubagentRunStatus(subagentRunStatuses, toolUseId, update);
+      : lookupSubagentRunStatus(subagentRunStatuses, toolUseId, update) ?? agSubagent?.status;
     const status: AgentTaskStatus = isWorkflowTool
       ? update?.status ?? (settled ? 'completed' : isSessionStreaming ? 'running' : 'stopped')
       : update
         ? deriveAgentTaskStatus(update.status, resultText, {
-
             persistedStatus,
-
             durableStatus,
-
-            resultIsLaunchReceipt:
-              subagentSpawnReceiptName(toolName, toolInput, resultText) !== undefined
-              || subagentSpawnResultIndicatesRunning(toolName, resultText),
+            resultIsLaunchReceipt: isLaunchReceipt,
             resultIsError,
           })
         : normalizeAgentTaskTerminalStatus(durableStatus)
-          ?? (settled
-            // 无 live update 的历史回放:settled 即终态。也走 deriveAgentTaskStatus:
-            // 持久化终态优先;错误结果收口为 failed;普通结果 completed。未 settled
-            // 时持久化终态仍优先(启动失败只写 agentTaskStatus、无 tool result 的
-            // 场景),否则沿用 running/stopped 的死任务语义 —— 与聊天卡同口径。
-            ? deriveAgentTaskStatus(resultIsError ? undefined : 'completed', resultText, {
-                persistedStatus,
-                resultIsError,
-              })
-            : (persistedStatus ?? (isSessionStreaming ? 'running' : 'stopped')));
+          ?? (durableStatus === 'running'
+            ? 'running'
+            : settled
+              // 无 live update 的历史回放:settled 即终态。也走 deriveAgentTaskStatus:
+              // 持久化终态优先;错误结果收口为 failed;普通结果 completed。未 settled
+              // 时持久化终态仍优先(启动失败只写 agentTaskStatus、无 tool result 的
+              // 场景),否则沿用 running/stopped 的死任务语义 —— 与聊天卡同口径。
+              ? deriveAgentTaskStatus(resultIsError ? undefined : 'completed', resultText, {
+                  persistedStatus,
+                  resultIsError,
+                })
+              : (persistedStatus ?? (isSessionStreaming ? 'running' : 'stopped')));
     const provider: SessionTaskItem['provider'] =
       update?.provider ??
       (toolName.startsWith('collab:')
@@ -394,6 +474,62 @@ export function listSessionTasks(input: {
 
     const taskId = update?.taskId ?? derivedTaskId;
     const resultPreview = kind === 'workflow' ? clipResultText(resultContent) : undefined;
+    const rawPrompt = readInputString(toolInput, ['prompt', 'Prompt', 'task', 'Task']);
+    const briefFallback = extractTaskBriefFallbackTitle(rawPrompt);
+    const subagentType = kind === 'agent'
+      ? (update?.subagentType
+        ?? agSubagent?.subagentType
+        ?? readInputString(toolInput, ['subagent_type', 'TypeName', 'agentType'])
+        ?? briefFallback.subagentType)
+      : undefined;
+    const model = update?.model === null
+      ? undefined
+      : (update?.model ?? agSubagent?.model ?? runSummary?.model);
+    const callTimestampMs = parseIsoTimestamp(msg.createdAt);
+    const updateCreatedMs = parseIsoTimestamp(update?.createdAt);
+    const startedAtMs = callTimestampMs ?? agSubagent?.startedAtMs ?? runSummary?.startedAt ?? updateCreatedMs;
+    const fallbackSettledDurationMs =
+      status !== 'running'
+      && !isLaunchReceipt
+      && callTimestampMs !== undefined
+      && resultTimestampMs !== undefined
+      && resultTimestampMs >= callTimestampMs
+        ? resultTimestampMs - callTimestampMs
+        : undefined;
+    const durationMs =
+      update?.usage?.durationMs
+      ?? agSubagent?.durationMs
+      ?? runSummary?.durationMs
+      ?? fallbackSettledDurationMs;
+    const totalTokens = update?.usage?.totalTokens ?? agSubagent?.totalTokens ?? runSummary?.totalTokens;
+    const toolUses = update?.usage?.toolUses ?? agSubagent?.toolUses ?? runSummary?.toolUses;
+    const lastToolName =
+      update?.lastToolName
+      ?? (status === 'running' ? agSubagent?.lastToolName : undefined)
+      ?? runSummary?.lastToolName;
+    const summary = kind === 'agent'
+      ? stripSubagentMarkup(
+          update?.summary
+          ?? agSubagent?.finalReport
+          ?? agSubagent?.summary
+          ?? runSummary?.returnedResult
+          ?? runSummary?.summary
+          ?? (!isLaunchReceipt ? resultText : undefined),
+        )
+      : kind === 'bash'
+        ? (update?.summary ?? (!isLaunchReceipt ? resultText : undefined))
+        : undefined;
+    const command = kind === 'bash'
+      ? (update?.command ?? readInputString(toolInput, ['command', 'CommandLine']))
+      : undefined;
+    const backgroundCommandKind = kind === 'bash'
+      ? (update?.backgroundCommandKind ?? (isDaemonRunCommand ? 'service' : undefined))
+      : undefined;
+    const prompt = kind === 'agent' ? (agSubagent?.prompt ?? rawPrompt) : undefined;
+    const childConversationId =
+      agSubagent?.childConversationId
+      ?? (provider === 'antigravity' && kind === 'agent' ? update?.taskId : undefined);
+
     items.push({
       // key 用统一 taskId 链(含 derivedTaskId):恢复行先出现、快照水合后 update
       // 才到时 key 不得从 toolUseId 翻成 taskId —— 详情视图按 key 选中,翻 key 会
@@ -401,12 +537,24 @@ export function listSessionTasks(input: {
       key: taskId ?? toolUseId ?? msg.clientId,
       ...(taskId ? { taskId } : {}),
       kind,
-      title: deriveTitle(kind, update, toolInput),
+      title: deriveTitle(kind, update, toolInput, agSubagent?.title ?? runSummary?.title),
       status,
       provider,
       ...(update ? { update } : {}),
       toolCallClientId: msg.clientId,
       ...(toolUseId ? { toolUseId } : {}),
+      ...(subagentType ? { subagentType } : {}),
+      ...(model ? { model } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(totalTokens !== undefined ? { totalTokens } : {}),
+      ...(toolUses !== undefined ? { toolUses } : {}),
+      ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+      ...(lastToolName ? { lastToolName } : {}),
+      ...(summary ? { summary } : {}),
+      ...(command ? { command } : {}),
+      ...(backgroundCommandKind ? { backgroundCommandKind } : {}),
+      ...(prompt ? { prompt } : {}),
+      ...(childConversationId ? { childConversationId } : {}),
       ...(resultPreview !== undefined ? { resultPreview } : {}),
       orderIndex: i,
     });
@@ -421,12 +569,15 @@ export function listSessionTasks(input: {
     const seenTaskIds = new Set<string>();
     let orphanOrder = messages.length;
     for (const update of taskUpdates.values()) {
+      const agSubagent = update.provider === 'antigravity' && update.taskType !== 'local_bash'
+        ? antigravityByChildId.get(update.taskId)
+        : undefined;
       // 与配对行同一状态口径:subagent_runs 的终态收口 stale running(调用滑出
       // 消息窗口时,聊天里的孤儿卡同样采用它)。后台 Bash / workflow 不进该表。
       const durableStatus =
         update.taskType === 'local_bash' || update.taskType === 'local_workflow'
           ? undefined
-          : lookupSubagentRunStatus(subagentRunStatuses, undefined, update);
+          : lookupSubagentRunStatus(subagentRunStatuses, undefined, update) ?? agSubagent?.status;
       const status = deriveAgentTaskStatus(update.status, undefined, { durableStatus });
       if (!isSessionStreaming && status !== 'running') continue;
       const primaryKey = update.parentToolUseId ?? update.taskId;
@@ -439,24 +590,81 @@ export function listSessionTasks(input: {
       }
       seenTaskIds.add(update.taskId);
       const kind = deriveKind(undefined, update);
+      const runSummary = kind === 'agent'
+        ? lookupSubagentRunSummary(subagentRunSummaries, undefined, update)
+        : undefined;
+      const subagentType = kind === 'agent'
+        ? (update.subagentType ?? agSubagent?.subagentType)
+        : undefined;
+      const model = update.model === null
+        ? undefined
+        : (update.model ?? agSubagent?.model ?? runSummary?.model);
+      const startedAtMs = parseIsoTimestamp(update.createdAt) ?? agSubagent?.startedAtMs ?? runSummary?.startedAt;
+      const durationMs = update.usage?.durationMs ?? agSubagent?.durationMs ?? runSummary?.durationMs;
+      const totalTokens = update.usage?.totalTokens ?? agSubagent?.totalTokens ?? runSummary?.totalTokens;
+      const toolUses = update.usage?.toolUses ?? agSubagent?.toolUses ?? runSummary?.toolUses;
+      const lastToolName = update.lastToolName ?? (status === 'running' ? agSubagent?.lastToolName : undefined);
+      const summary = kind === 'agent'
+        ? stripSubagentMarkup(update.summary ?? agSubagent?.finalReport ?? agSubagent?.summary ?? runSummary?.summary)
+        : update.summary;
+      const childConversationId =
+        agSubagent?.childConversationId
+        ?? (update.provider === 'antigravity' && kind === 'agent' ? update.taskId : undefined);
       items.push({
         key: update.taskId,
         taskId: update.taskId,
         kind,
-        title: deriveTitle(kind, update, undefined),
+        title: deriveTitle(kind, update, undefined, agSubagent?.title ?? runSummary?.title),
         status,
         provider: update.provider,
         update,
+        ...(subagentType ? { subagentType } : {}),
+        ...(model ? { model } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(totalTokens !== undefined ? { totalTokens } : {}),
+        ...(toolUses !== undefined ? { toolUses } : {}),
+        ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+        ...(lastToolName ? { lastToolName } : {}),
+        ...(summary ? { summary } : {}),
+        ...(update.command ? { command: update.command } : {}),
+        ...(update.backgroundCommandKind ? { backgroundCommandKind: update.backgroundCommandKind } : {}),
+        ...(agSubagent?.prompt ? { prompt: agSubagent.prompt } : {}),
+        ...(childConversationId ? { childConversationId } : {}),
         orderIndex: orphanOrder++,
       });
     }
   }
 
-  // 分区:running 按启动(出现)顺序升序;终态(completed/failed/stopped)按
-  // 完成时间倒序 —— 对齐官方 Background tasks 面板的两区排序。
+  // 分区:running 中长驻服务(backgroundCommandKind === 'service')排最前,同层按启动
+  // (出现)顺序升序;终态(completed/failed/stopped)按完成时间倒序 —— 对齐 Claude Desktop Tasks Pane。
   const running = items
     .filter((it) => it.status === 'running')
-    .sort((a, b) => a.orderIndex - b.orderIndex);
+    .sort((a, b) => {
+      const aService = a.backgroundCommandKind === 'service' ? 0 : 1;
+      const bService = b.backgroundCommandKind === 'service' ? 0 : 1;
+      if (aService !== bService) return aService - bService;
+      return a.orderIndex - b.orderIndex;
+    });
   const completed = items.filter((it) => it.status !== 'running').sort(compareCompleted);
   return { running, completed };
+}
+
+function runningPaneGroupRank(item: SessionTaskItem): number {
+  if (item.backgroundCommandKind === 'service') return 0;
+  if (item.kind === 'bash') return 1;
+  return 2;
+}
+
+/**
+ * Tasks Pane `Running` 分区排序(对齐 Claude Desktop `NP`):
+ * 1) `service` 开发/预览服务器置顶;
+ * 2) 运行中 `bash` 命令次之;
+ * 3) `agent` 子代理与 `workflow` 随后,组内保持出现顺序。
+ */
+export function sortRunningTasksForPane(items: readonly SessionTaskItem[]): SessionTaskItem[] {
+  return [...items].sort((a, b) => {
+    const rankDiff = runningPaneGroupRank(a) - runningPaneGroupRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return a.orderIndex - b.orderIndex;
+  });
 }

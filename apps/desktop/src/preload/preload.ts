@@ -7217,6 +7217,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       taskId: string,
     ): Promise<import('../shared/workflow-progress').WorkflowProgress | null> =>
       ipcRenderer.invoke('maker:get-workflow-progress', sessionId, taskId),
+    getAntigravitySubagents: (
+      sessionId: string,
+      focusId?: string | null,
+    ): Promise<import('../shared/antigravityChildWork').AntigravitySessionSubagentsResult | null> =>
+      ipcRenderer.invoke('maker:get-antigravity-subagents', sessionId, focusId ?? null),
     readBackgroundTaskOutputTail: (
       sessionId: string,
       taskId: string,

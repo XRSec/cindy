@@ -143,6 +143,12 @@ export const MAKER_INVOKE = {
    */
   GET_WORKFLOW_PROGRESS: 'maker:get-workflow-progress',
   /**
+   * 读取本机 Antigravity 会话在 `.system_generated` 下的子代理历史与实时执行步骤(只读)。
+   * 入参 (sessionId, focusId?);focusId 缺省时返回列表级轻量摘要,传入 childConversationId
+   * 或 toolUseId 时返回单个子代理完整详情(含 prompt / steps / finalReport)。
+   */
+  GET_ANTIGRAVITY_SUBAGENTS: 'maker:get-antigravity-subagents',
+  /**
    * 读取后台命令(local_bash 任务)输出文件的末尾一段 + mtime,供任务卡展开区显示
    * 「最近输出」,让用户确认任务仍在推进。只读;入参 (sessionId, taskId),输出路径由主进程
    * 从该会话仍在运行的后台任务登记中取,调用方不能传路径。任务已终态 / SSH 远程工作区

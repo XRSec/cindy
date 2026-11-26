@@ -3,17 +3,23 @@ import {
   applyAgentTaskUpdateEvent,
   buildAgentTaskCardModel,
   buildSubagentRunStatusIndex,
+  buildSubagentRunSummaryIndex,
+  cleanSubagentPreviewText,
   deriveAgentTaskStatus,
+  extractTaskBriefFallbackTitle,
   findAgentTaskUpdate,
+  humanizeAntigravityStateDetail,
   isAgentTaskToolName,
   isClaudeSubagentToolName,
   isSubagentResultError,
   isSubagentSpawnToolName,
   lookupSubagentRunStatus,
+  lookupSubagentRunSummary,
   mergeAgentTaskUpdate,
   PI_SUBAGENT_TOOL_NAME,
   normalizeAgentTaskUpdate,
   normalizeWorkflowProgressEntries,
+  stripSubagentMarkup,
   subagentSpawnResultIndicatesRunning,
   type AgentTaskUpdate,
   type WorkflowProgressEntry,
@@ -916,6 +922,77 @@ describe('Antigravity subagent & background task support (AC-06 / AC-07)', () =>
       title: 'Verifier',
       description: 'Run tests',
       summary: 'All 42 unit tests passed.',
+    });
+  });
+
+  it('keeps Antigravity invoke_subagent running across bare "done" ACP ack and strips <specialist_handback> markup', () => {
+    const childUuid = '33333333-4444-5555-8666-777777777777';
+    expect(subagentSpawnResultIndicatesRunning('invoke_subagent', 'done')).toBe(true);
+    expect(
+      deriveAgentTaskStatus('running', 'done', {
+        resultIsLaunchReceipt: subagentSpawnResultIndicatesRunning('invoke_subagent', 'done'),
+      }),
+    ).toBe('running');
+
+    const card = buildAgentTaskCardModel({
+      toolName: 'invoke_subagent',
+      toolInput: {
+        Prompt: '# TASK BRIEF: MS-C Live UX Polish -> moCode\nTarget Repo: `/Users/xr/cindy`\nDo work.',
+      },
+      result: 'done',
+      update: {
+        provider: 'antigravity',
+        taskId: childUuid,
+        parentToolUseId: 'call-sub-done',
+        status: 'running',
+      },
+    });
+    expect(card).toMatchObject({
+      status: 'running',
+      provider: 'antigravity',
+      title: 'MS-C Live UX Polish',
+      subagentType: 'moCode',
+    });
+    expect(card.summary).toBeUndefined();
+
+    expect(extractTaskBriefFallbackTitle('# TASK BRIEF: Audit t3code -> Explore\nBody')).toEqual({
+      title: 'Audit t3code',
+      subagentType: 'Explore',
+    });
+    expect(stripSubagentMarkup('done')).toBeUndefined();
+    expect(
+      stripSubagentMarkup('<specialist_handback>\n## Summary\nFixed Bug 1A.\n</specialist_handback>'),
+    ).toBe('## Summary\nFixed Bug 1A.');
+    expect(cleanSubagentPreviewText('### **Completed** `antigravity-agent.ts`')).toBe(
+      'Completed antigravity-agent.ts',
+    );
+    expect(humanizeAntigravityStateDetail('thinking')).toEqual({});
+    expect(
+      humanizeAntigravityStateDetail('read_file: Analyzed cindy/apps/desktop/src/index.ts'),
+    ).toEqual({
+      lastToolName: 'read_file',
+      summary: 'Analyzed cindy/apps/desktop/src/index.ts',
+    });
+
+    const summaryIndex = buildSubagentRunSummaryIndex([
+      {
+        id: childUuid,
+        parentToolUseId: 'call-sub-done',
+        status: 'completed',
+        title: 'MS-C Live UX Polish',
+        model: 'gemini-3.1-pro',
+        startedAt: 1_000,
+        usage: { durationMs: 42_000, totalTokens: 18_500, toolUses: 12 },
+        returnedResult: 'All checks passed.',
+      },
+    ]);
+    expect(lookupSubagentRunSummary(summaryIndex, 'call-sub-done', undefined)).toMatchObject({
+      title: 'MS-C Live UX Polish',
+      model: 'gemini-3.1-pro',
+      durationMs: 42_000,
+      totalTokens: 18_500,
+      toolUses: 12,
+      returnedResult: 'All checks passed.',
     });
   });
 });

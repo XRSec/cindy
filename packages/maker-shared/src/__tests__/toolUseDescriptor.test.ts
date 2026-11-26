@@ -9,6 +9,7 @@ import {
   sourcePathCandidatesFromDescriptor,
   piEditReplacements,
   truncateToolText,
+  unwrapMcpGatewayCall,
 } from '../toolUseDescriptor';
 
 describe('parseToolName', () => {
@@ -760,6 +761,147 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       tool: 'schedule',
       toolLabel: 'schedule · 30s',
       detail: 'Check build status',
+    });
+  });
+
+  it('unwraps MCP gateway calls (call_tool / run_tool / cindy_mcp_call_tool) and enriches list_tools / describe_tool', () => {
+    expect(parseToolName('mcp_cindy_helper_call_tool')).toEqual({
+      kind: 'mcp',
+      server: 'cindy_helper',
+      tool: 'call_tool',
+    });
+    expect(parseToolName('mcp_orca_worker_bridge_send_to_lead')).toEqual({
+      kind: 'mcp',
+      server: 'orca_worker_bridge',
+      tool: 'send_to_lead',
+    });
+
+    const unwrapped = unwrapMcpGatewayCall('mcp__cindy_helper__call_tool', {
+      name: 'get_capabilities',
+      args: JSON.stringify({ key: 'native.send_to_session' }),
+      toolSummary: 'Capabilities lookup',
+    });
+    expect(unwrapped).toEqual({
+      toolName: 'mcp:cindy_helper:get_capabilities',
+      server: 'cindy_helper',
+      tool: 'get_capabilities',
+      effectiveInput: { key: 'native.send_to_session' },
+      fallbackSummary: 'Capabilities lookup',
+      unwrappedFromGateway: true,
+    });
+
+    expect(
+      describeToolUse('mcp__cindy_helper__call_tool', {
+        name: 'get_capabilities',
+        args: { key: 'native.send_to_session' },
+        toolSummary: 'Capabilities lookup',
+      }),
+    ).toEqual({
+      kind: 'mcp',
+      toolName: 'mcp:cindy_helper:get_capabilities',
+      server: 'cindy_helper',
+      tool: 'get_capabilities',
+      serverLabel: 'cindy_helper',
+      toolLabel: 'get capabilities',
+      detail: 'native.send_to_session',
+    });
+
+    expect(
+      describeToolUse('mcp_cindy_helper_list_tools', {
+        category: 'session',
+        query: 'send_to_session',
+        toolSummary: 'List helper tools',
+      }),
+    ).toEqual({
+      kind: 'mcp',
+      toolName: 'mcp_cindy_helper_list_tools',
+      server: 'cindy_helper',
+      tool: 'list_tools',
+      serverLabel: 'cindy_helper',
+      toolLabel: 'list tools',
+      detail: 'session · send_to_session',
+    });
+
+    expect(
+      describeToolUse('mcp__cindy_docs__describe_tool', {
+        name: 'make_pptx',
+        toolSummary: 'Describe pptx tool',
+      }),
+    ).toEqual({
+      kind: 'mcp',
+      toolName: 'mcp__cindy_docs__describe_tool',
+      server: 'cindy_docs',
+      tool: 'describe_tool',
+      serverLabel: 'cindy_docs',
+      toolLabel: 'describe tool',
+      detail: 'make_pptx',
+    });
+
+    const docsRun = describeToolUse('mcp__cindy_docs__run_tool', {
+      name: 'make_pptx',
+      arguments: { outPath: 'documents/Deck.pptx', title: 'Q4 Deck' },
+    });
+    expect(docsRun).toMatchObject({
+      kind: 'mcp',
+      server: 'cindy_docs',
+      tool: 'make_pptx',
+      toolLabel: 'make pptx',
+      createdPath: 'documents/Deck.pptx',
+    });
+    expect(createdPathsFromDescriptor(docsRun)).toEqual(['documents/Deck.pptx']);
+  });
+
+  it('describes send_to_session and steer_session (direct and gateway-wrapped) with sessionHandoff metadata', () => {
+    const jumpDesc = describeToolUse('mcp__cindy_helper__call_tool', {
+      name: 'send_to_session',
+      args: {
+        target_session_id: 'sess-rea-1',
+        title: 'REA',
+        message: '## Audit Summary\n- **Pass**: All checks green\n- Next step: deploy',
+      },
+    });
+    expect(jumpDesc).toEqual({
+      kind: 'collab',
+      toolName: 'mcp:cindy_helper:send_to_session',
+      tool: 'send_to_session',
+      toolLabel: 'send to session · REA',
+      detail: 'Audit Summary Pass: All checks green Next step: deploy',
+      sessionHandoff: {
+        action: 'send_to_session',
+        mode: 'jump',
+        targetSessionId: 'sess-rea-1',
+        title: 'REA',
+        message: '## Audit Summary\n- **Pass**: All checks green\n- Next step: deploy',
+        messagePreview: 'Audit Summary Pass: All checks green Next step: deploy',
+      },
+    });
+
+    const createDesc = describeToolUse('cindy_mcp_call_tool', {
+      server: 'cindy_helper',
+      tool: 'call_tool',
+      args: {
+        name: 'send_to_session',
+        args: {
+          title: 'Follow-up QA',
+          device: 'mac-mini',
+          message: 'Run regression tests on main',
+        },
+      },
+    });
+    expect(createDesc).toEqual({
+      kind: 'collab',
+      toolName: 'mcp:cindy_helper:send_to_session',
+      tool: 'send_to_session',
+      toolLabel: 'send to session · Follow-up QA',
+      detail: 'Run regression tests on main',
+      sessionHandoff: {
+        action: 'send_to_session',
+        mode: 'create',
+        title: 'Follow-up QA',
+        device: 'mac-mini',
+        message: 'Run regression tests on main',
+        messagePreview: 'Run regression tests on main',
+      },
     });
   });
 });

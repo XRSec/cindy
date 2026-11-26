@@ -355,7 +355,7 @@ describe('sidebar nested namespace contract', () => {
   });
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
-      'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
+      'getTurnChangeSets', 'getWorkflowProgress', 'getAntigravitySubagents', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions',
     ]));
     expect(makerKeys).not.toContain('iosSimulator');

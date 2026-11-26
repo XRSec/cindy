@@ -1640,55 +1640,91 @@ describe('AntigravityAgent native Cindy contract', () => {
         toolCallId: 'sub-async',
         name: 'default_api:invoke_subagent',
         title: 'Run invoke_subagent',
-        rawInput: { Role: 'moCode', Prompt: 'Implement AC-06' },
+        rawInput: { Role: 'MS-C Specialist', TypeName: 'moCode', Prompt: 'Implement AC-06' },
         status: 'in_progress',
       });
       expect((await events.next()).value).toMatchObject({ type: 'tool_use', data: { toolName: 'invoke_subagent' } });
       expect((await events.next()).value).toMatchObject({
         type: 'agent_task_update',
-        data: { provider: 'antigravity', taskId: 'sub-async', parentToolUseId: 'sub-async', status: 'running' },
+        data: {
+          provider: 'antigravity',
+          taskId: 'sub-async',
+          parentToolUseId: 'sub-async',
+          status: 'running',
+          title: 'MS-C Specialist',
+          subagentType: 'moCode',
+        },
       });
+      // `agy acp` sends `content: []` and `rawOutput` as a plain string on invoke_subagent completion;
+      // raw `.jsonl` transcript URIs must NOT leak into `outputFile`.
       update({
         sessionUpdate: 'tool_call_update',
         toolCallId: 'sub-async',
         status: 'completed',
-        content: [{
-          type: 'content',
-          content: {
-            type: 'text',
-            text: `Created the following subagent:\nConversation ID: ${childUuid}\nLog: file:///tmp/brain/${childUuid}/transcript.jsonl\nThe subagent will send you a message when it has completed.`,
-          },
-        }],
+        content: [],
+        rawOutput: `Created the following subagent:\nConversation ID: ${childUuid}\nLog: file:///tmp/brain/${childUuid}/transcript.jsonl\nThe subagent will send you a message when it has completed.`,
       });
-      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
-      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
       expect((await events.next()).value).toMatchObject({
+        type: 'tool_result_full',
+        data: { toolUseId: 'sub-async', fullText: expect.stringContaining(childUuid) },
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+      const asyncLaunchUpdate = (await events.next()).value as { type: string; data: Record<string, unknown> };
+      expect(asyncLaunchUpdate).toMatchObject({
         type: 'agent_task_update',
         data: {
           provider: 'antigravity',
           taskId: childUuid,
           parentToolUseId: 'sub-async',
           status: 'running',
-          outputFile: `/tmp/brain/${childUuid}/transcript.jsonl`,
+          title: 'MS-C Specialist',
+          subagentType: 'moCode',
         },
       });
+      expect(asyncLaunchUpdate.data.outputFile).toBeUndefined();
 
-      // Second async subagent that will be killed via SUBAGENT_STATE_KILLED.
+      // A historical `all_stopped` restart notice older than `startedAt` must NOT kill newly spawned subagents.
+      emitNativeExit(
+        attachAntigravityExitMeta(
+          { taskId: '*', toolUseId: '' },
+          { eventKind: 'all_stopped', status: 'stopped', timestampMs: Date.now() - 60_000 },
+        ),
+      );
+      expect(handle.listBackgroundTasks?.()).toHaveLength(1);
+
+      // Second async subagent that receives bare `"done"` ack on ACP and correlates via native events.
       update({
         sessionUpdate: 'tool_call',
         toolCallId: 'sub-killed',
         name: 'invoke_subagent',
-        rawInput: { TypeName: 'Explorer', Task: 'Scan repo' },
+        rawInput: { Prompt: '# TASK BRIEF: Scan Repo -> Explore\nInspect targets.' },
         status: 'completed',
-        rawOutput: { conversationId: killedUuid, logAbsoluteUri: `file:///tmp/${killedUuid}.log` },
+        rawOutput: 'done',
       });
       expect((await events.next()).value).toMatchObject({ type: 'tool_use' });
-      expect((await events.next()).value).toMatchObject({ type: 'agent_task_update', data: { status: 'running' } });
-      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
-      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
       expect((await events.next()).value).toMatchObject({
         type: 'agent_task_update',
-        data: { taskId: killedUuid, parentToolUseId: 'sub-killed', status: 'running' },
+        data: { status: 'running', title: 'Scan Repo', subagentType: 'Explore' },
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+
+      // Native descriptor binds killedUuid to sub-killed.
+      emitNativeExit(
+        attachAntigravityExitMeta(
+          { taskId: killedUuid, toolUseId: 'sub-killed' },
+          {
+            eventKind: 'subagent_state',
+            childConversationId: killedUuid,
+            alive: true,
+            title: 'Repo Scanner',
+            subagentType: 'Explore',
+          },
+        ),
+      );
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: { taskId: killedUuid, parentToolUseId: 'sub-killed', status: 'running', subagentType: 'Explore' },
       });
 
       // End parent turn; both async subagents remain in listBackgroundTasks().
@@ -1700,19 +1736,20 @@ describe('AntigravityAgent native Cindy contract', () => {
           taskId: childUuid,
           toolUseId: 'sub-async',
           taskType: 'local_agent',
-          title: 'moCode',
-          outputFile: `/tmp/brain/${childUuid}/transcript.jsonl`,
+          title: 'MS-C Specialist',
+          subagentType: 'moCode',
         }),
         expect.objectContaining({
           provider: 'antigravity',
           taskId: killedUuid,
           toolUseId: 'sub-killed',
           taskType: 'local_agent',
-          title: 'Explorer',
+          title: 'Scan Repo',
+          subagentType: 'Explore',
         }),
       ]);
 
-      // Reactive Wakeup completion message from childUuid.
+      // Reactive Wakeup completion message from childUuid strips `<specialist_handback>` wrapper tags.
       emitNativeExit(
         attachAntigravityExitMeta(
           { taskId: childUuid, toolUseId: 'sub-async' },
@@ -1720,7 +1757,7 @@ describe('AntigravityAgent native Cindy contract', () => {
             eventKind: 'subagent_exit',
             childConversationId: childUuid,
             status: 'completed',
-            summary: 'Implemented and verified.',
+            summary: '<specialist_handback>\nImplemented and verified.\n</specialist_handback>',
             lastToolName: 'edit_file',
             usage: { totalTokens: 4200, toolUses: 5 },
           },
@@ -1926,6 +1963,92 @@ describe('AntigravityAgent native Cindy contract', () => {
     } finally {
       await handle.close();
       vi.useRealTimers();
+    }
+  });
+
+  it('extracts structured MCP rawOutput envelopes and retains output across in_progress -> completed frames', async () => {
+    const h = setup(false, true);
+    await h.session.close();
+    const { agent } = makeAgent(h);
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'ask',
+    });
+    const update = (data: AcpRecord) =>
+      h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: data } });
+    try {
+      const events = handle.events()[Symbol.asyncIterator]();
+      await handle.send({ type: 'user', content: 'send to REA' });
+      expect((await events.next()).value).toMatchObject({ type: 'status' });
+
+      // 1) MCP CallToolResult `{ content: [{ type: 'text', text }] }` arriving on `in_progress`
+      //    and omitted/empty `{}` on final `completed` frame must NOT lose the JSON receipt!
+      const receiptJson = JSON.stringify({
+        ok: true,
+        target_session_id: 'sess-rea',
+        target_title: 'REA',
+        wake_kind: 'queued',
+      });
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp-send-1',
+        name: 'mcp_cindy_helper_call_tool',
+        title: 'Call helper tool',
+        rawInput: {
+          name: 'send_to_session',
+          args: { target_session_id: 'sess-rea', message: 'Hello REA' },
+          toolSummary: 'Send message to REA',
+        },
+        status: 'in_progress',
+        rawOutput: { content: [{ type: 'text', text: receiptJson }] },
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'tool_use',
+        data: { toolUseId: 'mcp-send-1' },
+      });
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'mcp-send-1',
+        status: 'completed',
+        content: [],
+        rawOutput: {},
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'tool_result_full',
+        data: { toolUseId: 'mcp-send-1', fullText: receiptJson, isError: false },
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'tool_result',
+        data: { toolUseIds: ['mcp-send-1'] },
+      });
+
+      // 2) Plain structured object `rawOutput` without `.output` / `.content` serializes as JSON.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp-cap-1',
+        name: 'mcp_cindy_helper_call_tool',
+        title: 'Get capabilities',
+        rawInput: { name: 'get_capabilities', args: { key: 'native.send_to_session' } },
+        status: 'completed',
+        content: [],
+        rawOutput: { ok: true, enabled: true, scope: 'session' },
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'tool_use',
+        data: { toolUseId: 'mcp-cap-1' },
+      });
+      const capFull = (await events.next()).value as { type: string; data: { fullText: string } };
+      expect(capFull.type).toBe('tool_result_full');
+      expect(JSON.parse(capFull.data.fullText)).toEqual({
+        ok: true,
+        enabled: true,
+        scope: 'session',
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+    } finally {
+      await handle.close();
     }
   });
 

@@ -1,64 +1,147 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Folder, MessageSquare, Search } from 'lucide-react';
+import {
+  Archive,
+  Folder,
+  MessageSquare,
+  MessageSquarePlus,
+  Plus,
+  Search,
+  Send,
+  Settings,
+  X,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 
-import { Button } from '@/components/ui/button';
-import { useAppShortcut } from '@/hooks/useAppShortcut';
-import { isAppInteractionLocked } from '@/lib/appInteractionLock';
-import { useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
 import {
-  remoteProjectsStore,
-  useRemoteProjectSessions,
-} from '@/features/device-link/remoteProjectsStore';
-import {
-  MACHINE_ALL,
-  MACHINE_LOCAL,
-  setSelectedMachineIdTransient,
-} from '@/features/device-link/selectedMachineStore';
+  CHAT_COLOR_TRANSITION_CLASS,
+  CHAT_FOCUS_CLASS,
+} from '@/components/chat/chatChrome';
+import { Spinner } from '@/components/ui/spinner';
+import { Tip } from '@/components/ui/tooltip';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   isDataOwnerPushCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import {
+  remoteProjectsStore,
+  useRemoteProjectSessions,
+} from '@/features/device-link/remoteProjectsStore';
+import {
+  getRemoteSessionActivity,
+  isRemoteSessionActivityActive,
+  useRemoteSessionActivityRevision,
+} from '@/features/device-link/remoteSessionActivityStore';
+import {
+  MACHINE_ALL,
+  MACHINE_LOCAL,
+  setSelectedMachineIdTransient,
+} from '@/features/device-link/selectedMachineStore';
+import { useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
+import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { isAppInteractionLocked } from '@/lib/appInteractionLock';
+import type { Session } from '@/lib/ccAgent.types';
+import { plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import {
   resolveConversationSearchOrigins,
   searchDevicesFromSwitcher,
 } from '@/lib/conversationSearchFanout';
 import { searchConversations } from '@/lib/conversationSearchService';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { readQuickSwitcherCatalog } from '@/lib/quickSwitcherService';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
-import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { onPatch, onRefresh } from '@/lib/sessionsBus';
-import type { Session } from '@/lib/ccAgent.types';
-import type { ConversationSearchResultItem } from '../../../shared/conversationSearch';
-import type { QuickSwitcherCatalogPage } from '../../../shared/quickSwitcher';
-import { patchDraft } from '@/state/newMakerDraft';
-import { extractIpcError } from '@/utils/ipcError';
+import {
+  getLastCreatedTaskWorkspace,
+  rememberCreatedTaskWorkspace,
+} from '@/state/lastCreatedTaskWorkspace';
+import { patchDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 import {
   clearQuickSwitcherFocus,
   clearQuickSwitcherFocusOutsideRoute,
   patchQuickSwitcherFocusSession,
   requestQuickSwitcherFocus,
 } from '@/state/quickSwitcherFocus';
-import { useProjectAliases } from './hooks/useProjectAliases';
+import { extractIpcError } from '@/utils/ipcError';
+import type { ConversationSearchResultItem } from '../../../shared/conversationSearch';
+import type { QuickSwitcherCatalogPage } from '../../../shared/quickSwitcher';
 import { useHiddenProjects } from './hooks/useHiddenProjects';
-import { isProjectHidden } from './lib/sidebarProjectVisibility';
+import { useProjectAliases } from './hooks/useProjectAliases';
 import {
   projectIdentityKey,
   projectIdentityKeyForSession,
   projectKeyComparisonKey,
 } from './lib/projectGrouping';
 import {
+  buildEmptyQueryResults,
   catalogSessionForGrouping,
+  clearQuickSwitcherDraft,
+  consumeQuickSwitcherPrefix,
   projectSwitchTarget,
+  QUICK_SWITCHER_TABS,
   quickSwitcherProjects,
-  recentQuickSwitcherResults,
+  quickSwitcherSessionKey,
+  quickSwitcherTimeBucket,
+  readQuickSwitcherDraft,
+  saveQuickSwitcherDraft,
   searchQuickSwitcher,
+  splitHighlightedByIndices,
+  splitHighlightedSnippet,
+  type HighlightSegment,
+  type QuickSwitcherActionDefinition,
+  type QuickSwitcherComposeTarget,
+  type QuickSwitcherFilterPill,
+  type QuickSwitcherMode,
   type QuickSwitcherResult,
+  type QuickSwitcherSectionId,
+  type QuickSwitcherTab,
 } from './lib/quickSwitcher';
+import { isProjectHidden } from './lib/sidebarProjectVisibility';
+
+const subscribeNever = () => () => {};
+const emptyRunningMap = new Map<string, { isRunning?: boolean }>();
+
+function subscribeRunningSessions(listener: () => void): () => void {
+  return makerChatStore?.subscribeAll ? makerChatStore.subscribeAll(listener) : subscribeNever();
+}
+
+function readRunningSessionsSnapshot(): ReadonlyMap<string, { isRunning?: boolean }> {
+  return makerChatStore?.getRunningSnapshot ? makerChatStore.getRunningSnapshot() : emptyRunningMap;
+}
+
+function HighlightedText({
+  segments,
+  baseClassName,
+  matchClassName,
+}: {
+  segments: readonly HighlightSegment[];
+  baseClassName: string;
+  matchClassName: string;
+}) {
+  return (
+    <>
+      {segments.map((segment, index) => (
+        <span key={index} className={segment.match ? matchClassName : baseClassName}>
+          {segment.text}
+        </span>
+      ))}
+    </>
+  );
+}
 
 /** Main-window entry; its directory and query state are independent of sidebar search. */
 export function QuickSwitcher({ revealSidebar }: { revealSidebar: () => void }) {
@@ -139,25 +222,78 @@ function QuickSwitcherBody({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const input = useRef<HTMLInputElement>(null);
-  const priorFocus = useRef(document.activeElement);
+  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const priorFocusRef = useRef<WeakRef<HTMLElement> | null>(
+    document.activeElement instanceof HTMLElement && typeof WeakRef !== 'undefined'
+      ? new WeakRef(document.activeElement)
+      : null,
+  );
   const selectedOnClose = useRef(false);
   const composing = useRef(false);
   const generation = useRef(0);
   const selectionGeneration = useRef(0);
   const contentSearchGeneration = useRef(0);
   const alive = useRef(true);
+  const byPointerRef = useRef(false);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+
   const [owner] = useState(getDataOwnerGeneration);
-  const [query, setQuery] = useState('');
+  const ownerId = owner.dataOwnerId;
+  const [initialDraft] = useState(() => readQuickSwitcherDraft(ownerId));
+
+  const [mode, setMode] = useState<QuickSwitcherMode>(initialDraft?.mode ?? 'search');
+  const [tab, setTab] = useState<QuickSwitcherTab>(initialDraft?.tab ?? 'all');
+  const [pills, setPills] = useState<QuickSwitcherFilterPill[]>(initialDraft?.pills ?? []);
+  const [query, setQuery] = useState(initialDraft?.query ?? '');
+  const [committedQuery, setCommittedQuery] = useState(initialDraft?.query ?? '');
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
+
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // Keyboard events can arrive before React paints the preceding selection.
   // Event handlers consume this synchronous cursor; state renders the same key.
   const selectedKeyRef = useRef<string | null>(null);
-  const queryRef = useRef('');
+  const queryRef = useRef(initialDraft?.query ?? '');
+  const modeRef = useRef<QuickSwitcherMode>(initialDraft?.mode ?? 'search');
+  const tabRef = useRef<QuickSwitcherTab>(initialDraft?.tab ?? 'all');
+  const pillsRef = useRef<QuickSwitcherFilterPill[]>(initialDraft?.pills ?? []);
+  modeRef.current = mode;
+  tabRef.current = tab;
+  pillsRef.current = pills;
+
   const chooseKey = useCallback((key: string | null) => {
     selectedKeyRef.current = key;
     setSelectedKey(key);
   }, []);
+
+  const focusInput = useCallback(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  // Persist draft with 10-minute TTL per owner while open, unless closed by executing a target.
+  useEffect(
+    () => () => {
+      if (!selectedOnClose.current && isDataOwnerGenerationCurrent(owner)) {
+        saveQuickSwitcherDraft(ownerId, {
+          query: queryRef.current,
+          mode: modeRef.current,
+          tab: tabRef.current,
+          pills: pillsRef.current,
+        });
+      }
+    },
+    [owner, ownerId],
+  );
+
+  // Auto-resize textarea in Compose mode (1–3 rows up to max-h-24).
+  useLayoutEffect(() => {
+    if (mode !== 'compose') return;
+    const el = inputRef.current;
+    if (el instanceof HTMLTextAreaElement) {
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
+    }
+  }, [mode, query]);
+
   const [catalog, setCatalog] = useState<Session[]>([]);
   const [recent, setRecent] = useState<
     Array<{ path: string; lastUsedAt: string; exists: boolean }>
@@ -166,11 +302,13 @@ function QuickSwitcherBody({
     query: string;
     items: ConversationSearchResultItem[];
   } | null>(null);
+  const [deepSearchSpinner, setDeepSearchSpinner] = useState(false);
   const [incomplete, setIncomplete] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const openingRef = useRef(false);
+
   const devices = useSwitcherDevices();
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
@@ -182,6 +320,12 @@ function QuickSwitcherBody({
   const { hiddenProjectKeys } = useHiddenProjects();
   const hiddenRef = useRef(hiddenProjectKeys);
   hiddenRef.current = hiddenProjectKeys;
+  const localRunningSnapshot = useSyncExternalStore(
+    subscribeRunningSessions,
+    readRunningSessionsSnapshot,
+    readRunningSessionsSnapshot,
+  );
+  const remoteActivityRevision = useRemoteSessionActivityRevision();
   const platform = window.electronAPI.platform;
   const deviceSignature = JSON.stringify(devices);
   const unnamedLabel = t('ccAgent.common.unnamedSession');
@@ -189,6 +333,18 @@ function QuickSwitcherBody({
   useEffect(() => {
     alive.current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const enrichFromKnown = (row: Session): Session => {
+      const sourceList = row.deviceLinkDeviceId ? knownRef.current.remote : knownRef.current.local;
+      const existing = sourceList.find(
+        (item) => item.id === row.id && item.deviceLinkDeviceId === row.deviceLinkDeviceId,
+      );
+      if (!existing) return row;
+      return {
+        ...row,
+        worktreePath: existing.worktreePath ?? row.worktreePath,
+        summary: existing.summary ?? row.summary,
+      };
+    };
     const refresh = async () => {
       const revision = ++generation.current;
       const current = () =>
@@ -199,7 +355,7 @@ function QuickSwitcherBody({
         current,
       )
         .then((rows) => ({
-          rows: rows?.map(catalogSessionForGrouping) ?? [],
+          rows: rows?.map((row) => enrichFromKnown(catalogSessionForGrouping(row))) ?? [],
           complete: rows !== null,
         }))
         .catch(() => ({ rows: knownRef.current.local, complete: false }));
@@ -220,11 +376,13 @@ function QuickSwitcherBody({
             return {
               rows:
                 rows?.map((row) =>
-                  catalogSessionForGrouping({
-                    ...row,
-                    deviceLinkDeviceId: device.deviceId,
-                    deviceLinkDeviceName: device.name,
-                  }),
+                  enrichFromKnown(
+                    catalogSessionForGrouping({
+                      ...row,
+                      deviceLinkDeviceId: device.deviceId,
+                      deviceLinkDeviceName: device.name,
+                    }),
+                  ),
                 ) ?? [],
               complete: rows !== null,
             };
@@ -265,7 +423,7 @@ function QuickSwitcherBody({
       ]);
     };
     const scheduleRefresh = () => {
-      ++generation.current; // stale reads lose authority immediately, before the debounce.
+      ++generation.current;
       clearTimeout(timer);
       timer = setTimeout(() => void refresh(), 150);
     };
@@ -289,8 +447,6 @@ function QuickSwitcherBody({
         ('updatedAt' in patch || 'lastActivityAt' in patch) &&
         isDataOwnerGenerationCurrent(owner)
       ) {
-        // Streaming activity does not require rereading every title. Keep the
-        // visible activity field fresh without merging any message payload.
         setCatalog((rows) =>
           rows.map((row) =>
             row.id === id && row.deviceLinkDeviceId === deviceId
@@ -314,8 +470,6 @@ function QuickSwitcherBody({
         if (isDataOwnerPushCurrent(stamp)) metadataChanged(sessionId, patch);
       },
     );
-    // Reuse the existing sessions subscription; opening this panel does not
-    // subscribe to new devices or broaden remote permissions.
     const offRemote = window.electronAPI.deviceLink?.onRemotePush?.((push, stamp) => {
       if (
         !isDeviceLinkRemotePushCurrent(push, stamp) ||
@@ -351,18 +505,32 @@ function QuickSwitcherBody({
     };
   }, [deviceSignature, owner]);
 
-  // Supplement instant title/project matching with debounced full-text message search.
-  const trimmedQuery = query.trim();
+  const trimmedCommittedQuery = committedQuery.trim();
+  const isCommandOnly = pills.some((pill) => pill.kind === 'command');
+
+  // Supplement instant title/project matching with debounced full-text message search + 150ms-delayed Spinner.
   useEffect(() => {
-    if (!trimmedQuery || !window.electronAPI.localDb.conversations?.search) {
+    if (
+      mode !== 'search' ||
+      isCommandOnly ||
+      !trimmedCommittedQuery ||
+      !window.electronAPI.localDb.conversations?.search
+    ) {
       setContentMatchState(null);
+      setDeepSearchSpinner(false);
       return;
     }
     const seq = ++contentSearchGeneration.current;
+    let spinnerTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
+      spinnerTimer = setTimeout(() => {
+        if (alive.current && contentSearchGeneration.current === seq) {
+          setDeepSearchSpinner(true);
+        }
+      }, 150);
       void searchConversations(
         {
-          query: trimmedQuery,
+          query: trimmedCommittedQuery,
           limit: 24,
           semanticMode: 'keyword',
           filters: { status: 'all' },
@@ -383,10 +551,14 @@ function QuickSwitcherBody({
             !isDataOwnerGenerationCurrent(owner)
           )
             return;
-          setContentMatchState({ query: trimmedQuery, items: response.results });
+          clearTimeout(spinnerTimer);
+          setDeepSearchSpinner(false);
+          setContentMatchState({ query: trimmedCommittedQuery, items: response.results });
         })
         .catch(() => {
           if (alive.current && contentSearchGeneration.current === seq) {
+            clearTimeout(spinnerTimer);
+            setDeepSearchSpinner(false);
             setContentMatchState(null);
           }
         });
@@ -394,8 +566,10 @@ function QuickSwitcherBody({
     return () => {
       ++contentSearchGeneration.current;
       clearTimeout(timer);
+      clearTimeout(spinnerTimer);
+      setDeepSearchSpinner(false);
     };
-  }, [trimmedQuery, deviceSignature, owner, unnamedLabel]);
+  }, [mode, isCommandOnly, trimmedCommittedQuery, deviceSignature, owner, unnamedLabel]);
 
   const visibleCatalog = useMemo(
     () =>
@@ -410,53 +584,337 @@ function QuickSwitcherBody({
     () => quickSwitcherProjects(visibleCatalog, aliases, recent, platform),
     [visibleCatalog, aliases, recent, platform],
   );
+
+  // Exclude the currently open route's session from organic switch rows (Claude Desktop `Wv` deduplication).
+  const currentSessionKey = useMemo(() => {
+    const currentId = /^\/cc-agent\/(?:files\/)?([^/]+)$/.exec(location.pathname)?.[1];
+    if (!currentId || currentId === 'new') return null;
+    return `${remoteProjectsStore.getSessionDeviceId(currentId) ?? 'local'}:${currentId}`;
+  }, [location.pathname]);
+
+  const runningKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const session of visibleCatalog) {
+      if (session.deviceLinkDeviceId) {
+        if (
+          isRemoteSessionActivityActive(
+            getRemoteSessionActivity(session.id, session.deviceLinkDeviceId),
+          )
+        ) {
+          keys.add(quickSwitcherSessionKey(session));
+        }
+      } else if (localRunningSnapshot.get(session.id)?.isRunning) {
+        keys.add(quickSwitcherSessionKey(session));
+      }
+    }
+    return keys;
+    // remoteActivityRevision represents updates inside getRemoteSessionActivity.
+  }, [visibleCatalog, localRunningSnapshot, remoteActivityRevision]);
+
+  const quickActions = useMemo<QuickSwitcherActionDefinition[]>(
+    () => [
+      {
+        id: 'new-chat',
+        title: t('ccAgent.quickSwitcher.actions.newChat'),
+        subtitle: t('ccAgent.quickSwitcher.actions.newChatSubtitle'),
+        keywords: ['new', 'chat', 'task', 'create', '新建', '对话', '任务'],
+      },
+      {
+        id: 'new-dialogue',
+        title: t('ccAgent.quickSwitcher.actions.newDialogue'),
+        subtitle: t('ccAgent.quickSwitcher.actions.newDialogueSubtitle'),
+        keywords: ['standalone', 'dialogue', 'chat', '纯对话', '无项目'],
+      },
+      {
+        id: 'open-settings',
+        title: t('ccAgent.quickSwitcher.actions.openSettings'),
+        subtitle: t('ccAgent.quickSwitcher.actions.openSettingsSubtitle'),
+        keywords: ['settings', 'preferences', 'shortcuts', '设置', '偏好', '快捷键'],
+      },
+    ],
+    [t],
+  );
+
+  const composeTargets = useMemo<QuickSwitcherComposeTarget[]>(() => {
+    const currentSession = currentSessionKey
+      ? visibleCatalog.find((s) => quickSwitcherSessionKey(s) === currentSessionKey)
+      : null;
+    const currentProject = currentSession
+      ? projects.find(
+          (p) =>
+            p.projectKey === projectIdentityKeyForSession(currentSession) &&
+            !isProjectHidden(p.projectKey, hiddenProjectKeys, platform),
+        )
+      : null;
+    const lastWorkspace = getLastCreatedTaskWorkspace(ownerId);
+    const savedProject =
+      !currentProject && lastWorkspace?.workingDir
+        ? projects.find(
+            (p) =>
+              p.workingDir === lastWorkspace.workingDir &&
+              (p.deviceLinkDeviceId ?? null) === (lastWorkspace.deviceId ?? null) &&
+              (p.remoteHostId ?? null) === (lastWorkspace.remoteHostId ?? null) &&
+              !isProjectHidden(p.projectKey, hiddenProjectKeys, platform),
+          ) ?? {
+            displayName:
+              lastWorkspace.workingDir.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) ??
+              lastWorkspace.workingDir,
+            workingDir: lastWorkspace.workingDir,
+            remoteHostId: lastWorkspace.remoteHostId,
+            deviceLinkDeviceId: lastWorkspace.deviceId,
+            deviceLinkDeviceName: lastWorkspace.deviceName,
+          }
+        : null;
+    const fallbackProject =
+      currentProject ??
+      savedProject ??
+      projects.find((p) => !isProjectHidden(p.projectKey, hiddenProjectKeys, platform)) ??
+      null;
+
+    const list: QuickSwitcherComposeTarget[] = [
+      {
+        id: 'compose-new-chat',
+        title: t('ccAgent.quickSwitcher.compose.newChat'),
+        subtitle: t('ccAgent.quickSwitcher.compose.newChatSubtitle'),
+        workspace: {
+          workingDir: null,
+          remoteHostId: null,
+          deviceLinkDeviceId: null,
+          deviceLinkDeviceName: null,
+          explicitNoProject: false,
+        },
+      },
+    ];
+    if (fallbackProject?.workingDir) {
+      list.push({
+        id: 'compose-in-project',
+        title: t('ccAgent.quickSwitcher.compose.inProject', {
+          project: fallbackProject.displayName,
+        }),
+        subtitle: t('ccAgent.quickSwitcher.compose.inProjectSubtitle', {
+          path: fallbackProject.workingDir,
+        }),
+        workspace: {
+          workingDir: fallbackProject.workingDir,
+          remoteHostId: fallbackProject.deviceLinkDeviceId
+            ? null
+            : (fallbackProject.remoteHostId ?? null),
+          deviceLinkDeviceId: fallbackProject.deviceLinkDeviceId ?? null,
+          deviceLinkDeviceName: fallbackProject.deviceLinkDeviceName ?? null,
+          explicitNoProject: false,
+        },
+      });
+    }
+    list.push({
+      id: 'compose-dialogue',
+      title: t('ccAgent.quickSwitcher.compose.newDialogue'),
+      subtitle: t('ccAgent.quickSwitcher.compose.newDialogueSubtitle'),
+      workspace: {
+        workingDir: null,
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        deviceLinkDeviceName: null,
+        explicitNoProject: true,
+      },
+    });
+    return list;
+  }, [currentSessionKey, visibleCatalog, projects, hiddenProjectKeys, platform, ownerId, t]);
+
+  const effectiveTab: QuickSwitcherTab = useMemo(() => {
+    const typePill = pills.find(
+      (p): p is Extract<QuickSwitcherFilterPill, { kind: 'type' }> => p.kind === 'type',
+    );
+    return typePill ? typePill.value : tab;
+  }, [tab, pills]);
+
   const { results, total } = useMemo(() => {
-    if (!trimmedQuery) {
-      const recentItems = recentQuickSwitcherResults({
+    if (mode === 'compose') {
+      const items: QuickSwitcherResult[] = composeTargets.map((target) => ({
+        kind: 'compose-target',
+        key: `compose:${target.id}`,
+        title: target.title,
+        score: 0,
+        exact: false,
+        activity: 0,
+        section: 'compose',
+        target,
+      }));
+      return { results: items, total: items.length };
+    }
+    if (!trimmedCommittedQuery) {
+      const emptyItems = buildEmptyQueryResults({
         sessions: visibleCatalog,
         projects,
         hiddenProjectKeys,
         platform,
         unnamedLabel,
+        runningKeys,
+        currentSessionKey,
+        tab,
+        pills,
+        actions: quickActions,
       });
-      return { results: recentItems, total: recentItems.length };
+      return { results: emptyItems, total: emptyItems.length };
     }
     return searchQuickSwitcher({
-      query,
+      query: committedQuery,
       sessions: visibleCatalog,
       projects,
       hiddenProjectKeys,
       platform,
       unnamedLabel,
       contentResults:
-        contentMatchState?.query === trimmedQuery ? contentMatchState.items : undefined,
+        contentMatchState?.query === trimmedCommittedQuery
+          ? contentMatchState.items
+          : undefined,
+      runningKeys,
+      currentSessionKey,
+      tab,
+      pills,
+      actions: quickActions,
+      archivedExpanded,
     });
   }, [
-    trimmedQuery,
-    query,
+    mode,
+    composeTargets,
+    trimmedCommittedQuery,
+    committedQuery,
     visibleCatalog,
     projects,
     hiddenProjectKeys,
     platform,
     unnamedLabel,
+    runningKeys,
+    currentSessionKey,
+    tab,
+    pills,
+    quickActions,
     contentMatchState,
+    archivedExpanded,
   ]);
+
   const active =
     results.find((result) => result.key === selectedKey) ??
     (selectedKey === null ? results[0] : undefined);
+
   useEffect(() => {
     // A passive default must not overwrite a newer query or keyboard choice.
-    if (queryRef.current === query && selectedKeyRef.current === null && results[0])
+    if (queryRef.current === query && selectedKeyRef.current === null && results[0]) {
+      byPointerRef.current = false;
       chooseKey(results[0].key);
+    }
   }, [chooseKey, query, results, selectedKey]);
+
   const listId = useId();
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   useEffect(() => {
-    if (active) rowRefs.current.get(active.key)?.scrollIntoView({ block: 'nearest' });
-  }, [active?.key]);
+    if (active && !byPointerRef.current) {
+      rowRefs.current.get(active.key)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [active]);
+
+  const clearAllInput = useCallback(() => {
+    ++selectionGeneration.current;
+    queryRef.current = '';
+    setQuery('');
+    setCommittedQuery('');
+    setPills([]);
+    setArchivedExpanded(false);
+    clearQuickSwitcherDraft(ownerId);
+    byPointerRef.current = false;
+    chooseKey(null);
+    setError(null);
+    focusInput();
+  }, [chooseKey, focusInput, ownerId]);
+
+  const switchMode = useCallback(
+    (nextMode: QuickSwitcherMode) => {
+      ++selectionGeneration.current;
+      if (nextMode === 'search') {
+        const folded = queryRef.current.replace(/\r?\n+/g, ' ');
+        queryRef.current = folded;
+        setQuery(folded);
+        setCommittedQuery(folded);
+      }
+      setMode(nextMode);
+      byPointerRef.current = false;
+      chooseKey(null);
+      setError(null);
+      queueMicrotask(() => {
+        const el = document.getElementById('quick-switcher-input');
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        }
+      });
+    },
+    [chooseKey],
+  );
 
   async function select(result: QuickSwitcherResult) {
+    if (result.kind === 'archived-toggle') {
+      setArchivedExpanded(true);
+      byPointerRef.current = false;
+      chooseKey(null);
+      focusInput();
+      return;
+    }
+
     if (openingRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+
+    if (result.kind === 'action') {
+      selectedOnClose.current = true;
+      clearQuickSwitcherDraft(ownerId);
+      if (result.action.id === 'open-settings') {
+        close();
+        navigate('/settings');
+        return;
+      }
+      if (result.action.id === 'new-dialogue') {
+        resetDraftWorkspaceTargets?.({ explicitNoProject: true });
+      }
+      revealSidebar();
+      close();
+      navigate('/cc-agent/new');
+      return;
+    }
+
+    if (result.kind === 'compose-target') {
+      const promptText = queryRef.current.trim();
+      selectedOnClose.current = true;
+      clearQuickSwitcherDraft(ownerId);
+      if (promptText) {
+        saveDraft(NEW_MAKER_DRAFT_KEY, {
+          text: plainTextToTiptapDoc(promptText),
+          attachments: [],
+          focusAtEnd: true,
+        });
+      }
+      const { workspace } = result.target;
+      if (workspace.explicitNoProject) {
+        resetDraftWorkspaceTargets?.({ explicitNoProject: true });
+      } else if (workspace.workingDir) {
+        patchDraft({
+          workingDir: workspace.workingDir,
+          remoteHostId: workspace.remoteHostId,
+          deviceLinkDeviceId: workspace.deviceLinkDeviceId,
+          deviceLinkDeviceName: workspace.deviceLinkDeviceName,
+        });
+        rememberCreatedTaskWorkspace(ownerId, {
+          deviceId: workspace.deviceLinkDeviceId,
+          deviceName: workspace.deviceLinkDeviceName,
+          remoteHostId: workspace.remoteHostId,
+          workingDir: workspace.workingDir,
+        });
+        setSelectedMachineIdTransient([workspace.deviceLinkDeviceId ?? MACHINE_LOCAL]);
+      }
+      revealSidebar();
+      close();
+      navigate('/cc-agent/new');
+      return;
+    }
+
     openingRef.current = true;
     setOpening(true);
     setError(null);
@@ -468,14 +926,10 @@ function QuickSwitcherBody({
       selection === selectionGeneration.current &&
       isDataOwnerGenerationCurrent(owner);
     try {
-      const currentId = /^\/cc-agent\/(?:files\/)?([^/]+)$/.exec(location.pathname)?.[1];
-      const currentKey = currentId
-        ? `${remoteProjectsStore.getSessionDeviceId(currentId) ?? 'local'}:${currentId}`
-        : null;
       const candidate =
         result.kind === 'session'
           ? result.session
-          : projectSwitchTarget(result.project, currentKey);
+          : projectSwitchTarget(result.project, currentSessionKey);
       let session: Session | null = null;
       if (candidate) {
         const deviceId = candidate.deviceLinkDeviceId;
@@ -558,6 +1012,7 @@ function QuickSwitcherBody({
         session?.deviceLinkDeviceId ?? project?.deviceLinkDeviceId ?? MACHINE_LOCAL,
       ]);
       selectedOnClose.current = true;
+      clearQuickSwitcherDraft(ownerId);
       revealSidebar();
       close();
       const contentHit = result.kind === 'session' ? result.contentHit : null;
@@ -593,98 +1048,359 @@ function QuickSwitcherBody({
     }
   }
 
+  const placeholderText =
+    mode === 'compose'
+      ? t('ccAgent.quickSwitcher.placeholderCompose')
+      : pills.length > 0 || tab !== 'all'
+        ? t('ccAgent.quickSwitcher.placeholderFiltered')
+        : t('ccAgent.quickSwitcher.placeholder');
+
+  const handleInputChange = (rawValue: string) => {
+    ++selectionGeneration.current;
+    setError(null);
+    setArchivedExpanded(false);
+    byPointerRef.current = false;
+
+    if (mode === 'search' && !composing.current) {
+      const parsed = consumeQuickSwitcherPrefix(rawValue, pillsRef.current);
+      if (parsed.consumed) {
+        setPills(parsed.pills);
+        queryRef.current = parsed.query;
+        setQuery(parsed.query);
+        setCommittedQuery(parsed.query);
+        chooseKey(null);
+        return;
+      }
+    }
+
+    queryRef.current = rawValue;
+    setQuery(rawValue);
+    if (!composing.current) {
+      setCommittedQuery(rawValue);
+    }
+    chooseKey(null);
+  };
+
+  const handleInputKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ) => {
+    if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      switchMode(mode === 'search' ? 'compose' : 'search');
+      return;
+    }
+    if (event.key === 'Backspace' && queryRef.current.length === 0) {
+      if (mode === 'compose') {
+        event.preventDefault();
+        switchMode('search');
+        return;
+      }
+      if (pills.length > 0) {
+        event.preventDefault();
+        ++selectionGeneration.current;
+        setPills((prev) => prev.slice(0, -1));
+        setArchivedExpanded(false);
+        chooseKey(null);
+        return;
+      }
+    }
+    if (
+      mode === 'search' &&
+      queryRef.current.length === 0 &&
+      !isCommandOnly &&
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+    ) {
+      event.preventDefault();
+      const idx = QUICK_SWITCHER_TABS.indexOf(effectiveTab);
+      const delta = event.key === 'ArrowRight' ? 1 : -1;
+      const nextTab =
+        QUICK_SWITCHER_TABS[(idx + delta + QUICK_SWITCHER_TABS.length) % QUICK_SWITCHER_TABS.length]!;
+      ++selectionGeneration.current;
+      setPills((prev) => prev.filter((p) => p.kind !== 'type'));
+      setTab(nextTab);
+      setArchivedExpanded(false);
+      byPointerRef.current = false;
+      chooseKey(null);
+      return;
+    }
+    if (
+      mode === 'search' &&
+      queryRef.current.length === 0 &&
+      (event.key === 'Home' || event.key === 'End')
+    ) {
+      if (results.length > 0) {
+        event.preventDefault();
+        byPointerRef.current = false;
+        const target = event.key === 'Home' ? results[0] : results[results.length - 1];
+        chooseKey(target?.key ?? null);
+      }
+      return;
+    }
+    if (queryRef.current !== query) return;
+    const currentChoice =
+      results.find((result) => result.key === selectedKeyRef.current) ??
+      (selectedKeyRef.current === null ? results[0] : undefined);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (results.length === 0) return;
+      byPointerRef.current = false;
+      const index = currentChoice ? results.indexOf(currentChoice) : -1;
+      const next =
+        index < 0
+          ? event.key === 'ArrowDown'
+            ? 0
+            : results.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+      chooseKey(results[next]?.key ?? null);
+    } else if (event.key === 'Enter') {
+      if (mode === 'compose' && event.shiftKey) return;
+      event.preventDefault();
+      if (currentChoice) void select(currentChoice);
+    }
+  };
+
+  const nowMs = Date.now();
+  const statusMessage =
+    error ??
+    (incomplete
+      ? t('ccAgent.quickSwitcher.incomplete')
+      : total > 24
+        ? t('ccAgent.quickSwitcher.refine')
+        : '');
+
   return (
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
       <Dialog.Content
         onPointerDownOutside={(event) => event.preventDefault()}
-        className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(640px,85vh)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col p-4 text-[var(--text-primary)] outline-none"
+        onClick={(event) => {
+          if (
+            !(
+              event.target instanceof Element &&
+              event.target.closest('button, a, input, textarea, [role="option"], [role="tab"]')
+            )
+          ) {
+            focusInput();
+          }
+        }}
+        className="modal-panel fixed left-1/2 top-[clamp(3.5rem,18vh,9.5rem)] z-modal flex max-h-[min(640px,74vh)] w-[calc(100vw-32px)] max-w-2xl -translate-x-1/2 flex-col overflow-hidden p-0 text-[var(--text-primary)] outline-none"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          input.current?.focus();
+          focusInput();
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (
-            !selectedOnClose.current &&
-            priorFocus.current instanceof HTMLElement &&
-            priorFocus.current.isConnected
-          )
-            priorFocus.current.focus();
+          if (!selectedOnClose.current) {
+            const previous = priorFocusRef.current?.deref();
+            queueMicrotask(() => {
+              if (previous && previous.isConnected) previous.focus();
+            });
+          }
         }}
         onEscapeKeyDown={(event) => {
           if (composing.current || event.isComposing) event.preventDefault();
         }}
       >
-        <Dialog.Title className="mb-3 select-none text-15 font-medium text-[var(--confirm-title)]">
-          {t('ccAgent.quickSwitcher.title')}
-        </Dialog.Title>
-        <Dialog.Description className="sr-only">
-          {t('ccAgent.quickSwitcher.hint')}
-        </Dialog.Description>
-        <div className="flex h-9 items-center gap-2 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 focus-within:border-[var(--text-tertiary-stone)] focus-within:ring-2 focus-within:ring-[var(--focus-ring-soft)]">
-          <Search size={16} className="shrink-0 text-[var(--text-secondary)]" />
-          {/* The wrapper owns the pill shape; rounding this unpadded input clips its caret. */}
-          <input
-            ref={input}
-            role="combobox"
-            aria-expanded
-            aria-controls={listId}
-            aria-autocomplete="list"
-            aria-activedescendant={active ? `${listId}-${results.indexOf(active)}` : undefined}
-            aria-label={t('ccAgent.quickSwitcher.title')}
-            placeholder={t('ccAgent.quickSwitcher.placeholder')}
-            value={query}
-            className="min-w-0 flex-1 bg-transparent text-13 text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
-            onCompositionStart={() => {
-              composing.current = true;
-            }}
-            onCompositionEnd={() => {
-              composing.current = false;
-            }}
-            onChange={(event) => {
-              ++selectionGeneration.current;
-              queryRef.current = event.target.value;
-              setQuery(event.target.value);
-              chooseKey(null);
-              setError(null);
-            }}
-            onKeyDown={(event) => {
-              if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229)
-                return;
-              if (queryRef.current !== query) return;
-              const currentChoice =
-                results.find((result) => result.key === selectedKeyRef.current) ??
-                (selectedKeyRef.current === null ? results[0] : undefined);
-              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                if (results.length === 0) return;
-                const index = currentChoice ? results.indexOf(currentChoice) : -1;
-                const next =
-                  index < 0
-                    ? event.key === 'ArrowDown'
-                      ? 0
-                      : results.length - 1
-                    : (index + (event.key === 'ArrowDown' ? 1 : -1) + results.length) %
-                      results.length;
-                chooseKey(results[next]?.key ?? null);
-              } else if (event.key === 'Enter') {
-                event.preventDefault();
-                if (currentChoice) void select(currentChoice);
-              }
-            }}
-          />
+        <Dialog.Title className="sr-only">{t('ccAgent.quickSwitcher.title')}</Dialog.Title>
+        <Dialog.Description className="sr-only">{t('ccAgent.quickSwitcher.hint')}</Dialog.Description>
+
+        {/* Top Search / Quick-Compose Bar */}
+        <div className="flex items-start gap-2.5 border-b border-[var(--border-default)] px-4 py-3">
+          <div className="mt-1 shrink-0 text-[var(--text-secondary)]">
+            {mode === 'compose' ? <MessageSquarePlus size={16} /> : <Search size={16} />}
+          </div>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            {mode === 'search' &&
+              pills.map((pill, index) => (
+                <span
+                  key={`${pill.kind}:${pill.label}`}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-12 leading-[1.33] text-[var(--text-primary)]"
+                >
+                  <span>{pill.label}</span>
+                  <button
+                    type="button"
+                    aria-label={t('ccAgent.quickSwitcher.removeFilter', { label: pill.label })}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      ++selectionGeneration.current;
+                      setPills((prev) => prev.filter((_, i) => i !== index));
+                      setArchivedExpanded(false);
+                      chooseKey(null);
+                      focusInput();
+                    }}
+                    className={`inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              ))}
+
+            {mode === 'compose' ? (
+              <textarea
+                id="quick-switcher-input"
+                ref={(node) => {
+                  inputRef.current = node;
+                }}
+                rows={1}
+                role="combobox"
+                aria-expanded
+                aria-controls={listId}
+                aria-autocomplete="list"
+                aria-activedescendant={active ? `${listId}-${results.indexOf(active)}` : undefined}
+                aria-label={t('ccAgent.quickSwitcher.title')}
+                placeholder={placeholderText}
+                value={query}
+                className="max-h-24 min-w-[140px] flex-1 resize-none bg-transparent py-0.5 text-14 leading-[1.43] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
+                onCompositionStart={() => {
+                  composing.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composing.current = false;
+                  setCommittedQuery(queryRef.current);
+                }}
+                onChange={(event) => handleInputChange(event.target.value)}
+                onKeyDown={handleInputKeyDown}
+              />
+            ) : (
+              <input
+                id="quick-switcher-input"
+                ref={(node) => {
+                  inputRef.current = node;
+                }}
+                role="combobox"
+                aria-expanded
+                aria-controls={listId}
+                aria-autocomplete="list"
+                aria-activedescendant={active ? `${listId}-${results.indexOf(active)}` : undefined}
+                aria-label={t('ccAgent.quickSwitcher.title')}
+                placeholder={placeholderText}
+                value={query}
+                className="min-w-[140px] flex-1 bg-transparent py-0.5 text-14 leading-[1.43] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
+                onCompositionStart={() => {
+                  composing.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composing.current = false;
+                  const parsed = consumeQuickSwitcherPrefix(queryRef.current, pillsRef.current);
+                  if (parsed.consumed) {
+                    setPills(parsed.pills);
+                    queryRef.current = parsed.query;
+                    setQuery(parsed.query);
+                    setCommittedQuery(parsed.query);
+                  } else {
+                    setCommittedQuery(queryRef.current);
+                  }
+                }}
+                onChange={(event) => handleInputChange(event.target.value)}
+                onKeyDown={handleInputKeyDown}
+              />
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {deepSearchSpinner && (
+              <span className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-tertiary)]">
+                <Spinner size={14} />
+              </span>
+            )}
+            {(query.length > 0 || pills.length > 0) && (
+              <Tip text={t('ccAgent.quickSwitcher.clear')} side="bottom">
+                <button
+                  type="button"
+                  aria-label={t('ccAgent.quickSwitcher.clear')}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={clearAllInput}
+                  className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+                >
+                  <X size={14} />
+                </button>
+              </Tip>
+            )}
+          </div>
         </div>
+
+        {/* Horizontal Type Filter Bar */}
+        {mode === 'search' && !isCommandOnly && (
+          <div
+            role="tablist"
+            aria-label={t('ccAgent.quickSwitcher.title')}
+            className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-default)] px-4 py-1.5"
+          >
+            {QUICK_SWITCHER_TABS.map((tabId) => {
+              const isSelected = effectiveTab === tabId;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  tabIndex={-1}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    ++selectionGeneration.current;
+                    setPills((prev) => prev.filter((p) => p.kind !== 'type'));
+                    setTab(tabId);
+                    setArchivedExpanded(false);
+                    byPointerRef.current = false;
+                    chooseKey(null);
+                    focusInput();
+                  }}
+                  className={`shrink-0 cursor-pointer select-none rounded-full px-2.5 py-1 text-12 leading-[1.33] ${
+                    isSelected
+                      ? 'bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+                  } ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+                >
+                  {t(`ccAgent.quickSwitcher.tabs.${tabId}`)}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Results List */}
         <div
           id={listId}
           role="listbox"
           aria-label={t('ccAgent.quickSwitcher.title')}
           aria-busy={loading || opening}
-          className="my-3 min-h-0 overflow-y-auto"
+          className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
         >
           {results.map((result, index) => {
-            const Icon = result.kind === 'project' ? Folder : MessageSquare;
-            const item = result.kind === 'project' ? result.project : result.session;
+            const prevSection: QuickSwitcherSectionId | undefined = results[index - 1]?.section;
+            const showSectionHeader =
+              Boolean(result.section) &&
+              result.section !== prevSection &&
+              result.kind !== 'archived-toggle';
+
+            const isSelected = result.key === active?.key;
+            const Icon =
+              result.kind === 'project'
+                ? Folder
+                : result.kind === 'action'
+                  ? result.action.id === 'open-settings'
+                    ? Settings
+                    : Plus
+                  : result.kind === 'compose-target'
+                    ? Send
+                    : result.kind === 'archived-toggle'
+                      ? Archive
+                      : MessageSquare;
+
+            const timeBucket =
+              (result.kind === 'session' || result.kind === 'project') && result.activity > 0
+                ? quickSwitcherTimeBucket(result.activity, nowMs)
+                : null;
+
+            const titleSegments = splitHighlightedByIndices(result.title, result.titleIndices);
+            const hasTitleHighlight = Boolean(result.titleIndices && result.titleIndices.length > 0);
+
+            const snippetSegments =
+              result.kind === 'session' && result.contentHit?.preview
+                ? splitHighlightedSnippet(result.contentHit.preview, trimmedCommittedQuery)
+                : null;
+
             const hiddenProject =
               result.kind === 'session' &&
               isProjectHidden(
@@ -692,50 +1408,148 @@ function QuickSwitcherBody({
                 hiddenProjectKeys,
                 platform,
               );
-            const snippet = result.kind === 'session' ? result.contentHit?.preview : null;
+
+            const projectBadge =
+              result.kind === 'session'
+                ? hiddenProject || result.session.workspaceKind === 'dialogue'
+                  ? t('ccAgent.sidebar.dialogues')
+                  : result.projectName
+                : result.kind === 'project'
+                  ? (result.project.deviceLinkDeviceName ?? result.project.remoteHostId)
+                  : null;
+
+            const secondarySubtitle =
+              result.kind === 'action'
+                ? result.action.subtitle
+                : result.kind === 'compose-target'
+                  ? result.target.subtitle
+                  : result.kind === 'project'
+                    ? result.project.workingDir
+                    : null;
+
             return (
-              <div
-                key={result.key}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={result.key === active?.key}
-                ref={(node) => {
-                  if (node) rowRefs.current.set(result.key, node);
-                  else rowRefs.current.delete(result.key);
-                }}
-                onMouseMove={() => chooseKey(result.key)}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => void select(result)}
-                className={`flex cursor-pointer select-none items-center gap-3 rounded-lg px-3 py-2 ${result.key === active?.key ? 'bg-[var(--surface-hover)]' : ''}`}
-              >
-                <Icon size={16} className="shrink-0 text-[var(--text-secondary)]" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-14">{result.title}</div>
-                  <div className="truncate text-12 text-[var(--text-secondary)]">
-                    {[
-                      t(
-                        result.kind === 'project'
-                          ? 'ccAgent.quickSwitcher.project'
-                          : 'ccAgent.quickSwitcher.session',
-                      ),
-                      item.deviceLinkDeviceName ?? item.remoteHostId,
-                      hiddenProject ||
-                      (result.kind === 'session' && result.session.workspaceKind === 'dialogue')
-                        ? t('ccAgent.sidebar.dialogues')
-                        : item.workingDir,
-                      snippet,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+              <div key={result.key}>
+                {showSectionHeader && result.section && (
+                  <div className="select-none px-3 pb-1 pt-2 text-11 font-medium leading-[1.33] text-[var(--text-tertiary)]">
+                    {t(`ccAgent.quickSwitcher.sections.${result.section}`)}
+                  </div>
+                )}
+                <div
+                  id={`${listId}-${index}`}
+                  role="option"
+                  aria-selected={isSelected}
+                  ref={(node) => {
+                    if (node) rowRefs.current.set(result.key, node);
+                    else rowRefs.current.delete(result.key);
+                  }}
+                  onMouseMove={(event) => {
+                    const prev = lastPointerPosRef.current;
+                    if (prev && prev.x === event.clientX && prev.y === event.clientY) return;
+                    lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
+                    byPointerRef.current = true;
+                    if (selectedKeyRef.current !== result.key) chooseKey(result.key);
+                  }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void select(result)}
+                  className={`flex cursor-pointer select-none items-center gap-3 rounded-lg px-3 py-2 ${
+                    isSelected ? 'bg-[var(--surface-hover)]' : ''
+                  } ${CHAT_COLOR_TRANSITION_CLASS}`}
+                >
+                  <div className="relative flex h-5 w-5 shrink-0 items-center justify-center">
+                    <Icon size={16} className="text-[var(--text-secondary)]" />
+                    {result.kind === 'session' && result.isRunning && (
+                      <span
+                        aria-hidden="true"
+                        className="session-status-breathing absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-[var(--warning-accent)] ring-2 ring-[var(--confirm-bg)]"
+                      />
+                    )}
+                    {result.kind === 'session' &&
+                      !result.isRunning &&
+                      result.session.status === 'archived' && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--text-tertiary)] ring-2 ring-[var(--confirm-bg)]"
+                        />
+                      )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    {result.kind === 'archived-toggle' ? (
+                      <div className="truncate text-13 font-medium leading-[1.4] text-[var(--text-secondary)]">
+                        {t('ccAgent.quickSwitcher.archivedCollapse', { count: result.count })}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <div className="min-w-0 truncate text-14 leading-[1.43]">
+                            {hasTitleHighlight ? (
+                              <HighlightedText
+                                segments={titleSegments}
+                                baseClassName="text-[var(--text-secondary)]"
+                                matchClassName="font-medium text-[var(--text-primary)]"
+                              />
+                            ) : (
+                              <span className="text-[var(--text-primary)]">{result.title}</span>
+                            )}
+                          </div>
+                          {projectBadge && (
+                            <span className="max-w-[180px] shrink-0 truncate rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 leading-[1.33] text-[var(--text-secondary)]">
+                              {projectBadge}
+                            </span>
+                          )}
+                          {result.kind === 'session' && result.worktreeBranch && (
+                            <span className="max-w-[140px] shrink-0 truncate rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-11 leading-[1.33] text-[var(--text-tertiary)]">
+                              {result.worktreeBranch}
+                            </span>
+                          )}
+                          {result.kind === 'session' && result.session.deviceLinkDeviceName && (
+                            <span className="max-w-[120px] shrink-0 truncate text-11 leading-[1.33] text-[var(--text-tertiary)]">
+                              {result.session.deviceLinkDeviceName}
+                            </span>
+                          )}
+                        </div>
+                        {snippetSegments && snippetSegments.length > 0 && (
+                          <div className="mt-0.5 truncate text-12 leading-[1.33] text-[var(--text-tertiary)]">
+                            <span>“</span>
+                            <HighlightedText
+                              segments={snippetSegments}
+                              baseClassName="text-[var(--text-tertiary)]"
+                              matchClassName="font-medium text-[var(--text-primary)]"
+                            />
+                            <span>”</span>
+                          </div>
+                        )}
+                        {!snippetSegments && secondarySubtitle && (
+                          <div className="mt-0.5 truncate text-12 leading-[1.33] text-[var(--text-tertiary)]">
+                            {secondarySubtitle}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2 text-11 leading-[1.33] text-[var(--text-tertiary)]">
+                    {timeBucket && (
+                      <span>{t(`ccAgent.quickSwitcher.time.${timeBucket}`)}</span>
+                    )}
+                    {isSelected && (
+                      <span
+                        aria-hidden="true"
+                        className="text-12 leading-[1.33] text-[var(--text-secondary)]"
+                      >
+                        ↵
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
             );
           })}
+
           {results.length === 0 && (
-            <p className="px-3 py-4 text-center text-13 text-[var(--text-secondary)]">
+            <p className="px-3 py-6 text-center text-13 leading-[1.4] text-[var(--text-secondary)]">
               {t(
-                trimmedQuery || loading
+                trimmedCommittedQuery || loading
                   ? loading
                     ? 'ccAgent.quickSwitcher.loading'
                     : 'ccAgent.quickSwitcher.noResults'
@@ -744,21 +1558,58 @@ function QuickSwitcherBody({
             </p>
           )}
         </div>
-        <div role="status" className="text-12 text-[var(--text-secondary)]">
-          {error ??
-            (incomplete
-              ? t('ccAgent.quickSwitcher.incomplete')
-              : total > 24
-                ? t('ccAgent.quickSwitcher.refine')
-                : '')}
-        </div>
-        <div className="mt-3 flex select-none items-center justify-between gap-3 text-12 text-[var(--text-secondary)]">
-          <span>{t('ccAgent.quickSwitcher.keys')}</span>
-          <Dialog.Close asChild>
-            <Button variant="secondary" palette="confirmation" size="md">
-              {t('ccAgent.quickSwitcher.cancel')}
-            </Button>
-          </Dialog.Close>
+
+        {/* Footer Shortcut Bar */}
+        <div className="flex select-none flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-2 text-11 leading-[1.33] text-[var(--text-tertiary)]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
+                ↑↓
+              </kbd>
+              <span>{t('ccAgent.quickSwitcher.footer.select')}</span>
+            </span>
+            {mode === 'search' && !isCommandOnly && (
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
+                  ←→
+                </kbd>
+                <span>{t('ccAgent.quickSwitcher.footer.type')}</span>
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
+                Tab
+              </kbd>
+              <span>
+                {t(
+                  mode === 'search'
+                    ? 'ccAgent.quickSwitcher.footer.compose'
+                    : 'ccAgent.quickSwitcher.footer.search',
+                )}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
+                ↵
+              </kbd>
+              <span>
+                {t(
+                  mode === 'search'
+                    ? 'ccAgent.quickSwitcher.footer.open'
+                    : 'ccAgent.quickSwitcher.footer.send',
+                )}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
+                Esc
+              </kbd>
+              <span>{t('ccAgent.quickSwitcher.footer.close')}</span>
+            </span>
+          </div>
+          <div role="status" className="min-w-0 truncate text-11 leading-[1.33] text-[var(--text-secondary)]">
+            {statusMessage}
+          </div>
         </div>
       </Dialog.Content>
     </Dialog.Portal>

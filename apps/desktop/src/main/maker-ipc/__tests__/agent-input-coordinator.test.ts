@@ -2132,6 +2132,7 @@ function createHarness(opts?: {
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
+  hasPendingInteraction?: AgentInputCoordinatorDeps['hasPendingInteraction'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -2319,7 +2320,7 @@ function createHarness(opts?: {
     },
     getTurnSessionIdentity: () => turnSessionIdentity,
     reconcileTurnIdle,
-    hasPendingInteraction: () => pendingInteraction,
+    hasPendingInteraction: opts?.hasPendingInteraction ?? (() => pendingInteraction),
     getAgentKind: () => agentKind,
     getSdkSessionId,
     hasAssistantProgressAfter: (sessionId, userClientId) =>
@@ -20274,5 +20275,35 @@ describe('teammate relay review intent', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0][3][AUTO_REVIEW_SOURCE_CONTENT]).toBe(expected);
+  });
+});
+
+describe('Antigravity permission-blocked steer fallback & idle permission drain', () => {
+  it('falls back cleanly to pendingQueue without error when steer is blocked by pending permission, then drains on interaction resolution', async () => {
+    let pendingInteraction = true;
+    const h = createHarness({ hasPendingInteraction: () => pendingInteraction });
+    const sid = 'agy-perm-steer';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.steerToAgent.mockRejectedValueOnce(
+      new Error('Antigravity turn is waiting for permission approval'),
+    );
+
+    const accepted = await h.coordinator.steer(sid, makeItem('u-perm-1', 'direct follow-up'));
+    expect(accepted).toBe(true);
+
+    const queuedProjection = h.coordinator.getProjection(sid);
+    expect(queuedProjection.error).toBeNull();
+    expect(queuedProjection.queuePaused).toBe(false);
+    expect(queuedProjection.pendingQueue.map((item) => item.clientId)).toEqual(['u-perm-1']);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    // Foreground turn becomes idle while background subagent permission resolves -> drains immediately!
+    h.setRunning(false);
+    pendingInteraction = false;
+    h.coordinator.onInteractionResolved(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 });

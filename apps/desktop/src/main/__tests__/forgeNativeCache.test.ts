@@ -220,7 +220,8 @@ describe('forge-native-cache', () => {
     const hooks = plugin.getHooks();
     expect(Array.isArray(hooks.prePackage)).toBe(true);
     expect(hooks.prePackage?.length).toBe(1);
-    const taskFn = hooks.prePackage?.[0] as { name?: string };
+    const prePackageHooks = Array.isArray(hooks.prePackage) ? hooks.prePackage : [];
+    const taskFn = prePackageHooks[0] as { name?: string };
     expect(String(taskFn)).toBeTruthy();
     // Verify it is our cached hook by checking the wrapped function name/property.
     expect(Object.prototype.hasOwnProperty.call(plugin, 'getHooks')).toBe(true);

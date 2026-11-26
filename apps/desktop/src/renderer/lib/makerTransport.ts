@@ -658,6 +658,20 @@ export function getWorkflowProgressFor(
 }
 
 /**
+ * 读取本机 Antigravity 会话在 `.system_generated` 下的子代理历史与实时步骤(只读,best-effort)。
+ * Antigravity 仅支持本机会话(ANTIGRAVITY_LOCAL_SESSION_ONLY),远程会话直接返回 null。
+ */
+export function getAntigravitySubagentsFor(
+  sessionId: string,
+  focusId?: string | null,
+): Promise<import('../../shared/antigravityChildWork').AntigravitySessionSubagentsResult | null> {
+  if (getStickySessionDeviceId(sessionId)) return Promise.resolve(null);
+  const fn = window.electronAPI?.maker?.getAntigravitySubagents;
+  if (!fn) return Promise.resolve(null);
+  return fn(sessionId, focusId ?? null).catch(() => null);
+}
+
+/**
  * 会话仍在运行的后台任务快照(只读,best-effort):后台任务面板挂载时补回
  * 「订阅前已启动 / 重载清空 taskUpdates 后」的存量任务。远程会话任务真身在
  * 被控端,必须隧道读(控制端 main 无该会话 handle,本机读必空);老被控端无此

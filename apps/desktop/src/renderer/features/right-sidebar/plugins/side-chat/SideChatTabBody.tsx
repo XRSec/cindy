@@ -23,6 +23,7 @@ import { closeTab } from '../../store';
 import type { TabKindBodyProps } from '../../types';
 import {
   cancelPendingSideChat,
+  consumePendingSideChatAutoSend,
   getPendingSideChat,
   removePendingSideChat,
   setPendingSideChatQueuedSend,
@@ -268,6 +269,9 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     if (!state.sessionId) return;
     removePendingSideChat(ctx.tabId);
   }, [ctx.tabId, state.sessionId]);
+  const handleConsumeInitialAutoSend = useCallback(() => {
+    return consumePendingSideChatAutoSend(ctx.tabId);
+  }, [ctx.tabId]);
   if (unavailableChild && unavailableChild === childId) return null;
   const role = collaboration?.childId === childId ? collaboration?.role : undefined;
   const collaborationActive = role === 'lead';
@@ -315,6 +319,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
           creationFailed={creationFailed}
           onPendingSendStateChange={pending ? handlePendingSendStateChange : undefined}
           onPendingDraftSettled={pending && state.sessionId ? handlePendingDraftSettled : undefined}
+          consumeInitialAutoSend={pending?.initialAutoSend ? handleConsumeInitialAutoSend : undefined}
           compact
           compactToolbar
           viewVisible={viewVisible}

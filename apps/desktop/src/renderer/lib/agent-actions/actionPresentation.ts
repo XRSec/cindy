@@ -3,6 +3,7 @@ import { truncateToolText, type ToolUseDescriptor } from '@cindy/maker-shared';
 /** Lightweight human-readable parameter shared by full tool rows and live previews. */
 export interface DisplayParam {
   text: string;
+  detail?: string;
   fullTitle?: string;
 }
 
@@ -68,30 +69,44 @@ export function extractDisplayParam(
       return null;
     case 'task':
       return descriptor.description ? { text: descriptor.description } : null;
-    case 'mcp':
+    case 'mcp': {
+      const text = `${descriptor.serverLabel} · ${descriptor.toolLabel}`;
       return {
-        text: `${descriptor.serverLabel} · ${descriptor.toolLabel}`,
+        text,
+        ...(descriptor.detail && descriptor.detail !== text ? { detail: descriptor.detail } : {}),
         fullTitle: descriptor.detail
           ? `${descriptor.toolName}\n${descriptor.detail}`
           : descriptor.toolName,
       };
-    case 'dynamic':
+    }
+    case 'dynamic': {
+      const text = descriptor.namespace
+        ? `${descriptor.namespace} · ${descriptor.toolLabel}`
+        : descriptor.toolLabel;
       return {
-        text: descriptor.namespace
-          ? `${descriptor.namespace} · ${descriptor.toolLabel}`
-          : descriptor.toolLabel,
+        text,
+        ...(descriptor.detail && descriptor.detail !== text ? { detail: descriptor.detail } : {}),
         fullTitle: descriptor.detail
           ? `${descriptor.toolName}\n${descriptor.detail}`
           : descriptor.toolName,
       };
-    case 'collab':
+    }
+    case 'collab': {
+      const text = descriptor.toolLabel;
       return {
-        text: descriptor.toolLabel,
+        text,
+        ...(descriptor.detail && descriptor.detail !== text ? { detail: descriptor.detail } : {}),
         fullTitle: descriptor.detail
           ? `${descriptor.toolName}\n${descriptor.detail}`
           : descriptor.toolName,
       };
+    }
     case 'generic':
-      return { text: descriptor.toolName };
+      return {
+        text: descriptor.toolName,
+        ...(descriptor.detail && descriptor.detail !== descriptor.toolName
+          ? { detail: descriptor.detail }
+          : {}),
+      };
   }
 }

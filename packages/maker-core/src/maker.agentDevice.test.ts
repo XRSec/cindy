@@ -396,4 +396,36 @@ describe('Maker: remote Claude keeps the last good sdkSessionId when a turn is l
     expect((await task.store.get('local-claude'))?.sdkSessionId).toBe(SDK_B);
     await task.maker.shutdown();
   });
+
+  it('reports fork and rewind supported for AntigravityAgent, including when stored meta carries agentDeviceId', async () => {
+    const { AntigravityAgent } = await import('./agents/acp/antigravity-agent.js');
+    const agy = new AntigravityAgent({ logger, binaryPath: '/bin/agy', runtimeConfig: {} } as never, {} as never);
+    vi.spyOn(agy, 'startSession').mockResolvedValue(handle('local-agy'));
+    expect(agy.capabilities.fork).toEqual({ supported: true });
+    expect(agy.capabilities.rewind).toEqual({ supported: true });
+
+    const store = storage();
+    await store.create({
+      id: 'agy-stale-device',
+      agentKind: 'antigravity',
+      workDir: '/repo',
+      title: 'agy task',
+      model: 'gemini-2.5-pro',
+      agentDeviceId: 'dev-b',
+    } as SessionMeta);
+    const maker = new Maker({
+      agents: { antigravity: agy },
+      storage: store,
+      logger,
+    });
+    const session = await maker.createSession({
+      id: 'agy-stale-device',
+      agentKind: 'antigravity',
+      workingDir: '/repo',
+      model: 'gemini-2.5-pro',
+    });
+    expect(session.capabilities.fork).toEqual({ supported: true });
+    expect(session.capabilities.rewind).toEqual({ supported: true });
+    await maker.shutdown();
+  });
 });

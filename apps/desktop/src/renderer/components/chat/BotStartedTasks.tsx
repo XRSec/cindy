@@ -26,6 +26,7 @@ import { buildSessionDeepLink } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
+import { unwrapMcpGatewayCall } from '@cindy/maker-shared';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
@@ -38,19 +39,35 @@ export interface BotStartedTask {
   created: boolean;
 }
 
+export interface SessionHandoffReceipt {
+  ok: boolean;
+  targetSessionId?: string;
+  targetTitle?: string;
+  wakeKind?: string;
+  errorMessage?: string;
+}
+
 function isSendToSession(message: ChatMessage): boolean {
   const name = message.toolName ?? '';
   if (/send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
-  let input = message.toolInput as { name?: unknown } | string | null | undefined;
-  if (typeof input === 'string') { try { input = JSON.parse(input) as { name?: unknown }; } catch { return false; } }
-  return typeof input === 'object' && input?.name === 'send_to_session';
+  const unwrapped = unwrapMcpGatewayCall(name, message.toolInput);
+  return unwrapped.tool === 'send_to_session' || /send_to_session$/.test(unwrapped.toolName);
 }
 
-function receiptOf(content: unknown): Record<string, unknown> | null {
+/**
+ * Parse a `send_to_session` / `steer_session` receipt from JSON text, an MCP
+ * content block array, or a structured result object.
+ */
+export function parseSessionHandoffReceipt(content: unknown): SessionHandoffReceipt | null {
   const read = (value: unknown): Record<string, unknown> | null => {
     if (typeof value === 'string') {
-      try { return read(JSON.parse(value)); } catch { return null; }
+      const trimmed = value.trim();
+      if (!trimmed || trimmed === 'done') return null;
+      try {
+        return read(JSON.parse(trimmed));
+      } catch {
+        return null;
+      }
     }
     if (Array.isArray(value)) {
       for (const part of value) {
@@ -59,10 +76,70 @@ function receiptOf(content: unknown): Record<string, unknown> | null {
       }
       return null;
     }
-    return value && typeof value === 'object' ? value as Record<string, unknown> : null;
+    if (value && typeof value === 'object') {
+      const obj = value as Record<string, unknown>;
+      if (Array.isArray(obj.content)) {
+        const inner = read(obj.content);
+        if (inner) return inner;
+      }
+      return obj;
+    }
+    return null;
   };
   const receipt = read(content);
-  return receipt?.ok === true && typeof receipt.target_session_id === 'string' ? receipt : null;
+  if (!receipt) return null;
+  const targetSessionId = typeof receipt.target_session_id === 'string' && receipt.target_session_id.trim()
+    ? receipt.target_session_id.trim()
+    : typeof receipt.targetSessionId === 'string' && receipt.targetSessionId.trim()
+      ? receipt.targetSessionId.trim()
+      : undefined;
+  const targetTitle = typeof receipt.target_title === 'string' && receipt.target_title.trim()
+    ? receipt.target_title.trim()
+    : typeof receipt.targetTitle === 'string' && receipt.targetTitle.trim()
+      ? receipt.targetTitle.trim()
+      : undefined;
+  const wakeKind = typeof receipt.wake_kind === 'string' && receipt.wake_kind.trim()
+    ? receipt.wake_kind.trim()
+    : typeof receipt.wakeKind === 'string' && receipt.wakeKind.trim()
+      ? receipt.wakeKind.trim()
+      : undefined;
+  if (receipt.ok === false) {
+    const data = receipt.data && typeof receipt.data === 'object'
+      ? (receipt.data as Record<string, unknown>)
+      : null;
+    const errorMessage = (typeof data?.hint === 'string' && data.hint.trim())
+      || (typeof data?.message === 'string' && data.message.trim())
+      || (typeof receipt.error === 'string' && receipt.error.trim())
+      || (typeof receipt.message === 'string' && receipt.message.trim())
+      || undefined;
+    return {
+      ok: false,
+      ...(targetSessionId ? { targetSessionId } : {}),
+      ...(targetTitle ? { targetTitle } : {}),
+      ...(wakeKind ? { wakeKind } : {}),
+      ...(errorMessage ? { errorMessage } : {}),
+    };
+  }
+  if (receipt.ok === true || targetSessionId || wakeKind) {
+    return {
+      ok: true,
+      ...(targetSessionId ? { targetSessionId } : {}),
+      ...(targetTitle ? { targetTitle } : {}),
+      ...(wakeKind ? { wakeKind } : {}),
+    };
+  }
+  return null;
+}
+
+function receiptOf(content: unknown): Record<string, unknown> | null {
+  const parsed = parseSessionHandoffReceipt(content);
+  if (!parsed || !parsed.ok || !parsed.targetSessionId) return null;
+  return {
+    ok: true,
+    target_session_id: parsed.targetSessionId,
+    ...(parsed.targetTitle ? { target_title: parsed.targetTitle } : {}),
+    ...(parsed.wakeKind ? { wake_kind: parsed.wakeKind } : {}),
+  };
 }
 
 /** The tasks one turn started or sent work to, in order, once each. */

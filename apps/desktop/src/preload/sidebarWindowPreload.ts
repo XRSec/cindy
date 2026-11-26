@@ -699,6 +699,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:turn-change-sets:get', sessionId, ids),
     getWorkflowProgress: (sessionId: string, taskId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:get-workflow-progress', sessionId, taskId),
+    getAntigravitySubagents: (sessionId: string, focusId?: string | null): Promise<unknown> =>
+      ipcRenderer.invoke('maker:get-antigravity-subagents', sessionId, focusId ?? null),
     listSessionBackgroundTasks: (sessionId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
     stopAgentTask: (sessionId: string, taskId: string): Promise<unknown> =>

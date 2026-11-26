@@ -1938,6 +1938,17 @@ export class Session {
     return this.handle.getUsageSnapshot();
   }
 
+  /** Return the native session title published by the engine, if any. */
+  getSessionTitle(): string | undefined {
+    return this.handle.getSessionTitle?.();
+  }
+
+  /** Wait briefly for the engine to publish a native session title before falling back. */
+  waitForSessionTitle(timeoutMs?: number): Promise<string | undefined> {
+    if (this.handle.waitForSessionTitle) return this.handle.waitForSessionTitle(timeoutMs);
+    return Promise.resolve(this.handle.getSessionTitle?.());
+  }
+
   retryFailedRuntimeCapabilityCapture(): void {
     this.handle.retryFailedRuntimeCapabilityCapture?.();
   }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 测试价值：验证快速切换器弹窗的快捷键唤起/WebView 转发、空查询最近列表、键盘/IME 导航、全文消息跳转、多端设备隔离与过期结果防护。
+ * 测试价值：验证 Claude Desktop 风格快速切换器弹窗的快捷键唤起/WebView 转发、空查询分区、Tab 发消息模式、内联筛选药丸与类型标签切换、已归档展开、10 分钟草稿 TTL、全文消息跳转、多端设备隔离与过期结果防护。
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   remote: [] as Session[],
   aliases: new Map<string, string>(),
   hidden: new Set<string>(),
+  running: new Map<string, { isRunning: boolean }>(),
   catalog: vi.fn(),
   search: vi.fn(),
   get: vi.fn(),
@@ -24,13 +25,20 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   reveal: vi.fn(),
   draft: vi.fn(),
+  resetDraft: vi.fn(),
+  saveComposerDraft: vi.fn(),
   machine: vi.fn(),
   merge: vi.fn(),
   pin: vi.fn(),
   origin: vi.fn(),
   patched: new Set<(payload: { sessionId: string; patch: Partial<Session> }) => void>(),
   browserCommands: new Set<(payload: { command: string }) => void>(),
-  t: (key: string) => key,
+  t: (key: string, opts?: Record<string, unknown>) =>
+    opts && 'count' in opts
+      ? `${key}:${String(opts.count)}`
+      : opts && 'project' in opts
+        ? `${key}:${String(opts.project)}`
+        : key,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t }) }));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
@@ -56,10 +64,27 @@ vi.mock('@/features/cc-agent/hooks/useProjectAliases', () => ({
 vi.mock('@/features/cc-agent/hooks/useHiddenProjects', () => ({
   useHiddenProjects: () => ({ hiddenProjectKeys: h.hidden }),
 }));
-vi.mock('@/state/newMakerDraft', () => ({ patchDraft: h.draft }));
+vi.mock('@/state/newMakerDraft', () => ({
+  patchDraft: h.draft,
+  resetDraftWorkspaceTargets: h.resetDraft,
+}));
+vi.mock('@/lib/composerDraftStore', () => ({
+  plainTextToTiptapDoc: (text: string) => ({ type: 'doc', text }),
+  saveDraft: h.saveComposerDraft,
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    subscribeAll: () => () => {},
+    getRunningSnapshot: () => h.running,
+  },
+}));
 
 import { QuickSwitcher } from '@/features/cc-agent/QuickSwitcher';
-import { catalogSessionForGrouping } from '@/features/cc-agent/lib/quickSwitcher';
+import {
+  catalogSessionForGrouping,
+  clearQuickSwitcherDraft,
+  QUICK_SWITCHER_DRAFT_TTL_MS,
+} from '@/features/cc-agent/lib/quickSwitcher';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { clearQuickSwitcherFocus, useQuickSwitcherFocus } from '@/state/quickSwitcherFocus';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
@@ -137,11 +162,13 @@ async function search(query: string) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  clearQuickSwitcherDraft();
   h.devices = [];
   h.local = [];
   h.remote = [];
   h.aliases.clear();
   h.hidden.clear();
+  h.running.clear();
   h.patched.clear();
   h.browserCommands.clear();
   setDataOwnerGeneration('owner', 1);
@@ -188,10 +215,11 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearQuickSwitcherFocus();
+  clearQuickSwitcherDraft();
 });
 
 describe('quick switch dialog', () => {
-  it('opens and focuses from a forwarded WebView shortcut, then removes its listener on unmount', async () => {
+  it('opens and focuses from a forwarded WebView shortcut, retains focus on whitespace click, and removes its listener on unmount', async () => {
     const view = render(
       <MemoryRouter>
         <Harness />
@@ -203,8 +231,14 @@ describe('quick switch dialog', () => {
     await act(async () =>
       h.browserCommands.forEach((listener) => listener({ command: 'open-quick-switcher' })),
     );
-    expect(screen.getByRole('dialog')).toBeTruthy();
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole('combobox'));
+
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(dialog);
+    expect(document.activeElement).toBe(screen.getByRole('combobox'));
+
     act(() =>
       h.browserCommands.forEach((listener) => listener({ command: 'open-quick-switcher' })),
     );
@@ -262,10 +296,12 @@ describe('quick switch dialog', () => {
     expect(screen.getByTestId('route').textContent).toBe('/settings');
   });
 
-  it('opens from settings with focus and recent projects/tasks, navigates with arrows, and preserves the draft', async () => {
+  it('opens from settings with focus, Running/Recent/Actions sections, navigates with arrows, and preserves the background composer draft', async () => {
+    h.running.set('b', { isRunning: true });
     const input = setup();
     expect(document.activeElement).toBe(input);
-    await waitFor(() => expect(screen.getAllByRole('option').length).toBe(3));
+    // 1 running (b) + 2 recent (repo, a) + 3 quick actions = 6 options
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBe(6));
     await search('Task');
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -277,24 +313,112 @@ describe('quick switch dialog', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it.each(['escape', 'cancel', 'shortcut'] as const)(
-    'restores focus on %s and resets to recent items with cleared query on reopening',
-    async (method) => {
+  it('retains draft within 10-minute owner-scoped TTL on Escape/shortcut close, expires after 10 minutes, and clears via × button', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-26T10:00:00Z'));
       const input = setup();
-      await search('Task');
-      if (method === 'escape') fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
-      else if (method === 'cancel')
-        fireEvent.click(screen.getByText('ccAgent.quickSwitcher.cancel'));
-      else fireEvent.keyDown(input, { key: 'k', code: 'KeyK', ctrlKey: true });
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('draft')));
-      expect(h.get).not.toHaveBeenCalled();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      fireEvent.change(input, { target: { value: 'Task' } });
+      fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // Reopen within 10 minutes: restores draft for the same owner
+      vi.advanceTimersByTime(60_000);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true });
+      });
+      expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('Task');
+
+      // Clear × button wipes query + saved draft immediately
+      fireEvent.click(screen.getByLabelText('ccAgent.quickSwitcher.clear'));
+      expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('');
+
+      // Type again, close, advance past 10-minute TTL -> stale draft cleared on reopen
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Stale query' } });
+      fireEvent.keyDown(screen.getByRole('combobox'), {
+        key: 'k',
+        code: 'KeyK',
+        ctrlKey: true,
+      });
+      vi.advanceTimersByTime(QUICK_SWITCHER_DRAFT_TTL_MS + 1_000);
       await act(async () => {
         fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true });
       });
       expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('');
-      await waitFor(() => expect(screen.getAllByRole('option').length).toBe(3));
-    },
-  );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('toggles Tab Quick-Compose mode, folds newlines when switching back, and pre-fills new chat draft on Enter', async () => {
+    const input = setup();
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0));
+
+    fireEvent.keyDown(input, { key: 'Tab' });
+    const textarea = screen.getByRole('combobox') as HTMLTextAreaElement;
+    expect(textarea.tagName).toBe('TEXTAREA');
+    expect(textarea.placeholder).toBe('ccAgent.quickSwitcher.placeholderCompose');
+
+    fireEvent.change(textarea, { target: { value: 'Fix login\nregression' } });
+    // Tab back to Search folds newlines into spaces
+    fireEvent.keyDown(textarea, { key: 'Tab' });
+    const searchInput = screen.getByRole('combobox') as HTMLInputElement;
+    expect(searchInput.tagName).toBe('INPUT');
+    expect(searchInput.value).toBe('Fix login regression');
+
+    // Tab back into Compose and press Enter to prefill NEW_MAKER_DRAFT_KEY and navigate to /cc-agent/new
+    fireEvent.keyDown(searchInput, { key: 'Tab' });
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+    await waitFor(() => expect(screen.getByTestId('route').textContent).toBe('/cc-agent/new'));
+    expect(h.saveComposerDraft).toHaveBeenCalledWith(
+      '__new_maker_draft__',
+      expect.objectContaining({
+        focusAtEnd: true,
+        text: { type: 'doc', text: 'Fix login regression' },
+      }),
+    );
+  });
+
+  it('supports inline filter pills, Backspace unwinding, ArrowLeft/ArrowRight type tabs, and expandable Archived (N) rows', async () => {
+    h.catalog.mockResolvedValue(
+      page(
+        row('a', { title: 'Task active' }),
+        row('arch', { title: 'Task old', status: 'archived' }),
+      ),
+    );
+    const input = setup();
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0));
+
+    // Switch type tabs with ArrowRight when input is empty
+    fireEvent.keyDown(input, { key: 'ArrowRight' });
+    expect(screen.getAllByRole('tab')[1]!.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(input, { key: 'ArrowLeft' });
+    expect(screen.getAllByRole('tab')[0]!.getAttribute('aria-selected')).toBe('true');
+
+    // Collapsed Archived (1) row in active query expands inline on Enter
+    await search('Task');
+    const optionsBefore = screen.getAllByRole('option');
+    expect(optionsBefore.at(-1)!.textContent).toContain('ccAgent.quickSwitcher.archivedCollapse:1');
+    fireEvent.click(optionsBefore.at(-1)!);
+    await waitFor(() =>
+      expect(screen.getAllByRole('option').some((el) => el.textContent?.includes('Task old'))).toBe(
+        true,
+      ),
+    );
+
+    // Inline prefix `project:repo ` creates a removable pill, and Backspace on empty query pops it
+    fireEvent.change(input, { target: { value: 'project:repo ' } });
+    expect((input as HTMLInputElement).value).toBe('');
+    expect(screen.getByText('project:repo')).toBeTruthy();
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(screen.queryByText('project:repo')).toBeNull();
+  });
 
   it('does not navigate or dismiss while confirming IME input', async () => {
     const input = setup();
@@ -334,7 +458,7 @@ describe('quick switch dialog', () => {
     expect(h.get).not.toHaveBeenCalled();
   });
 
-  it('supplements full-text message search hits and navigates with searchJump state', async () => {
+  it('supplements full-text message search hits with quoted highlighted snippet and navigates with searchJump state', async () => {
     vi.useFakeTimers();
     try {
       const hitItem = {
@@ -359,7 +483,7 @@ describe('quick switch dialog', () => {
           role: 'assistant' as const,
           createdAt: '2026-01-01T00:00:00Z',
           snippet: null,
-          preview: 'unique-body-needle',
+          preview: 'context before unique-body-needle after',
           score: 10,
           ftsRank: 1,
           vectorRank: null,
@@ -383,7 +507,7 @@ describe('quick switch dialog', () => {
         vi.advanceTimersByTime(130);
       });
       expect(h.search).toHaveBeenCalled();
-      expect(screen.getByRole('option').textContent).toContain('unique-body-needle');
+      expect(screen.getByRole('option').textContent).toContain('“context before unique-body-needle after”');
       await act(async () => {
         fireEvent.keyDown(input, { key: 'Enter' });
       });
@@ -395,9 +519,13 @@ describe('quick switch dialog', () => {
   });
 
   it.each(['/cc-agent/b', '/cc-agent/files/b'])(
-    'keeps the current task from %s when selecting its project',
+    'excludes the active session from organic list on %s while keeping the current task when selecting its project',
     async (route) => {
       setup(route);
+      await search('Task');
+      expect(screen.getAllByRole('option').map((el) => el.textContent)).toEqual([
+        expect.stringContaining('Task a'),
+      ]);
       await search('repo');
       fireEvent.click(screen.getByRole('option'));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -457,13 +585,13 @@ describe('quick switch dialog', () => {
     const input = setup();
     await search('Match');
     await act(async () => pending.resolve(page(row('remote', { title: 'Match' }))));
-    expect(screen.getAllByRole('option')[0].getAttribute('aria-selected')).toBe('false');
+    expect(screen.getAllByRole('option')[0]!.getAttribute('aria-selected')).toBe('false');
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(screen.getByTestId('route').textContent).toBe('/cc-agent/local'));
     expect(h.get).toHaveBeenCalledWith('local');
   });
 
-  it('opens an archived remote task using its explicit origin, without a search jump', async () => {
+  it('opens an archived remote task via the collapsed archived row using its explicit origin, without a search jump', async () => {
     const task = row('archived', { title: 'Remote Only', status: 'archived' });
     h.devices = [{ deviceId: 'peer', name: 'Peer', status: 'connected', online: true }];
     h.invoke.mockImplementation(async (_device: string, channel: string) =>
@@ -471,6 +599,11 @@ describe('quick switch dialog', () => {
     );
     setup();
     await search('Remote Only');
+    // Click collapsed Archived (1) row first to reveal archived items
+    fireEvent.click(screen.getByRole('option'));
+    await waitFor(() =>
+      expect(screen.getByRole('option').textContent).toContain('Remote Only'),
+    );
     fireEvent.click(screen.getByRole('option'));
     await waitFor(() => expect(screen.getByTestId('route').textContent).toBe('/cc-agent/archived'));
     expect(h.get).not.toHaveBeenCalled();
@@ -488,7 +621,7 @@ describe('quick switch dialog', () => {
     setup();
     await search('Task');
     h.get.mockResolvedValueOnce(null);
-    fireEvent.click(screen.getAllByRole('option')[0]);
+    fireEvent.click(screen.getAllByRole('option')[0]!);
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe('ccAgent.quickSwitcher.missing'),
     );

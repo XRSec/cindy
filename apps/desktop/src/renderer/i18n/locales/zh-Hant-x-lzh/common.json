@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Google 用量",
+    "quotaUnavailable": "帳號剩餘限額暫時無法取得",
+    "quotaGuide": "此版本 ACP 未提供帳號限額及重設時間，可在官方 Antigravity CLI 輸入 /usage 查看。",
+    "openQuotaGuide": "查看官方限額查詢方法",
+    "moneyUnavailable": "目前介面未提供 credits 餘額及實際費用。",
+    "context": "本差事上下文（最近回報）",
+    "lastTurnTokens": "最近一輪 Tokens",
+    "unavailable": "暫時無法取得",
+    "modelControlsThinking": "此模型自行控制推理強度。",
+    "noFastMode": "此來源未提供獨立的 Fast / Standard 切換。"
+  },
   "runtimePlugins": {
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
@@ -2327,6 +2339,10 @@
         "hint": "未置頂差事：文字為單行，列表附先覽",
         "aria": "易差事列表之顯式"
       },
+      "rightSidebarExpandWindow": {
+        "label": "展右側欄時向右拓視窗",
+        "hint": "闔此設則視窗總寬不易，右側欄於內展而對談自斂"
+      },
       "wallpaper": {
         "title": "桌布",
         "description": "為全應用擇 Cindy 之景、自家之圖或影，與主題各自獨立。",
@@ -4385,6 +4401,27 @@
         "groupMembersFailed": "暫不能讀組內諸機之狀態。",
         "hiddenBanner": "已隱於此機模型之選。所藏與方用之差事皆不受其擾。"
       },
+      "antigravity": {
+        "configure": "手動連接",
+        "install": "一鍵安裝並連線",
+        "update": "更新 Antigravity CLI",
+        "installing": "安裝中…",
+        "setupHint": "Cindy 會下載並驗證官方 Antigravity CLI，僅使用 Google AI 訂閱限額。",
+        "activeAccount": "目前的 Google 帳號",
+        "existing": "本機預設帳號",
+        "removeAccount": "移除帳號",
+        "removeDescription": "移除此帳號在 Cindy 之本機授權與設定，保留言談記錄。",
+        "removeDefaultDescription": "解除 Cindy 與此帳號之連線，保留此 Mac 之 Google 登入與言談記錄。",
+        "accountBusy": "Google 任務或帳號操作進行中，請稍候再試。",
+        "account": "Google 帳號 {{number}}",
+        "refreshQuota": "更新限額",
+        "legacyQuota": "新增 Google 帳號後，即可在 Cindy 中查看該帳號的限額。",
+        "noQuota": "暫時無法讀取 Google 限額。",
+        "failed": "無法完成 Google 帳號操作。",
+        "installConfirmTitle": "安裝 Antigravity CLI？",
+        "installConfirmDescription": "此機未裝 Antigravity CLI。確認則自取新版安之，既成即啟 Google 登入。",
+        "installConfirmButton": "安裝並登入"
+      },
       "genericOAuth": {
         "subtitle": "訂閱名籍",
         "reopenLoginPage": "重啟登門頁",
@@ -4759,27 +4796,6 @@
         "custom": "續自訂之設，可取模型清單或親增之。",
         "configure": "往設之",
         "keepCustom": "續自訂"
-      },
-      "antigravity": {
-        "configure": "手動連接",
-        "install": "一鍵安裝並連線",
-        "update": "更新 Antigravity CLI",
-        "installing": "安裝中…",
-        "setupHint": "Cindy 會下載並驗證官方 Antigravity CLI，僅使用 Google AI 訂閱限額。",
-        "activeAccount": "目前的 Google 帳號",
-        "existing": "本機預設帳號",
-        "removeAccount": "移除帳號",
-        "removeDescription": "移除此帳號在 Cindy 的本機授權與設定，保留對話記錄。",
-        "removeDefaultDescription": "解除 Cindy 與此帳號的連線，保留此 Mac 的 Google 登入與對話記錄。",
-        "accountBusy": "Google 任務或帳號操作進行中，請稍候再試。",
-        "account": "Google 帳號 {{number}}",
-        "refreshQuota": "更新限額",
-        "legacyQuota": "新增 Google 帳號後，即可在 Cindy 中查看該帳號的限額。",
-        "noQuota": "暫時無法讀取 Google 限額。",
-        "failed": "無法完成 Google 帳號操作。",
-        "installConfirmTitle": "安裝 Antigravity CLI？",
-        "installConfirmDescription": "此機未裝 Antigravity CLI。確認則自取新版安之，既成即啟 Google 登入。",
-        "installConfirmButton": "安裝並登入"
       }
     },
     "experimental": {
@@ -11260,7 +11276,8 @@
       "back": "歸",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "尚無進度詳情"
+      "noProgress": "尚無進度詳情",
+      "locateInChat": "按跡尋於對語"
     },
     "resourceUsage": {
       "sections": {
@@ -15971,7 +15988,10 @@
       "stopBashTitle": "止此差事尚在行之後臺作業（不闔差事程序）",
       "stopping": "方止…",
       "remoteStopUnsupported": "遠方之機所裝 {{appName}} 版本過舊，暫不能於此止後臺差事，請升級後再試",
-      "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試"
+      "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試",
+      "waitingSubagentSingle": "方待副使 · {{label}}",
+      "waitingSubagentMultiple": "方待副使 {{count}} 員 · {{label}}",
+      "concurrentBadge": "後臺 {{count}} 務"
     },
     "interruptedBanner": {
       "text": "差事行至半途，應用退出，已被中斷。",
@@ -16924,7 +16944,8 @@
       "closeDescription": "左列所載之追問亦將歸檔。",
       "closeDescriptionRunning": "左列所載之追問亦將歸檔，協同諸 Worker 將止。",
       "closeConfirm": "關閉歸檔",
-      "closeFailed": "刪追問未成，請稍後再試。"
+      "closeFailed": "刪追問未成，請稍後再試。",
+      "btwCommandDescription": "依主差事速啟旁問。命令後所附之問即刻遣發。"
     },
     "pluginModelRoute": {
       "kept": {
@@ -17024,21 +17045,74 @@
     },
     "quickSwitcher": {
       "title": "更易案與差事",
-      "placeholder": "尋案名、差事題或訊文…",
-      "hint": "書案名、差事題或訊文以擇之",
+      "placeholder": "尋清談、案名，或書令辭…",
+      "placeholderFiltered": "尋…",
+      "placeholderCompose": "書訊文以直啟清談…",
+      "clear": "滌除所尋與篩目",
+      "removeFilter": "去篩目 {{label}}",
+      "hint": "書案名、差事題或訊文以擇之，抑按 Tab 直書訊文",
       "loading": "方閱差事題…",
-      "noResults": "無所得，試易他名",
+      "noResults": "無所得，可按 Tab 挾此文以啟新談",
       "incomplete": "部分目錄未全或未通，連或新其源機，復啟以尋",
       "unavailable": "所擇已不可用，請復尋並核機與目錄之權柄",
       "refine": "先列二十四項，續書以收其圍",
-      "keys": "↑ ↓ 擇 · Enter 啟 · Esc 闔",
+      "keys": "↑ ↓ 擇 · ← → 類 · Tab 書訊 · ↵ 啟 · Esc 闔",
       "project": "案",
       "session": "差事",
       "cancel": "罷",
       "offline": "此機離線或方連",
       "missing": "此差事或目錄已無存",
       "changed": "此案已移易，請復尋而擇之",
-      "access": "無權柄以入此機或差事"
+      "access": "無權柄以入此機或差事",
+      "tabs": {
+        "all": "全",
+        "chats": "差事",
+        "projects": "案",
+        "running": "方行",
+        "archived": "已封存"
+      },
+      "sections": {
+        "running": "方行",
+        "recent": "近者",
+        "actions": "新啟與捷法",
+        "results": "所得",
+        "archived": "已封存",
+        "compose": "遣訊之途"
+      },
+      "archivedCollapse": "已封存 ({{count}})",
+      "actions": {
+        "newChat": "新啟差事",
+        "newChatSubtitle": "循常設之所新啟差事",
+        "newDialogue": "無案清談",
+        "newDialogueSubtitle": "不繫於案，徑啟清談",
+        "openSettings": "啟規制",
+        "openSettingsSubtitle": "省覽並調攝諸般規制與捷鍵"
+      },
+      "compose": {
+        "newChat": "新啟清談並遣訊",
+        "newChatSubtitle": "入新啟之頁並預載斯文",
+        "inProject": "於 {{project}} 新啟差事並遣訊",
+        "inProjectSubtitle": "於案 {{path}} 預載斯文",
+        "newDialogue": "新啟無案清談並遣訊",
+        "newDialogueSubtitle": "不繫於案並預載斯文"
+      },
+      "time": {
+        "justNow": "適才",
+        "withinHour": "逾刻未久",
+        "today": "今日",
+        "yesterday": "昨日",
+        "thisWeek": "是週",
+        "older": "曩昔"
+      },
+      "footer": {
+        "select": "擇",
+        "type": "類",
+        "compose": "書訊",
+        "search": "尋",
+        "open": "啟",
+        "send": "續",
+        "close": "闔"
+      }
     },
     "agentStatus": {
       "waitingRemoteResponse": "正候遠端回應…",
@@ -23387,17 +23461,5 @@
     "review": "$t(macControlPermission.selectApp)\n系統若提供「選擇 App」，可限定控制範圍。完整控制可存取所有 App 和資料。若同意，請逐項閱讀並按「OK」確認，再按視窗底部的允許按鈕。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「Override System Protections」；已在清單中的，在 ⓘ 裡打開「Control Your Entire Mac and All Apps」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
     "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「System & App Protection Override」按 {{app}} 右側的 ⓘ，打開「Control Your Entire Mac and All Apps」。"
-  },
-  "googleSubscription": {
-    "usage": "Google 用量",
-    "quotaUnavailable": "帳號剩餘限額暫時無法取得",
-    "quotaGuide": "此版本 ACP 未提供帳號限額及重設時間，可在官方 Antigravity CLI 輸入 /usage 查看。",
-    "openQuotaGuide": "查看官方限額查詢方法",
-    "moneyUnavailable": "目前介面未提供 credits 餘額及實際費用。",
-    "context": "本差事上下文（最近回報）",
-    "lastTurnTokens": "最近一輪 Tokens",
-    "unavailable": "暫時無法取得",
-    "modelControlsThinking": "此模型自行控制推理強度。",
-    "noFastMode": "此來源未提供獨立的 Fast / Standard 切換。"
   }
 }

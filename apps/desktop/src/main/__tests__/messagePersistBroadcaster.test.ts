@@ -4772,3 +4772,51 @@ it('does not publish a pending media import after its owner is superseded', asyn
   await drainPersistQueue();
   expect(updateMessageContent).not.toHaveBeenCalled();
 });
+
+it('does not clobber an empty or short tool_result_full payload with synthetic summary "done"', async () => {
+  const sessionId = 'antigravity-done-clobber';
+  clearSessionPersistState(sessionId);
+
+  // Case 1: Empty tool_result_full ("") followed by synthetic tool_result { summary: 'done' }.
+  onToolUseEvent(sessionId, {
+    toolUseId: 'tu-empty',
+    toolName: 'mcp__cindy_helper__call_tool',
+    input: { name: 'list_sessions', args: {} },
+  }, null);
+  const fullEmpty = onToolResultFullEvent(sessionId, {
+    toolUseId: 'tu-empty',
+    fullText: '',
+  }, null)!;
+  expect(fullEmpty.content).toBe('');
+  const afterDoneEmpty = onToolResultEvent(sessionId, {
+    toolUseIds: ['tu-empty'],
+    summary: 'done',
+  }, null)!;
+  expect(afterDoneEmpty.persistId).toBe(fullEmpty.persistId);
+  expect(afterDoneEmpty.content).toBe('');
+
+  // Case 2: Short tool_result_full ("ok", < 4 chars) followed by synthetic { summary: 'done' }.
+  onToolUseEvent(sessionId, {
+    toolUseId: 'tu-short',
+    toolName: 'mcp__cindy_helper__call_tool',
+    input: { name: 'ping', args: {} },
+  }, null);
+  const fullShort = onToolResultFullEvent(sessionId, {
+    toolUseId: 'tu-short',
+    fullText: 'ok',
+  }, null)!;
+  expect(fullShort.content).toBe('ok');
+  const afterDoneShort = onToolResultEvent(sessionId, {
+    toolUseIds: ['tu-short'],
+    summary: 'done',
+  }, null)!;
+  expect(afterDoneShort.persistId).toBe(fullShort.persistId);
+  expect(afterDoneShort.content).toBe('ok');
+
+  await drainPersistQueue();
+  const doneUpdates = vi.mocked(updateMessageContent).mock.calls.filter(
+    ([sid, , content]) => sid === sessionId && content === 'done',
+  );
+  expect(doneUpdates).toEqual([]);
+  clearSessionPersistState(sessionId);
+});

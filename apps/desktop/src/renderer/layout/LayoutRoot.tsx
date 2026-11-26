@@ -21,6 +21,7 @@ import {
 } from '../../shared/layoutTree';
 import { SidebarPresentationContext, useSidebarPresentation } from './sidebarPresentation';
 import { sidebarExpansionWidth } from './sidebarExpansion';
+import { useRightSidebarExpansionPreference } from '../hooks/useRightSidebarExpansionPreference';
 import { installGhostDevTools } from '../cindy-brain/ghostDevTools';
 import { ensureGhostPanelsRegistered, useGhostPanelsSync } from '../cindy-brain/ghostPanels';
 import type { InstalledGhost } from '../../shared/ghost';
@@ -993,10 +994,13 @@ export function LayoutRoot({
   useEffect(() => window.electronAPI.layout.onChanged(({ layout: next }) => setLayout(next)), []);
   const layoutRootRef = useRef<HTMLDivElement>(null);
 
+  const [expandWindowForRightSidebar] = useRightSidebarExpansionPreference();
   const expansionEntries = layout.content.type === 'split' && layout.content.direction === 'row'
     ? activeSplitLedger(layout.content.children).entries : [];
   const lastExpansionEntry = expansionEntries.at(-1);
-  const expandsRight = lastExpansionEntry?.node.type === 'pane' &&
+  const expandsRight =
+    expandWindowForRightSidebar &&
+    lastExpansionEntry?.node.type === 'pane' &&
     lastExpansionEntry.node.panelKind === 'right-tabs';
   const sidebarPresentation = useSidebarPresentation(
     layoutRootRef,

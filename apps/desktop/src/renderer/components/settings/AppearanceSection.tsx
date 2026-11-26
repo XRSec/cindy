@@ -27,6 +27,8 @@ import {
   useFontSettings,
 } from '@/hooks/useFontSettings';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
+import { useRightSidebarExpansionPreference } from '@/hooks/useRightSidebarExpansionPreference';
+import { Switch } from '@/components/ui/switch';
 import { getThemeFamilies, resolveFamilyVariant, type ThemeFamily } from '@/themes/families';
 import { resolveThemeValue } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
@@ -353,6 +355,8 @@ export function AppearanceSection() {
   const customized = (key: string, legacy: boolean) => customizedKeys ? customizedKeys.includes(key) : legacy;
   const { mode: sidebarViewMode, setMode: setSidebarViewMode } = useSidebarCardMode();
   const { mode: sidebarMainViewMode, setMode: setSidebarMainViewMode } = useSidebarMainViewMode();
+  const [expandWindowForRightSidebar, setExpandWindowForRightSidebar] =
+    useRightSidebarExpansionPreference();
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
@@ -911,6 +915,26 @@ export function AppearanceSection() {
                   onValueChange={setSidebarMainViewMode}
                   options={appearanceSettings.sidebarMainListModeLabel.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
                 />
+              }
+            />
+
+            <SettingsRow
+              id={appearanceSettings.rightSidebarExpandWindow.targetId}
+              title={t(appearanceSettings.rightSidebarExpandWindow.titleKey)}
+              hint={t(appearanceSettings.rightSidebarExpandWindow.descriptionKey)}
+              trailing={
+                <div className="flex items-center gap-2">
+                  <DefaultOverrideControls
+                    isCustomized={expandWindowForRightSidebar}
+                    onReset={() => setExpandWindowForRightSidebar(false)}
+                  />
+                  <Switch
+                    data-setting-id={appearanceSettings.rightSidebarExpandWindow.id}
+                    aria-label={t(appearanceSettings.rightSidebarExpandWindow.titleKey)}
+                    checked={expandWindowForRightSidebar}
+                    onCheckedChange={setExpandWindowForRightSidebar}
+                  />
+                </div>
               }
             />
 

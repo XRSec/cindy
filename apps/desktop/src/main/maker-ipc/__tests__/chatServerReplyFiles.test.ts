@@ -365,6 +365,28 @@ describe('group reply file delivery', () => {
     await expect(result.attachments[0]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
   });
 
+  it('skips in-working-dir directory links without failing or flagging outside files', async () => {
+    const repoDir = path.join(work, 'Antigravity-Manager');
+    await fs.mkdir(repoDir, { recursive: true });
+    const dirLink = path.join(work, 'repo-link');
+    await fs.symlink(repoDir, dirLink, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      const result = await prepareChatReplyFiles(
+        `Repo at [Antigravity-Manager](${pathToFileURL(repoDir).href}), alias [repo-link](./repo-link), and [report](./report.pdf).`,
+        'lane',
+        () => {},
+        undefined,
+        true,
+      );
+      expect(result.omittedFiles).toBeUndefined();
+      expect(result.text).toBe('Repo at Antigravity-Manager, alias repo-link, and report.');
+      expect(result.attachments).toHaveLength(1);
+      expect(result.attachments[0]!.name).toBe('report.pdf');
+    } finally {
+      await fs.unlink(dirLink);
+    }
+  });
+
   it('refuses too many files, empty files and directories', async () => {
     const text = Array.from({ length: 21 }, (_, i) => `[file](./${i}.pdf)`).join('\n');
     await expect(prepareChatReplyFiles(text, 'lane', () => {})).rejects.toThrow('ATTACHMENT_UNAVAILABLE');

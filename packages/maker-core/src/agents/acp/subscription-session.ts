@@ -40,7 +40,38 @@ export class AcpSubscriptionSession {
   private legacyModels: AcpRecord[] = [];
   private nativeDefaults = new Map<string, Effort>();
   private pendingUpdates: Array<{ sessionId: unknown; update: AcpRecord }> = [];
+  private title: string | undefined;
+  private titleWaiters = new Set<(title: string | undefined) => void>();
+  private closed = false;
   tier: { id: string; name: string } | undefined;
+  /** Title published by the agent through `session_info_update`, if any. */
+  get sessionTitle(): string | undefined { return this.title; }
+  private resolveTitleWaiters(title: string | undefined): void {
+    for (const resolve of this.titleWaiters) resolve(title);
+    this.titleWaiters.clear();
+  }
+  /** Wait briefly for `session_info_update` to deliver a native title before falling back. */
+  waitForSessionTitle(timeoutMs = 5000): Promise<string | undefined> {
+    if (this.title) return Promise.resolve(this.title);
+    if (this.closed || timeoutMs <= 0) return Promise.resolve(undefined);
+    return new Promise(resolve => {
+      let settled = false;
+      const done = (value: string | undefined) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.titleWaiters.delete(done);
+        resolve(value);
+      };
+      const timer = setTimeout(() => done(this.title), timeoutMs);
+      timer.unref?.();
+      this.titleWaiters.add(done);
+    });
+  }
+  /** Release any pending title waiters when a turn finishes or fails without a title. */
+  notifyTitleTurnSettled(): void {
+    if (this.title || !this.busy) this.resolveTitleWaiters(this.title);
+  }
   private readTier(reply: AcpRecord): void {
     const tier = record(record(record(reply._meta).antigravity).tier);
     if (typeof tier.id === 'string' && typeof tier.name === 'string') this.tier = { id: tier.id, name: tier.name };
@@ -52,8 +83,9 @@ export class AcpSubscriptionSession {
   currentMode: string | undefined;
   constructor(private options: AcpSubscriptionOptions) {
     this.client = new AcpClient(options.transport, () => queueMicrotask(() => {
-      this.ready = false; this.authenticated = false;
+      this.ready = false; this.authenticated = false; this.closed = true;
       for (const permission of this.permissions) permission.abort();
+      this.resolveTitleWaiters(this.title);
       options.onClose?.();
     }));
     this.client.onNotification = (method, params) => {
@@ -62,7 +94,7 @@ export class AcpSubscriptionSession {
       if (!this.ready) {
         // new/load may publish control state before their response. Preserve it,
         // but never replay historical text/tool events as a new Cindy turn.
-        if (['usage_update', 'config_option_update', 'current_mode_update', 'available_commands_update'].includes(String(update.sessionUpdate))) {
+        if (['usage_update', 'config_option_update', 'current_mode_update', 'available_commands_update', 'session_info_update'].includes(String(update.sessionUpdate))) {
           this.pendingUpdates.push({ sessionId: params.sessionId, update });
           if (this.pendingUpdates.length > 64) this.pendingUpdates.shift();
         }
@@ -103,6 +135,10 @@ export class AcpSubscriptionSession {
     if (update.sessionUpdate === 'config_option_update') this.applyConfigOptions(update);
     if (update.sessionUpdate === 'current_mode_update' && typeof update.currentModeId === 'string') this.currentMode = update.currentModeId;
     if (update.sessionUpdate === 'available_commands_update') this.applyAvailableCommands(update);
+    if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string' && update.title.trim()) {
+      this.title = update.title.trim();
+      this.resolveTitleWaiters(this.title);
+    }
     this.options.onUpdate(update);
   }
   private applyAvailableCommands(update: AcpRecord): void {

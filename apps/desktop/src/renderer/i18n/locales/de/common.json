@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Google-Nutzung",
+    "quotaUnavailable": "Das Kontingent des Kontos ist derzeit nicht verfügbar",
+    "quotaGuide": "Diese ACP-Version meldet kein Kontingent und keine Rücksetzzeit. Verwende /usage in der offiziellen Antigravity CLI.",
+    "openQuotaGuide": "Offizielle Kontingentabfrage öffnen",
+    "moneyUnavailable": "Diese Schnittstelle meldet weder Guthaben noch tatsächliche Kosten.",
+    "context": "Kontext der Sitzung (zuletzt gemeldet)",
+    "lastTurnTokens": "Tokens der letzten Runde",
+    "unavailable": "Nicht verfügbar",
+    "modelControlsThinking": "Dieses Modell steuert den Denkaufwand selbst.",
+    "noFastMode": "Diese Quelle bietet keinen separaten Wechsel zwischen Schnell und Standard."
+  },
   "runtimePlugins": {
     "save": "Speichern",
     "promptUnsupported": "Dieser Pi-Ausführungsort unterstützt keine Systemanweisungsfragmente.",
@@ -2356,6 +2368,10 @@
         "label": "Listenstil",
         "hint": "Für nicht angeheftete Sitzungen: Text ist einzeilig; Liste ergänzt eine Vorschau.",
         "aria": "Stil der Sitzungsliste wechseln"
+      },
+      "rightSidebarExpandWindow": {
+        "label": "Fensterbreite beim Öffnen der rechten Seitenleiste erweitern",
+        "hint": "Wenn deaktiviert, bleibt die gesamte Fensterbreite konstant und der Chatbereich wird beim Öffnen der rechten Seitenleiste verschmälert."
       },
       "wallpaper": {
         "title": "Hintergrundbild",
@@ -11304,7 +11320,8 @@
       "back": "Zurück",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} Tokens",
-      "noProgress": "Noch keine Fortschrittsdetails"
+      "noProgress": "Noch keine Fortschrittsdetails",
+      "locateInChat": "Im Chat anzeigen"
     },
     "resourceUsage": {
       "sections": {
@@ -16009,7 +16026,10 @@
       "stopBashTitle": "Noch laufende Hintergrundaufgaben dieser Sitzung stoppen (der Sitzungsprozess bleibt erhalten)",
       "stopping": "Wird gestoppt…",
       "remoteStopUnsupported": "Die Version von {{appName}} auf dem Remote-Rechner ist zu alt, um Hintergrundaufgaben von hier aus zu stoppen. Aktualisiere sie und versuche es erneut",
-      "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
+      "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut",
+      "waitingSubagentSingle": "Warte auf Subagent · {{label}}",
+      "waitingSubagentMultiple": "Warte auf {{count}} Subagenten · {{label}}",
+      "concurrentBadge": "{{count}} im Hintergrund"
     },
     "interruptedBanner": {
       "text": "Diese Aufgabe wurde unterbrochen, weil die App während der Ausführung beendet wurde.",
@@ -16970,7 +16990,8 @@
       "closeDescription": "Die zugehörige Aufgabe in der linken Seitenleiste wird ebenfalls archiviert.",
       "closeDescriptionRunning": "Die zugehörige Aufgabe in der linken Seitenleiste wird ebenfalls archiviert und ihre Worker werden angehalten.",
       "closeConfirm": "Schließen und archivieren",
-      "closeFailed": "Der Nebenchat konnte nicht geschlossen werden. Versuch es erneut."
+      "closeFailed": "Der Nebenchat konnte nicht geschlossen werden. Versuch es erneut.",
+      "btwCommandDescription": "Schnelle Rückfrage im Nebenchat mit dem Kontext dieser Aufgabe stellen. Text nach /btw wird sofort gesendet."
     },
     "teammateProcess": {
       "empty": "Für diese Antwort sind keine Prozessdetails vorhanden",
@@ -17099,21 +17120,74 @@
     },
     "quickSwitcher": {
       "title": "Projekt oder Aufgabe wechseln",
-      "placeholder": "Projekte, Aufgabentitel oder Nachrichten durchsuchen…",
-      "hint": "Projektnamen, Aufgabentitel oder Nachrichtentext zum Wechseln eingeben.",
-      "loading": "Aufgabentitel werden geladen…",
-      "noResults": "Keine Treffer. Versuche einen anderen Suchbegriff.",
-      "incomplete": "Einige Verzeichnisse sind nicht verfügbar oder unvollständig. Verbinde oder aktualisiere das Quellgerät und öffne die Suche erneut.",
-      "unavailable": "Dieses Ziel ist nicht mehr verfügbar. Aktualisiere die Suche und prüfe den Zugriff auf das Gerät oder Verzeichnis.",
-      "refine": "24 Treffer werden angezeigt. Tippe weiter, um die Ergebnisse einzugrenzen.",
-      "keys": "↑ ↓ Auswählen · Enter Öffnen · Esc Schließen",
+      "placeholder": "Chats oder Projekte suchen oder Befehl eingeben…",
+      "placeholderFiltered": "Suchen…",
+      "placeholderCompose": "Nachricht schreiben…",
+      "clear": "Suche und Filter löschen",
+      "removeFilter": "Filter {{label}} entfernen",
+      "hint": "Unterhaltungen und Projekte durchsuchen oder mit Tab eine Nachricht schreiben.",
+      "loading": "Unterhaltungen werden gelesen…",
+      "noResults": "Keine Treffer. Drücken Sie Tab, um mit diesem Text einen Chat zu starten.",
+      "incomplete": "Einige Verzeichnisse sind nicht verfügbar oder unvollständig. Verbinden oder aktualisieren Sie das Quellgerät und öffnen Sie die Suche erneut.",
+      "unavailable": "Dieses Ziel ist nicht mehr verfügbar. Aktualisieren Sie die Suche und prüfen Sie den Zugriff auf Gerät oder Verzeichnis.",
+      "refine": "24 Treffer werden angezeigt. Tippen Sie weiter, um einzugrenzen.",
+      "keys": "↑ ↓ Auswählen · ← → Typ · Tab Nachricht · ↵ Öffnen · Esc Schließen",
       "project": "Projekt",
-      "session": "Aufgabe",
+      "session": "Chat",
       "cancel": "Abbrechen",
-      "offline": "Dieses Gerät ist offline oder verbindet sich noch.",
+      "offline": "Dieses Gerät ist offline oder stellt noch eine Verbindung her.",
       "missing": "Diese Aufgabe oder dieses Verzeichnis existiert nicht mehr.",
-      "changed": "Dieses Projekt wurde geändert. Suche erneut, um den aktuellen Speicherort auszuwählen.",
-      "access": "Der Zugriff auf dieses Gerät oder diese Aufgabe wurde verweigert."
+      "changed": "Dieses Projekt wurde geändert. Suchen Sie erneut, um den aktuellen Ort zu wählen.",
+      "access": "Der Zugriff auf dieses Gerät oder diese Aufgabe wurde verweigert.",
+      "tabs": {
+        "all": "Alle",
+        "chats": "Chats",
+        "projects": "Projekte",
+        "running": "Wird ausgeführt",
+        "archived": "Archiviert"
+      },
+      "sections": {
+        "running": "Wird ausgeführt",
+        "recent": "Zuletzt verwendet",
+        "actions": "Aktionen",
+        "results": "Treffer",
+        "archived": "Archiviert",
+        "compose": "Senden an"
+      },
+      "archivedCollapse": "Archiviert ({{count}})",
+      "actions": {
+        "newChat": "Neuer Chat",
+        "newChatSubtitle": "Neue Aufgabe im Standard-Arbeitsbereich öffnen",
+        "newDialogue": "Chat ohne Projekt",
+        "newDialogueSubtitle": "Unterhaltung ohne Projektordner starten",
+        "openSettings": "Einstellungen öffnen",
+        "openSettingsSubtitle": "Einstellungen, Modelle und Tastenkürzel anpassen"
+      },
+      "compose": {
+        "newChat": "Neuer Chat mit Nachricht",
+        "newChatSubtitle": "Neuen Chat mit vorbereitetem Entwurf öffnen",
+        "inProject": "Neue Aufgabe in {{project}} starten",
+        "inProjectSubtitle": "Nachricht in {{path}} vorbereiten",
+        "newDialogue": "Chat ohne Projekt mit Nachricht",
+        "newDialogueSubtitle": "Nachricht ohne Projektordner vorbereiten"
+      },
+      "time": {
+        "justNow": "Gerade eben",
+        "withinHour": "Letzte Std.",
+        "today": "Heute",
+        "yesterday": "Gestern",
+        "thisWeek": "Diese Woche",
+        "older": "Älter"
+      },
+      "footer": {
+        "select": "Wählen",
+        "type": "Typ",
+        "compose": "Nachricht",
+        "search": "Suche",
+        "open": "Öffnen",
+        "send": "Weiter",
+        "close": "Schließen"
+      }
     },
     "agentStatus": {
       "waitingRemoteResponse": "Warten auf die Antwort des entfernten Geräts…",
@@ -23477,17 +23551,5 @@
     "review": "$t(macControlPermission.selectApp)\nFalls angeboten, lässt sich die Kontrolle auf ausgewählte Apps beschränken. Vollständige Kontrolle erlaubt Zugriff auf alle Apps und Daten. Wenn du zustimmst, lies und bestätige jeden Punkt und erlaube den Zugriff unten im Fenster.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nTastatur und Maus aus der Ferne wirken auf den ganzen Mac und brauchen deshalb die Kontrolle über den ganzen Mac: Wähle beim Hinzufügen mit + „Override System Protections“; ist die App schon aufgeführt, aktiviere unter ⓘ „Control Your Entire Mac and All Apps“. Sind nur ausgewählte Apps erlaubt, blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Prüfe vor dem Erlauben den Zugriff, den macOS auflistet.",
     "chosenAppsOnly": "{{app}} darf nur die ausgewählten Apps steuern, daher blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Für die Fernsteuerung klicke in „System & App Protection Override“ neben {{app}} auf ⓘ und aktiviere „Control Your Entire Mac and All Apps“."
-  },
-  "googleSubscription": {
-    "usage": "Google-Nutzung",
-    "quotaUnavailable": "Das Kontingent des Kontos ist derzeit nicht verfügbar",
-    "quotaGuide": "Diese ACP-Version meldet kein Kontingent und keine Rücksetzzeit. Verwende /usage in der offiziellen Antigravity CLI.",
-    "openQuotaGuide": "Offizielle Kontingentabfrage öffnen",
-    "moneyUnavailable": "Diese Schnittstelle meldet weder Guthaben noch tatsächliche Kosten.",
-    "context": "Kontext der Sitzung (zuletzt gemeldet)",
-    "lastTurnTokens": "Tokens der letzten Runde",
-    "unavailable": "Nicht verfügbar",
-    "modelControlsThinking": "Dieses Modell steuert den Denkaufwand selbst.",
-    "noFastMode": "Diese Quelle bietet keinen separaten Wechsel zwischen Schnell und Standard."
   }
 }

@@ -67,6 +67,16 @@ export const appearanceSettings = defineSettings({
     targetId: 'settings-search-target-appearance-sidebar',
     titleKey: 'settings.appearance.sidebarAndPanels',
     sectionKey: 'settings.appearance.sidebarAndPanels',
+    aliases: [
+      '右侧栏',
+      '右侧面板',
+      '窗口总宽',
+      '向右拓宽窗口',
+      '向右展开窗口',
+      'right sidebar',
+      'window width',
+      'expand window',
+    ],
   },
   chatLayout: {
     id: 'appearance.chatLayout',
@@ -263,6 +273,16 @@ export const appearanceSettings = defineSettings({
       { value: 'text', labelKey: 'ccAgent.sidebar.viewStyleList' },
       { value: 'list', labelKey: 'ccAgent.sidebar.viewStyleListWide' },
     ],
+  },
+  rightSidebarExpandWindow: {
+    id: 'settings.appearance.rightSidebarExpandWindow',
+    fallbackTargetId: 'settings-search-target-appearance-sidebar',
+    tab: 'appearance',
+    targetId: 'settings-search-settings-appearance-rightSidebarExpandWindow',
+    titleKey: 'settings.appearance.rightSidebarExpandWindow.label',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    descriptionKey: 'settings.appearance.rightSidebarExpandWindow.hint',
+    aliases: ['右侧栏', '窗口总宽', '向右拓宽窗口', 'right sidebar', 'window width'],
   },
   streamFade: {
     id: 'appearance.streamFade',

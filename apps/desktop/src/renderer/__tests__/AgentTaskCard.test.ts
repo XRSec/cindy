@@ -866,4 +866,87 @@ describe('AgentTaskCard', () => {
     expect(openBackgroundTasksTabMock).not.toHaveBeenCalled();
     expect(progressLine(normal.container)).toBeNull();
   });
+
+  it('renders subagentType chip, live collapsed activity line, background-panel quick-open, and strips <specialist_handback> / bare "done"', () => {
+    openBackgroundTasksTabMock.mockClear();
+    const runningRender = render(
+      withPanelHost(
+        'session-agy',
+        React.createElement(AgentTaskCard, {
+          sessionId: 'session-agy',
+          toolCall: {
+            clientId: 'agy-card-1',
+            role: 'tool_use',
+            content: '',
+            toolName: 'invoke_subagent',
+            toolUseId: 'call-agy-1',
+            toolInput: {
+              Prompt: '# TASK BRIEF: MS-C Live UX Polish -> moCode\nTarget Repo: `/Users/xr/cindy`',
+            },
+          },
+          result: 'done',
+          update: {
+            provider: 'antigravity',
+            taskId: 'e915cc84-77d0-49fd-b0f1-541f5da006ad',
+            parentToolUseId: 'call-agy-1',
+            status: 'running',
+            taskType: 'local_agent',
+            subagentType: 'moCode',
+            title: 'MS-C Live UX Polish',
+            lastToolName: 'read_file',
+            summary: 'Analyzed BackgroundTasksBody.tsx',
+          },
+        }),
+      ),
+    );
+
+    expect(
+      runningRender.container.querySelector('[data-agent-task-type-chip="true"]')?.textContent,
+    ).toBe('moCode');
+    expect(
+      runningRender.container.querySelector('[data-subagent-live-progress="true"]')?.textContent,
+    ).toBe('read_file · Analyzed BackgroundTasksBody.tsx');
+    expect(runningRender.container.textContent).not.toContain('done');
+
+    const quickOpenBtn = runningRender.container.querySelector<HTMLButtonElement>(
+      '[data-agent-task-open-background-tasks="true"]',
+    );
+    expect(quickOpenBtn).not.toBeNull();
+    act(() => {
+      quickOpenBtn!.click();
+    });
+    expect(openBackgroundTasksTabMock).toHaveBeenCalledWith('session-agy', {
+      focusTaskId: 'e915cc84-77d0-49fd-b0f1-541f5da006ad',
+    });
+
+    const completedRender = render(
+      React.createElement(AgentTaskCard, {
+        sessionId: 'session-agy',
+        toolCall: {
+          clientId: 'agy-card-2',
+          role: 'tool_use',
+          content: '',
+          toolName: 'invoke_subagent',
+          toolUseId: 'call-agy-2',
+        },
+        result: 'done',
+        update: {
+          provider: 'antigravity',
+          taskId: 'e915cc84-77d0-49fd-b0f1-541f5da006ad',
+          parentToolUseId: 'call-agy-2',
+          status: 'completed',
+          taskType: 'local_agent',
+          subagentType: 'moCode',
+          title: 'MS-C Live UX Polish',
+          summary: '<specialist_handback>\nAll 55 card tests passed.\n</specialist_handback>',
+        },
+      }),
+    );
+
+    expect(completedRender.container.textContent).toContain('All 55 card tests passed.');
+    expect(completedRender.container.textContent).not.toContain('specialist_handback');
+    expect(
+      completedRender.container.querySelector('[data-subagent-live-progress="true"]'),
+    ).toBeNull();
+  });
 });

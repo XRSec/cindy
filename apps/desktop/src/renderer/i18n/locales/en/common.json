@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Google usage",
+    "quotaUnavailable": "Account quota is currently unavailable",
+    "quotaGuide": "This ACP version does not expose account quota or reset times. View them with /usage in the official Antigravity CLI.",
+    "openQuotaGuide": "How to view official quota",
+    "moneyUnavailable": "Credits balance and cash charges are not reported by this interface.",
+    "context": "Session context (latest report)",
+    "lastTurnTokens": "Last turn tokens",
+    "unavailable": "Unavailable",
+    "modelControlsThinking": "Reasoning effort is managed by this model.",
+    "noFastMode": "This source does not expose a separate Fast / Standard switch."
+  },
   "runtimePlugins": {
     "save": "Save",
     "promptUnsupported": "This Pi execution location does not support system prompt fragments.",
@@ -2356,6 +2368,10 @@
         "label": "List Style",
         "hint": "For unpinned sessions: Text uses one line; List adds a preview.",
         "aria": "Switch session list style"
+      },
+      "rightSidebarExpandWindow": {
+        "label": "Expand window width when opening right sidebar",
+        "hint": "When off, keeps the total window width constant and narrows the chat area when opening the right sidebar."
       },
       "wallpaper": {
         "title": "Wallpaper",
@@ -11304,7 +11320,8 @@
       "back": "Back",
       "progressSummary": "{{done}}/{{total}} agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "No progress details yet"
+      "noProgress": "No progress details yet",
+      "locateInChat": "Locate in chat"
     },
     "resourceUsage": {
       "sections": {
@@ -16046,7 +16063,10 @@
       "stopBashTitle": "Stop the background tasks still running in this session (keeps the session process)",
       "stopping": "Stopping…",
       "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
-      "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
+      "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later",
+      "waitingSubagentSingle": "Waiting on subagent · {{label}}",
+      "waitingSubagentMultiple": "Waiting on {{count}} subagents · {{label}}",
+      "concurrentBadge": "{{count}} background"
     },
     "interruptedBanner": {
       "text": "This task was interrupted because the app exited while it was running.",
@@ -17007,7 +17027,8 @@
       "closeDescription": "The matching task in the left sidebar will also be archived.",
       "closeDescriptionRunning": "The matching task in the left sidebar will also be archived, and its workers will stop.",
       "closeConfirm": "Close and archive",
-      "closeFailed": "Could not close the side chat. Try again."
+      "closeFailed": "Could not close the side chat. Try again.",
+      "btwCommandDescription": "Ask a quick side question using this task’s context. Text after /btw is sent immediately."
     },
     "botStartedTasks": {
       "started": "Tasks started",
@@ -17099,21 +17120,74 @@
     },
     "quickSwitcher": {
       "title": "Switch Project or Task",
-      "placeholder": "Search projects, task titles, or messages…",
-      "hint": "Type a project name, task title, or message text to switch.",
-      "loading": "Reading task titles…",
-      "noResults": "No matches. Try a different name.",
+      "placeholder": "Search or start a chat…",
+      "placeholderFiltered": "Search…",
+      "placeholderCompose": "Write a message…",
+      "clear": "Clear search and filters",
+      "removeFilter": "Remove filter {{label}}",
+      "hint": "Search conversations and projects, or press Tab to write a message.",
+      "loading": "Reading conversations…",
+      "noResults": "No matches. Press Tab to start a chat with this text.",
       "incomplete": "Some directories are unavailable or incomplete. Reconnect or update the source device, then reopen search.",
       "unavailable": "This target is no longer available. Refresh search and check access to its device or directory.",
       "refine": "Showing 24 matches. Keep typing to narrow the results.",
-      "keys": "↑ ↓ Select · Enter Open · Esc Close",
+      "keys": "↑ ↓ Select · ← → Type · Tab Message · ↵ Open · Esc Close",
       "project": "Project",
-      "session": "Task",
+      "session": "Chat",
       "cancel": "Cancel",
       "offline": "This device is offline or still connecting.",
       "missing": "This task or directory no longer exists.",
       "changed": "This project changed. Search again to choose its current location.",
-      "access": "Access to this device or task was denied."
+      "access": "Access to this device or task was denied.",
+      "tabs": {
+        "all": "All",
+        "chats": "Chats",
+        "projects": "Projects",
+        "running": "Running",
+        "archived": "Archived"
+      },
+      "sections": {
+        "running": "Running",
+        "recent": "Recent",
+        "actions": "Actions",
+        "results": "Matches",
+        "archived": "Archived",
+        "compose": "Send to"
+      },
+      "archivedCollapse": "Archived ({{count}})",
+      "actions": {
+        "newChat": "New chat",
+        "newChatSubtitle": "Open a new task in your default workspace",
+        "newDialogue": "Standalone chat",
+        "newDialogueSubtitle": "Start a chat without attaching a project folder",
+        "openSettings": "Open settings",
+        "openSettingsSubtitle": "Configure preferences, models, and keyboard shortcuts"
+      },
+      "compose": {
+        "newChat": "New chat with message",
+        "newChatSubtitle": "Open a new chat with your draft ready to send",
+        "inProject": "New task in {{project}} and send",
+        "inProjectSubtitle": "Prepare this message inside {{path}}",
+        "newDialogue": "Standalone chat with message",
+        "newDialogueSubtitle": "Prepare this message without a project folder"
+      },
+      "time": {
+        "justNow": "Just now",
+        "withinHour": "Within 1h",
+        "today": "Today",
+        "yesterday": "Yesterday",
+        "thisWeek": "This week",
+        "older": "Older"
+      },
+      "footer": {
+        "select": "Select",
+        "type": "Type",
+        "compose": "Message",
+        "search": "Search",
+        "open": "Open",
+        "send": "Draft",
+        "close": "Close"
+      }
     },
     "agentStatus": {
       "waitingRemoteResponse": "Waiting for the remote response…",
@@ -23477,17 +23551,5 @@
     "review": "$t(macControlPermission.selectApp)\nIf offered, Choose Apps limits which apps it can control. Full control gives the app access to all apps and data. If you agree, acknowledge each item, then choose Allow at the bottom.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nRemote keyboard and mouse act anywhere on this Mac, so they need control of the whole Mac: when adding with +, choose Override System Protections; for an app already listed, turn on Control Your Entire Mac and All Apps under ⓘ. With chosen apps only, macOS blocks all remote keyboard and mouse input. Review the access macOS lists before you allow it.",
     "chosenAppsOnly": "{{app}} can control only the apps you chose, so macOS blocks all remote keyboard and mouse input. To control this Mac remotely, click ⓘ next to {{app}} in System & App Protection Override and turn on Control Your Entire Mac and All Apps."
-  },
-  "googleSubscription": {
-    "usage": "Google usage",
-    "quotaUnavailable": "Account quota is currently unavailable",
-    "quotaGuide": "This ACP version does not expose account quota or reset times. View them with /usage in the official Antigravity CLI.",
-    "openQuotaGuide": "How to view official quota",
-    "moneyUnavailable": "Credits balance and cash charges are not reported by this interface.",
-    "context": "Session context (latest report)",
-    "lastTurnTokens": "Last turn tokens",
-    "unavailable": "Unavailable",
-    "modelControlsThinking": "Reasoning effort is managed by this model.",
-    "noFastMode": "This source does not expose a separate Fast / Standard switch."
   }
 }

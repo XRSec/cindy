@@ -3,7 +3,7 @@
 // 后台命令卡的「仍在运行」证据:运行中每秒刷新的运行时长 + 展开区的命令、开始时间与
 // 输出文件末尾(运行中轮询,收起即停)。
 
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,27 +19,72 @@ vi.mock('@/hooks/useExpandedBlockMemory', () => ({
   useExpandedBlockMemory: () => ({ expanded: expandedState.value, setExpanded: vi.fn() }),
 }));
 
-const { readTailMock, remoteState } = vi.hoisted(() => ({
-  readTailMock: vi.fn(),
-  remoteState: { value: false },
-}));
+const { readTailMock, remoteState, stopTaskMock, storeSnapshotState, storeListeners } = vi.hoisted(
+  () => ({
+    readTailMock: vi.fn(),
+    remoteState: { value: false },
+    stopTaskMock: vi.fn(async () => ({ ok: true as const })),
+    storeSnapshotState: {
+      messages: [] as unknown[],
+      taskUpdates: new Map<string, unknown>(),
+      isStreaming: false,
+    },
+    storeListeners: new Set<() => void>(),
+  }),
+);
 vi.mock('@/lib/makerTransport', () => ({
   getWorkflowProgressFor: vi.fn(async () => null),
   isRemoteSessionSticky: () => remoteState.value,
   readBackgroundTaskOutputTailFor: readTailMock,
+  listSessionBackgroundTasksFor: vi.fn(async () => ({ tasks: [] })),
+  getAntigravitySubagentsFor: vi.fn(async () => ({ subagents: [] })),
 }));
 vi.mock('@/lib/backgroundTaskStop', () => ({
   canManageBackgroundTasks: () => true,
-  stopBackgroundTask: vi.fn(async () => {}),
+  stopBackgroundTask: stopTaskMock,
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  EMPTY_TASK_UPDATES: new Map(),
+  makerChatStore: {
+    subscribe: (_sessionId: string, cb: () => void) => {
+      storeListeners.add(cb);
+      return () => storeListeners.delete(cb);
+    },
+    getSnapshot: () => storeSnapshotState,
+    enterView: () => () => {},
+    ensureInitialMessages: () => {},
+    captureRunningClaudeTaskIds: () => new Set(),
+    seedBackgroundTaskSnapshots: () => {},
+  },
+}));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  getSessionDeviceId: () => undefined,
+  useRemoteDevices: () => [],
+}));
+vi.mock('@/hooks/useSubagentRunStatusIndex', () => ({
+  useSubagentRunSummaries: () => ({ statuses: undefined, summaries: undefined }),
+}));
+vi.mock('@/components/chat/MarkdownRenderer', () => ({
+  MarkdownRenderer: ({ content }: { content: string }) => <div data-md="true">{content}</div>,
 }));
 
 vi.mock('@/features/right-sidebar/lib/openBackgroundTasksTab', () => ({
   openBackgroundTasksTab: vi.fn(),
 }));
 
-vi.mock('@/features/right-sidebar/plugins/background-tasks/listSessionTasks', () => ({
-  extractWorkflowTaskId: () => undefined,
-}));
+vi.mock(
+  '@/features/right-sidebar/plugins/background-tasks/listSessionTasks',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@/features/right-sidebar/plugins/background-tasks/listSessionTasks')
+      >();
+    return {
+      ...actual,
+      extractWorkflowTaskId: () => undefined,
+    };
+  },
+);
 
 vi.mock('@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip', () => ({
   WorkflowAgentStrip: () => null,
@@ -50,11 +95,21 @@ vi.mock('@/features/cc-agent/embeddedSessionNavigation', () => ({
 }));
 
 vi.mock('@/components/ui/collapse', () => ({
-  Collapse: ({ children }: { children: ReactNode }) => <>{children}</>,
+  Collapse: ({ open, children }: { open: boolean; children: ReactNode }) =>
+    open ? <>{children}</> : null,
 }));
 
+import { BackgroundTasksBody } from '@/features/right-sidebar/plugins/background-tasks/BackgroundTasksBody';
+import type { TabKindHostContext } from '@/features/right-sidebar/types';
 import { AgentTaskCard } from '../AgentTaskCard';
-import { formatTaskElapsed, tailOutputLines } from '../AgentTaskLiveDetails';
+import {
+  TerminalOutputBox,
+  computeOutputPollDelayMs,
+  detectLocalServerPort,
+  formatTaskElapsed,
+  parseCommandExitCode,
+  tailOutputLines,
+} from '../AgentTaskLiveDetails';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 
 const START = Date.parse('2026-09-26T10:00:00.000Z');
@@ -243,5 +298,304 @@ describe('background command formatting', () => {
     expect(lines).toHaveLength(12);
     expect(lines[0]).toBe('line 19');
     expect(lines[11]).toBe('line 30');
+  });
+
+  it('computes adaptive poll intervals and exponential error backoff', () => {
+    expect(computeOutputPollDelayMs({ byteSize: 1024, errorCount: 0 })).toBe(2_000);
+    expect(computeOutputPollDelayMs({ byteSize: 131_072, errorCount: 0 })).toBe(2_000);
+    expect(computeOutputPollDelayMs({ byteSize: 200_000, errorCount: 0 })).toBe(5_000);
+    expect(computeOutputPollDelayMs({ byteSize: 600_000, errorCount: 0 })).toBe(10_000);
+    expect(computeOutputPollDelayMs({ errorCount: 1 })).toBe(10_000);
+    expect(computeOutputPollDelayMs({ errorCount: 2 })).toBe(20_000);
+    expect(computeOutputPollDelayMs({ errorCount: 3 })).toBe(40_000);
+    expect(computeOutputPollDelayMs({ errorCount: 5 })).toBe(60_000);
+  });
+
+  it('parses exit codes and detects localhost / 127.0.0.1 server ports', () => {
+    expect(parseCommandExitCode('Command exited with code 0.')).toBe(0);
+    expect(parseCommandExitCode('Error: Exit code 137')).toBe(137);
+    expect(parseCommandExitCode('normal output')).toBeUndefined();
+    expect(detectLocalServerPort('Local: http://localhost:5173/')).toBe(5173);
+    expect(detectLocalServerPort('Listening on 127.0.0.1:8787')).toBe(8787);
+    expect(detectLocalServerPort(undefined, 'vite --port 4173')).toBe(4173);
+  });
+});
+
+describe('Claude Desktop live command box, adaptive polling, and selection-safe auto-scroll', () => {
+  it('renders dir="ltr" command box with select-none "$ " prefix, copy button, exit code, and port', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    const longCmd = Array.from({ length: 10 }, (_, i) => `echo step-${i}`).join('\n') + '\nvite --port 5173';
+    const { container } = render(
+      <AgentTaskCard
+        sessionId="s-1"
+        toolCall={{
+          ...bashToolCall(),
+          toolInput: { command: longCmd, run_in_background: true },
+        }}
+        result="Command exited with code 2"
+        update={bashUpdate({
+          status: 'failed',
+          command: longCmd,
+          updatedAt: new Date(START + 10_000).toISOString(),
+        })}
+      />,
+    );
+    await flush();
+
+    const pre = container.querySelector<HTMLPreElement>('[data-command-prompt-box="true"]');
+    expect(pre?.getAttribute('dir')).toBe('ltr');
+    expect(pre?.className).toContain('max-h-28');
+    const promptSpan = pre?.querySelector('span');
+    expect(promptSpan?.className).toContain('select-none');
+    expect(promptSpan?.textContent).toBe('$\u00a0');
+
+    const copyBtn = container.querySelector<HTMLButtonElement>('[data-command-copy-button="true"]');
+    expect(copyBtn).not.toBeNull();
+    await act(async () => {
+      copyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith(longCmd);
+
+    const exitBadge = container.querySelector('[data-command-exit-code="2"]');
+    expect(exitBadge?.textContent).toBe('Exit 2');
+    expect(exitBadge?.className).toContain('text-[var(--error-fg)]');
+    expect(container.querySelector('[data-command-local-port="5173"]')?.textContent).toBe(
+      'localhost:5173',
+    );
+  });
+
+  it('steps down polling interval on >128KB output and retains settled snapshot once running becomes false', async () => {
+    readTailMock.mockResolvedValue({
+      ok: true,
+      text: 'ready on http://localhost:3000\n',
+      size: 200_000,
+      byteSize: 200_000,
+      ageMs: 1_000,
+      truncated: true,
+    });
+
+    const { container, rerender } = render(
+      <AgentTaskCard sessionId="s-1" toolCall={bashToolCall()} update={bashUpdate()} />,
+    );
+    await flush();
+    expect(readTailMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-output-truncated="true"]')).not.toBeNull();
+
+    // >128KB steps down to 5000ms: at 2000ms it has NOT polled again yet.
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await Promise.resolve();
+    });
+    expect(readTailMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+      await Promise.resolve();
+    });
+    expect(readTailMock).toHaveBeenCalledTimes(2);
+
+    // Transition running -> completed: stop polling and retain the settled output snapshot!
+    rerender(
+      <AgentTaskCard
+        sessionId="s-1"
+        toolCall={bashToolCall()}
+        result="Command exited with code 0"
+        update={bashUpdate({ status: 'completed' })}
+      />,
+    );
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+      await Promise.resolve();
+    });
+    expect(readTailMock).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-background-command-output="true"]')?.textContent).toContain(
+      'ready on http://localhost:3000',
+    );
+    expect(container.querySelector('[data-command-exit-code="0"]')?.textContent).toBe('Exit 0');
+  });
+
+  it('auto-scrolls only when pinned to bottom AND no text is selected inside <pre>', () => {
+    const { container, rerender } = render(<TerminalOutputBox text="line 1" />);
+    const pre = container.querySelector('pre')!;
+    Object.defineProperty(pre, 'scrollHeight', { configurable: true, value: 400 });
+    Object.defineProperty(pre, 'clientHeight', { configurable: true, value: 100 });
+    pre.scrollTop = 300;
+
+    // Pinned to bottom (400 - 300 - 100 = 0 < 16) -> auto-scrolls on update
+    Object.defineProperty(pre, 'scrollHeight', { configurable: true, value: 500 });
+    rerender(<TerminalOutputBox text="line 1\nline 2" />);
+    expect(pre.scrollTop).toBe(500);
+
+    // Active selection inside <pre> -> locks scroll even when pinned!
+    const textNode = pre.firstChild!;
+    const getSelSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      anchorNode: textNode,
+    } as unknown as Selection);
+    pre.scrollTop = 490;
+    Object.defineProperty(pre, 'scrollHeight', { configurable: true, value: 650 });
+    rerender(<TerminalOutputBox text="line 1\nline 2\nline 3" />);
+    expect(pre.scrollTop).toBe(490);
+    getSelSpy.mockRestore();
+
+    // User scrolls up (650 - 100 - 100 = 450 >= 16) -> unpins auto-scroll
+    pre.scrollTop = 100;
+    fireEvent.scroll(pre);
+    Object.defineProperty(pre, 'scrollHeight', { configurable: true, value: 800 });
+    rerender(<TerminalOutputBox text="line 1\nline 2\nline 3\nline 4" />);
+    expect(pre.scrollTop).toBe(100);
+  });
+});
+
+describe('BackgroundTasksBody Tasks Pane behavior', () => {
+  const hostCtx: TabKindHostContext = {
+    sessionId: 's-pane',
+    workdir: '/tmp/proj',
+    patchState: vi.fn(),
+  } as unknown as TabKindHostContext;
+
+  function emitStore(next: {
+    messages: unknown[];
+    taskUpdates: Map<string, unknown>;
+    isStreaming?: boolean;
+  }) {
+    storeSnapshotState.messages = next.messages;
+    storeSnapshotState.taskUpdates = next.taskUpdates;
+    storeSnapshotState.isStreaming = next.isStreaming ?? false;
+    for (const cb of storeListeners) cb();
+  }
+
+  it('orders service first in Running, collapses Finished while running > 0 and reactively opens on drain, expands bash inline, opens code-subagent-pane for agent, and locks Stop button via stoppingTaskIds', async () => {
+    stopTaskMock.mockClear();
+    let resolveStop!: (val: { ok: true }) => void;
+    stopTaskMock.mockImplementation(
+      () =>
+        new Promise<{ ok: true }>((res) => {
+          resolveStop = res;
+        }),
+    );
+
+    const svcUpdate: AgentTaskUpdate = {
+      provider: 'claude-code',
+      taskId: 'svc-1',
+      status: 'running',
+      taskType: 'local_bash',
+      backgroundCommandKind: 'service',
+      title: 'Dev Server',
+      command: 'vite --port 5173',
+    };
+    const agentUpdate: AgentTaskUpdate = {
+      provider: 'claude-code',
+      taskId: 'agent-done',
+      parentToolUseId: 'tu-agent',
+      status: 'completed',
+      taskType: 'local_agent',
+      title: 'Inspect API',
+      usage: { toolUses: 7, totalTokens: 12_400, durationMs: 14_000 },
+      summary: 'All endpoints verified.',
+      updatedAt: new Date(START + 20_000).toISOString(),
+    };
+
+    emitStore({
+      messages: [
+        {
+          id: 'm1',
+          clientId: 'c-agent',
+          sessionId: 's-pane',
+          role: 'tool_use',
+          toolUseId: 'tu-agent',
+          content: { toolName: 'Agent', input: { description: 'Inspect API', prompt: 'Check API' } },
+          agentMeta: null,
+          createdAt: new Date(START).toISOString(),
+        },
+        {
+          id: 'm2',
+          clientId: 'r-agent',
+          sessionId: 's-pane',
+          role: 'tool_result',
+          toolUseId: 'tu-agent',
+          content: 'All endpoints verified.',
+          agentMeta: null,
+          createdAt: new Date(START + 14_000).toISOString(),
+        },
+      ],
+      taskUpdates: new Map<string, unknown>([
+        ['svc-1', svcUpdate],
+        ['agent-done', agentUpdate],
+        ['tu-agent', agentUpdate],
+      ]),
+      isStreaming: true,
+    });
+
+    const { container } = render(
+      <BackgroundTasksBody state={{}} ctx={hostCtx} active shellVisible />,
+    );
+    await flush();
+
+    // Finished defaults to collapsed because running.length > 0!
+    const finishedToggle = container.querySelector<HTMLButtonElement>(
+      '[data-background-tasks-finished-toggle="true"]',
+    );
+    expect(finishedToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-background-task-row="agent-done"]')).toBeNull();
+
+    // Service row shows localhost:5173 subtitle and clicking row toggles inline bash accordion!
+    const svcRow = container.querySelector('[data-background-task-row="svc-1"]')!;
+    expect(svcRow.textContent).toContain('localhost:5173');
+    expect(container.querySelector('[data-bash-inline-accordion="svc-1"]')).toBeNull();
+    await act(async () => {
+      svcRow.querySelector('button')!.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-bash-inline-accordion="svc-1"]')).not.toBeNull();
+
+    // Clicking Stop sets stoppingTaskIds immediately (aria-busy + disabled) and prevents double-click!
+    const stopBtn = container.querySelector<HTMLButtonElement>(
+      '[data-background-task-stop="svc-1"]',
+    )!;
+    await act(async () => {
+      stopBtn.click();
+      stopBtn.click();
+      await Promise.resolve();
+    });
+    expect(stopTaskMock).toHaveBeenCalledTimes(1);
+    expect(stopBtn.getAttribute('aria-busy')).toBe('true');
+    expect(stopBtn.disabled).toBe(true);
+    resolveStop({ ok: true });
+
+    // Drain running tasks -> Finished section reactively opens!
+    await act(async () => {
+      emitStore({
+        messages: storeSnapshotState.messages,
+        taskUpdates: new Map<string, unknown>([
+          ['agent-done', agentUpdate],
+          ['tu-agent', agentUpdate],
+        ]),
+        isStreaming: false,
+      });
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-background-tasks-finished-toggle="true"]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+
+    // Clicking agent row opens code-subagent-pane with {toolUses} · {tokens} · {duration}!
+    const agentRowBtn = container.querySelector<HTMLButtonElement>(
+      '[data-background-task-row="agent-done"] button',
+    )!;
+    await act(async () => {
+      agentRowBtn.click();
+      await Promise.resolve();
+    });
+    const pane = container.querySelector('[data-subagent-pane="code-subagent-pane"]');
+    expect(pane).not.toBeNull();
+    expect(pane?.querySelector('[data-subagent-stats="true"]')?.textContent).toContain('7');
+    expect(pane?.textContent).toContain('All endpoints verified.');
   });
 });

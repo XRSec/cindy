@@ -206,7 +206,12 @@ import { TaskLiveScreenNotices } from '@/features/remote-desktop/TaskLiveScreenB
 import { useReadFailedScheduleRuns } from '@/features/scheduler/hooks/useReadFailedScheduleRuns';
 import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleSessionIndex';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
-import { countWorkingBashTasks, useBackgroundBashTasks } from '@/hooks/useBackgroundBashTasks';
+import {
+  countWorkingBashTasks,
+  listRunningSubagentTasks,
+  useBackgroundBashTasks,
+  type RunningSubagentTask,
+} from '@/hooks/useBackgroundBashTasks';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
 import { useRemoteSessionBackgroundTasks } from '@/hooks/useRemoteSessionBackgroundTasks';
 import { workflowAgentVisualState } from '@/features/right-sidebar/plugins/background-tasks/workflowProgressModel';
@@ -663,6 +668,8 @@ interface CCAgentSessionViewProps {
   onPendingSendStateChange?: (queued: boolean) => boolean;
   /** Called once the first real message is sent after optimistic creation, so the tab can switch back to canonical sessionId draftKey. */
   onPendingDraftSettled?: () => void;
+  /** One-shot consumer for `/btw <question>` auto-send when a side-chat tab mounts. */
+  consumeInitialAutoSend?: () => { prompt: string; attachments?: AttachedFile[] } | null;
 }
 
 /**
@@ -971,6 +978,7 @@ function CCAgentSessionContent({
   creationFailed = false,
   onPendingSendStateChange,
   onPendingDraftSettled,
+  consumeInitialAutoSend,
 }: CCAgentSessionViewProps = {}) {
   const { t } = useTranslation();
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
@@ -2808,10 +2816,15 @@ function CCAgentSessionContent({
     remoteDeviceId,
     agentStatus.isRunning || isStreaming,
   );
+  const runningSubagents = useMemo(
+    () => (isRemoteSession || remoteDeviceId ? [] : listRunningSubagentTasks(taskUpdates)),
+    [isRemoteSession, remoteDeviceId, taskUpdates],
+  );
   const backgroundModelActive = remoteDeviceId
     ? remoteBackground.active
-    : backgroundActivity.active;
+    : backgroundActivity.active || runningSubagents.length > 0;
   const backgroundBashTasks = remoteDeviceId ? remoteBackground.tasks : backgroundBash.tasks;
+  const activeBackgroundTaskCount = runningSubagents.length + backgroundBashTasks.length;
   // 与运行态互斥(turn 一开跑 main 即广播熄灭,这里再加一道渲染守卫防瞬时竞态):
   // 只在「无 turn 在跑」时才把状态栏切到后台子任务模式。
   const backgroundTasksActive =
@@ -2820,9 +2833,11 @@ function CCAgentSessionContent({
     !isStreaming &&
     Boolean(sessionId);
   // 插件引擎回答完仍在自己干活:状态栏用插件引擎文案,消息流按进行中显示
-  // (Agent 还没报完成的工具调用带转圈)。内置引擎的后台子任务 / 命令不走这里。
+  // (Agent 还没报完成的工具调用带转圈)。有明确子代理在跑时优先展示子代理等待态。
   const pluginEngineBackgroundWork =
-    backgroundTasksActive && backgroundModelActive &&
+    backgroundTasksActive &&
+    backgroundModelActive &&
+    runningSubagents.length === 0 &&
     (isPluginEngineKind(session?.agentKind) || session?.agentKind === 'antigravity');
   // SSH 与 device-link 镜像的 task 终态都可能在断连窗口丢失，不能用本地事件永久撑住状态栏。
   const runningWorkflow = useMemo(
@@ -3423,12 +3438,16 @@ function CCAgentSessionContent({
         clearSession();
         return;
       }
-      if (payload.command === 'side') {
+      if (payload.command === 'side' || payload.command === 'btw') {
         if (!sessionId || sideChatBlockedKey) {
           toast.info(t(sideChatBlockedKey ?? 'chat.sideChat.mainTaskOnly'));
           return;
         }
-        void openSideChatTab(sessionId, { prompt: payload.args });
+        const autoSend = payload.command === 'btw' && Boolean(payload.args?.trim());
+        void openSideChatTab(sessionId, {
+          prompt: payload.args,
+          ...(autoSend ? { autoSend: true } : {}),
+        });
         return;
       }
       if (payload.command === 'cmd') {
@@ -4328,14 +4347,17 @@ function CCAgentSessionContent({
       if (!allowDesktopDispatch) return { handled: false, accepted: false, message };
       // Await child creation in the composer's send transaction. The UI push
       // cannot acknowledge success or carry this invocation's attachments.
-      if (hit.name === 'side') {
+      if (hit.name === 'side' || hit.name === 'btw') {
         if (!sessionId || sideChatBlockedKey) {
           toast.info(t(sideChatBlockedKey ?? 'chat.sideChat.mainTaskOnly'));
           return { handled: true, accepted: false, message };
         }
+        const autoSend =
+          hit.name === 'btw' && (Boolean(args.trim()) || Boolean(files?.length));
         const accepted = await openSideChatTab(sessionId, {
           prompt: args,
           attachments: files,
+          ...(autoSend ? { autoSend: true } : {}),
         });
         return { handled: true, accepted, message };
       }
@@ -5303,6 +5325,28 @@ function CCAgentSessionContent({
     const queued = deferredCreationSendRef.current;
     if (queued && !deferredCreationSendDispatchingRef.current) queued.restoreDraft();
   }, []);
+
+  useEffect(() => {
+    if (!consumeInitialAutoSend || readOnly || cindyMakeInputLocked || creationFailed) return;
+    if (!awaitingSessionCreation && (!confirmedSessionId || !session)) return;
+    const initial = consumeInitialAutoSend();
+    if (!initial) return;
+    void handleSendRef.current(
+      initial.prompt,
+      session?.model ?? '',
+      (session?.effort as Effort) ?? 'medium',
+      (session?.permissionMode as PermissionMode) ?? 'default',
+      initial.attachments,
+    );
+  }, [
+    awaitingSessionCreation,
+    cindyMakeInputLocked,
+    confirmedSessionId,
+    consumeInitialAutoSend,
+    creationFailed,
+    readOnly,
+    session,
+  ]);
 
   const voiceSurfaceAvailable = Boolean(botChatIdentity && !botChatIdentity.deviceId && sessionId
     && !remoteDeviceId && !session?.remoteHostId && !readOnly && ownsRoute && viewVisible);
@@ -6848,11 +6892,26 @@ function CCAgentSessionContent({
                     backgroundBash.stopping ||
                     remoteBackground.stopping
                   }
+                  runningSubagents={runningSubagents}
+                  concurrentBackgroundCount={
+                    agentStatus.isRunning ? activeBackgroundTaskCount : 0
+                  }
+                  onOpenBackgroundTasks={
+                    sessionId
+                      ? (focusTaskId?: string) => {
+                          void openBackgroundTasksTab(
+                            sessionId,
+                            focusTaskId ? { focusTaskId } : {},
+                          );
+                        }
+                      : undefined
+                  }
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
-                    else if (backgroundActivity.active) void backgroundActivity.stopAll();
-                    else void backgroundBash.stopAll();
+                    else if (backgroundActivity.active || runningSubagents.length > 0) {
+                      void backgroundActivity.stopAll();
+                    } else void backgroundBash.stopAll();
                   }}
                   rightLeadingSlot={
                     hasControlledBanner && controlledBannerCollapsed ? (
@@ -7694,6 +7753,9 @@ export function RunningStatusBar({
   backgroundBashOnlyCount = 0,
   backgroundBashWorkCount = backgroundBashOnlyCount,
   backgroundStopping = false,
+  runningSubagents = [],
+  concurrentBackgroundCount = 0,
+  onOpenBackgroundTasks,
   onStopBackgroundTasks,
   rightLeadingSlot = null,
   suppressContent = false,
@@ -7753,6 +7815,12 @@ export function RunningStatusBar({
   backgroundBashWorkCount?: number;
   /** 全停请求在飞(按钮禁用,防连点)。 */
   backgroundStopping?: boolean;
+  /** 当前运行中的子代理列表(用于等待子代理专属文案与单代理精准跳转)。 */
+  runningSubagents?: readonly RunningSubagentTask[];
+  /** 前台思考/生成期间并发运行的后台任务总数(>0 时显示紧凑胶囊入口)。 */
+  concurrentBackgroundCount?: number;
+  /** 点击等待文案或后台胶囊时打开右栏后台任务面板。 */
+  onOpenBackgroundTasks?: (focusTaskId?: string) => void;
   /** 「全部停止」入口(关闭常驻 CC 子进程,会话可续)。 */
   onStopBackgroundTasks?: () => void;
   /** 独立于运行态淡出的右侧前置槽位；折叠后的被控呼吸灯固定在 token 统计左侧。 */
@@ -7813,9 +7881,29 @@ export function RunningStatusBar({
   // 后台子任务模式的左段文案:上一轮残留的 status(多半是 "Done")在此语义下是
   // 误导信息,整体替换为后台运行提示。仅后台 Bash 时用带数量的专属文案 ——
   // 「模型用量仍在消耗」对不调模型的 bash 任务是错误陈述。
+  const waitingSubagentStatus = useMemo(() => {
+    if (!backgroundTasksRunning || runningSubagents.length === 0) return undefined;
+    if (runningSubagents.length === 1) {
+      const single = runningSubagents[0];
+      const name = single.title ?? single.subagentType ?? single.taskId.slice(0, 8);
+      const label = single.lastToolName ? `${name} · ${single.lastToolName}` : name;
+      return t('chat.backgroundActivity.waitingSubagentSingle', { label });
+    }
+    const names = runningSubagents
+      .slice(0, 2)
+      .map((s) => s.title ?? s.subagentType ?? s.taskId.slice(0, 8))
+      .join(', ');
+    const label = runningSubagents.length > 2 ? `${names}…` : names;
+    return t('chat.backgroundActivity.waitingSubagentMultiple', {
+      count: runningSubagents.length,
+      label,
+    });
+  }, [backgroundTasksRunning, runningSubagents, t]);
+
   const displayStatus =
     reconnectStatus ??
     workflowStatus ??
+    waitingSubagentStatus ??
     (backgroundTasksRunning
       ? backgroundBashOnlyCount > 0
         ? backgroundBashWorkCount > 0
@@ -8010,7 +8098,22 @@ export function RunningStatusBar({
           // restores optical alignment with the text baseline.
           <Sparkles size={14} className="shrink-0 -translate-y-px" />
         )}
-        <span className="truncate text-13 font-medium">{displayStatus}</span>
+        {backgroundTasksRunning && onOpenBackgroundTasks ? (
+          <button
+            type="button"
+            data-running-status-open-background="true"
+            onClick={() =>
+              onOpenBackgroundTasks(
+                runningSubagents.length === 1 ? runningSubagents[0].taskId : undefined,
+              )
+            }
+            className="min-w-0 truncate rounded-lg text-left text-13 font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          >
+            {displayStatus}
+          </button>
+        ) : (
+          <span className="truncate text-13 font-medium">{displayStatus}</span>
+        )}
       </div>
       {/* 右侧先放不随运行态淡出的被控呼吸灯,再放 elapsed / · / arrow-down / tokens。
           side-task (mivo 等) 运行时只显示 elapsed, 不带 token 行 —— 这类任务不
@@ -8024,6 +8127,27 @@ export function RunningStatusBar({
             style={ratePanelPinned ? undefined : fadeStyle}
             aria-hidden={isHidden && !ratePanelPinned}
           >
+            {!backgroundTasksRunning && concurrentBackgroundCount > 0 && onOpenBackgroundTasks && (
+              <button
+                type="button"
+                data-concurrent-background-pill="true"
+                onClick={() =>
+                  onOpenBackgroundTasks(
+                    runningSubagents.length === 1 && concurrentBackgroundCount === 1
+                      ? runningSubagents[0].taskId
+                      : undefined,
+                  )
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium leading-[1.33] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <Activity size={11} className="shrink-0" aria-hidden="true" />
+                <span>
+                  {t('chat.backgroundActivity.concurrentBadge', {
+                    count: concurrentBackgroundCount,
+                  })}
+                </span>
+              </button>
+            )}
             {!preparing && showRatePanel && (
               <RunningTokenRatePopover
                 elapsedText={elapsedText}

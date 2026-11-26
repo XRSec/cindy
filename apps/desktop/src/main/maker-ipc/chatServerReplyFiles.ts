@@ -257,16 +257,20 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     let identity = canonicalSource;
     let singleFile = false;
     let symbolic = false;
+    let directory = false;
     try {
       const stat = await fs.lstat(canonicalSource, { bigint: true });
       if (stat.isFile() && stat.ino !== 0n) identity = `${stat.dev}:${stat.ino}`;
       singleFile = stat.isFile() && stat.nlink === 1n && stat.ino !== 0n;
       symbolic = stat.isSymbolicLink();
+      directory = stat.isDirectory();
     } catch (error) {
       // Preserve deferred missing-file failure and the shared count limit.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     assertCurrent();
+    // Directories are not deliverable file attachments; keep their label text without failing the reply.
+    if (directory) continue;
     if (!symbolic && seen.has(identity)) continue;
     // Metadata only: bytes still require the live authority and descriptor checks below.
     const candidate = singleFile || symbolic ? await fs.realpath(canonicalSource).catch(() => undefined) : undefined;
@@ -276,6 +280,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       // ordinary single-link target; an escape or hard link must retain its reader.
       const target = await fs.lstat(candidate, { bigint: true }).catch(() => undefined);
       assertCurrent();
+      if (target?.isDirectory()) continue;
       singleFile = !!target?.isFile() && target.nlink === 1n && target.ino !== 0n;
       if (singleFile) identity = `${target!.dev}:${target!.ino}`;
     }

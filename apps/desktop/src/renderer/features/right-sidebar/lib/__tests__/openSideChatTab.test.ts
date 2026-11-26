@@ -48,6 +48,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import {
   __resetPendingSideChatsForTest,
   cancelPendingSideChat,
+  consumePendingSideChatAutoSend,
   getPendingSideChat,
   setPendingSideChatQueuedSend,
 } from '../../plugins/side-chat/pendingSideChat';
@@ -526,5 +527,45 @@ describe('side chat task entry', () => {
       expect(mocks.reveal).not.toHaveBeenCalled();
     } finally { stop(); }
     expect(mocks.bucketListeners.size).toBe(0);
+  });
+
+  it('queues a one-shot initialAutoSend for /btw <question> without duplicating the composer draft, and restores it if creation fails before mount', async () => {
+    let finishFork!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finishFork = resolve; }));
+    const attachments = [{ id: 'a1', path: '/staged/doc.txt', category: 'file' }] as any;
+    expect(await openSideChatTab('parent', { prompt: 'why did build fail?', attachments, autoSend: true })).toBe(true);
+    // Do not prefill saveDraft upfront when autoSend=true so ChatInput mounts clean while optimistic send runs.
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(getPendingSideChat('tab-0')?.initialAutoSend).toEqual({
+      prompt: 'why did build fail?',
+      attachments,
+    });
+    expect(consumePendingSideChatAutoSend('tab-0')).toEqual({
+      prompt: 'why did build fail?',
+      attachments,
+    });
+    expect(consumePendingSideChatAutoSend('tab-0')).toBeNull();
+    finishFork({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'ready' }));
+
+    // Bare /btw (empty prompt, no files) keeps initialAutoSend null.
+    mocks.tabs = [];
+    expect(await openSideChatTab('parent', { prompt: '   ', autoSend: true })).toBe(true);
+    expect(getPendingSideChat('tab-0')?.initialAutoSend).toBeNull();
+
+    // If createSideChat rejects before the tab body mounts and consumes initialAutoSend, preserve the prompt as draft.
+    mocks.tabs = [];
+    mocks.save.mockClear();
+    let failFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
+    expect(await openSideChatTab('parent', { prompt: 'keep my question', attachments, autoSend: true })).toBe(true);
+    const failedDraftKey = getPendingSideChat('tab-0')!.draftKey;
+    failFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'failed' }));
+    expect(mocks.save).toHaveBeenCalledWith(failedDraftKey, {
+      text: { type: 'doc', text: 'keep my question' },
+      attachments,
+    });
+    expect(mocks.close).not.toHaveBeenCalled();
   });
 });

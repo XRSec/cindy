@@ -50,6 +50,7 @@ export interface DesktopCommandTriggeredPayload {
     | 'issue'
     | 'review'
     | 'side'
+    | 'btw'
     | 'jump-session'
     | 'goal'
     | 'workflows'
@@ -524,6 +525,12 @@ export function registerBuiltinDesktopCommands(
     name: 'side',
     get description() { return t('chat.sideChat.commandDescription'); },
     execute: (ctx) => sendDesktopCommandToSender(ctx, buildPayload('side', ctx)),
+  });
+
+  registry.register({
+    name: 'btw',
+    get description() { return t('chat.sideChat.btwCommandDescription'); },
+    execute: (ctx) => sendDesktopCommandToSender(ctx, buildPayload('btw', ctx)),
   });
 
   registry.register({

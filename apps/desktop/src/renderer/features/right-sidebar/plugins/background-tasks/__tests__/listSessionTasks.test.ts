@@ -12,7 +12,7 @@ import { buildSubagentRunStatusIndex } from '@cindy/maker-shared/agent-task';
 import type { Message } from '@/lib/ccAgent.types';
 import type { AgentTaskUpdate } from '@/lib/makerChatStore';
 
-import { listSessionTasks } from '../listSessionTasks';
+import { listSessionTasks, sortRunningTasksForPane } from '../listSessionTasks';
 
 // ---------------------------------------------------------------------------
 // 构造器:Message 必填字段(id/clientId/sessionId/role/content/toolUseId/
@@ -592,6 +592,48 @@ describe('listSessionTasks 分区排序', () => {
     expect(completed.map((it) => it.status).sort()).toEqual(['failed', 'stopped']);
   });
 
+  it('Running 分区排序:service 开发服务器置顶,其次 bash 命令,再次 agent 子代理', () => {
+    const agent = makeUpdate({
+      taskId: 'sub-1',
+      parentToolUseId: 'tu-sub',
+      taskType: 'local_agent',
+      title: 'Explore repo',
+    });
+    const workBash = makeUpdate({
+      taskId: 'bash-work',
+      parentToolUseId: 'tu-work',
+      taskType: 'local_bash',
+      backgroundCommandKind: 'work',
+      title: 'pnpm test',
+    });
+    const devService = makeUpdate({
+      taskId: 'bash-svc',
+      parentToolUseId: 'tu-svc',
+      taskType: 'local_bash',
+      backgroundCommandKind: 'service',
+      title: 'pnpm dev',
+    });
+    const { running } = listSessionTasks({
+      messages: [
+        toolUse('c-sub', 'tu-sub', 'Agent', { description: 'Explore repo' }),
+        toolUse('c-work', 'tu-work', 'Bash', { command: 'pnpm test', run_in_background: true }),
+        toolUse('c-svc', 'tu-svc', 'Bash', { command: 'pnpm dev', run_in_background: true }),
+      ],
+      taskUpdates: new Map([
+        ...aliasedMap(agent),
+        ...aliasedMap(workBash),
+        ...aliasedMap(devService),
+      ]),
+      isSessionStreaming: true,
+    });
+    expect(running[0]?.taskId).toBe('bash-svc');
+    expect(sortRunningTasksForPane(running).map((it) => it.taskId)).toEqual([
+      'bash-svc',
+      'bash-work',
+      'sub-1',
+    ]);
+  });
+
   it('completed 按 update.updatedAt 倒序;缺 updatedAt 的历史条目排后、组内 orderIndex 倒序', () => {
     const older = makeUpdate({
       taskId: 't-old',
@@ -789,6 +831,71 @@ describe('listSessionTasks Antigravity 支持', () => {
       title: 'Run vitest suite',
       status: 'running',
       provider: 'antigravity',
+    });
+  });
+
+  it('hydrates historical Antigravity subagents over bare "done" tool_result and extracts # TASK BRIEF fallback', () => {
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('c-live', 'call-agy-live', 'invoke_subagent', {
+          Prompt: '# TASK BRIEF: Audit t3code Architecture -> Explore\nInspect AntigravityChildWork.',
+        }),
+        toolResult('r-live', 'call-agy-live', 'done'),
+        toolUse('c-hist', 'call-agy-hist', 'invoke_subagent', {
+          Prompt: '# TASK BRIEF: MS-C Live UX Polish -> moCode\nImplement BackgroundTasksBody.',
+        }),
+        toolResult('r-hist', 'call-agy-hist', 'done'),
+      ],
+      taskUpdates: undefined,
+      isSessionStreaming: false,
+      antigravitySubagents: [
+        {
+          childConversationId: 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+          toolUseId: 'call-agy-live',
+          title: 'Audit t3code Architecture',
+          subagentType: 'Explore',
+          status: 'running',
+          lastToolName: 'read_file',
+          model: 'gemini-3.1-pro',
+        },
+        {
+          childConversationId: 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222',
+          toolUseId: 'call-agy-hist',
+          title: 'MS-C Live UX & Full Integration Polish',
+          subagentType: 'moCode',
+          status: 'completed',
+          model: 'claude-opus-4-6',
+          durationMs: 95_000,
+          totalTokens: 28_400,
+          toolUses: 19,
+          finalReport: 'All polish checks passed.',
+        },
+      ],
+    });
+
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({
+      key: 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+      taskId: 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+      title: 'Audit t3code Architecture',
+      subagentType: 'Explore',
+      status: 'running',
+      lastToolName: 'read_file',
+      model: 'gemini-3.1-pro',
+    });
+
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({
+      key: 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222',
+      taskId: 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222',
+      title: 'MS-C Live UX & Full Integration Polish',
+      subagentType: 'moCode',
+      status: 'completed',
+      model: 'claude-opus-4-6',
+      durationMs: 95_000,
+      totalTokens: 28_400,
+      toolUses: 19,
+      summary: 'All polish checks passed.',
     });
   });
 });

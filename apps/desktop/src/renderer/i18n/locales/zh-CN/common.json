@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Google 用量",
+    "quotaUnavailable": "账号剩余配额暂无法获取",
+    "quotaGuide": "此版本 ACP 未提供账号配额及重置时间，可在官方 Antigravity CLI 输入 /usage 查看。",
+    "openQuotaGuide": "查看官方配额查询方法",
+    "moneyUnavailable": "当前接口未提供 credits 余额及实际费用。",
+    "context": "当前任务上下文（最近上报）",
+    "lastTurnTokens": "最近一轮 Tokens",
+    "unavailable": "暂无法获取",
+    "modelControlsThinking": "此模型自行控制推理强度。",
+    "noFastMode": "此来源未提供独立的 Fast / Standard 切换。"
+  },
   "runtimePlugins": {
     "save": "保存",
     "promptUnsupported": "当前 Pi 运行位置不支持系统提示词片段。",
@@ -2327,6 +2339,10 @@
         "hint": "未置顶任务：文字单行，列表带预览",
         "aria": "切换任务列表显示方式"
       },
+      "rightSidebarExpandWindow": {
+        "label": "展开右侧栏时向右拓宽窗口",
+        "hint": "关闭时保持窗口总宽不变，右侧栏在窗口内展开并自动收窄对话区"
+      },
       "wallpaper": {
         "title": "壁纸",
         "description": "为整个应用选择 Cindy 场景、自己的图片或视频，主题保持独立。",
@@ -4385,6 +4401,27 @@
         "groupMembersFailed": "暂时读不到组内电脑的状态。",
         "hiddenBanner": "已从这台电脑的模型选择器中隐藏。收藏和正在使用它的任务不受影响。"
       },
+      "antigravity": {
+        "configure": "手动接入",
+        "install": "一键安装并接入",
+        "update": "更新 Antigravity CLI",
+        "installing": "正在安装…",
+        "setupHint": "Cindy 会下载并验证官方 Antigravity CLI，并仅使用 Google AI 订阅配额。",
+        "activeAccount": "当前 Google 账号",
+        "existing": "本机默认账号",
+        "removeAccount": "删除账号",
+        "removeDescription": "将删除此账号在 Cindy 中的本机授权和配置，并保留 Cindy 对话记录。",
+        "removeDefaultDescription": "Cindy 将解除此账号的连接，并保留这台 Mac 上的 Google 登录和 Cindy 对话记录。",
+        "accountBusy": "Google 任务或账号操作正在进行，请结束后再试。",
+        "account": "Google 账号 {{number}}",
+        "refreshQuota": "刷新配额",
+        "legacyQuota": "添加 Google 账号后，即可在 Cindy 中查看该账号的配额。",
+        "noQuota": "暂时无法读取 Google 配额。",
+        "failed": "未能完成 Google 账号操作。",
+        "installConfirmTitle": "安装 Antigravity CLI？",
+        "installConfirmDescription": "本机尚未安装 Antigravity CLI。确定后将自动下载并安装最新版，安装完成后立即打开 Google 登录。",
+        "installConfirmButton": "安装并登录"
+      },
       "genericOAuth": {
         "subtitle": "订阅账号",
         "reopenLoginPage": "重新打开登录页",
@@ -4759,27 +4796,6 @@
         "custom": "继续自定义配置，可获取模型列表或手动添加。",
         "configure": "前往配置",
         "keepCustom": "继续自定义"
-      },
-      "antigravity": {
-        "configure": "手动接入",
-        "install": "一键安装并接入",
-        "update": "更新 Antigravity CLI",
-        "installing": "正在安装…",
-        "setupHint": "Cindy 会下载并验证官方 Antigravity CLI，并仅使用 Google AI 订阅配额。",
-        "activeAccount": "当前 Google 账号",
-        "existing": "本机默认账号",
-        "removeAccount": "删除账号",
-        "removeDescription": "将删除此账号在 Cindy 中的本机授权和配置，并保留 Cindy 对话记录。",
-        "removeDefaultDescription": "Cindy 将解除此账号的连接，并保留这台 Mac 上的 Google 登录和 Cindy 对话记录。",
-        "accountBusy": "Google 任务或账号操作正在进行，请结束后再试。",
-        "account": "Google 账号 {{number}}",
-        "refreshQuota": "刷新配额",
-        "legacyQuota": "添加 Google 账号后，即可在 Cindy 中查看该账号的配额。",
-        "noQuota": "暂时无法读取 Google 配额。",
-        "failed": "未能完成 Google 账号操作。",
-        "installConfirmTitle": "安装 Antigravity CLI？",
-        "installConfirmDescription": "本机尚未安装 Antigravity CLI。确定后将自动下载并安装最新版，安装完成后立即打开 Google 登录。",
-        "installConfirmButton": "安装并登录"
       }
     },
     "experimental": {
@@ -11260,7 +11276,8 @@
       "back": "返回",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "暂无进度详情"
+      "noProgress": "暂无进度详情",
+      "locateInChat": "在对话中定位"
     },
     "resourceUsage": {
       "sections": {
@@ -15980,7 +15997,10 @@
       "stopBashTitle": "停止该任务中仍在运行的后台作业（保留任务进程）",
       "stopping": "停止中…",
       "remoteStopUnsupported": "远程电脑上的 {{appName}} 版本过旧，暂不支持在这里停止后台任务，请升级后重试",
-      "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试"
+      "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试",
+      "waitingSubagentSingle": "正在等待 Subagent · {{label}}",
+      "waitingSubagentMultiple": "正在等待 {{count}} 个 Subagent · {{label}}",
+      "concurrentBadge": "{{count}} 个后台任务"
     },
     "interruptedBanner": {
       "text": "任务执行到一半时应用退出，已被中断。",
@@ -16932,7 +16952,8 @@
       "closeDescription": "左侧任务列表中的这条追问也会归档。",
       "closeDescriptionRunning": "左侧任务列表中的这条追问也会归档，协同 Worker 将停止。",
       "closeConfirm": "关闭并归档",
-      "closeFailed": "关闭侧边追问失败，请稍后重试。"
+      "closeFailed": "关闭侧边追问失败，请稍后重试。",
+      "btwCommandDescription": "基于主任务快速发起侧边追问。命令后附上的问题将直接发送。"
     },
     "botStartedTasks": {
       "started": "开出的任务",
@@ -17024,21 +17045,74 @@
     },
     "quickSwitcher": {
       "title": "切换项目或任务",
-      "placeholder": "搜索项目名称、任务标题或消息内容…",
-      "hint": "输入项目名称、任务标题或消息内容以切换",
-      "loading": "正在读取任务标题…",
-      "noResults": "没有匹配结果，请尝试其他名称",
+      "placeholder": "搜索对话、项目，或输入命令…",
+      "placeholderFiltered": "搜索…",
+      "placeholderCompose": "输入消息直接发起对话…",
+      "clear": "清空搜索与筛选",
+      "removeFilter": "移除筛选 {{label}}",
+      "hint": "输入项目、对话标题或消息内容，或按 Tab 直接发消息",
+      "loading": "正在读取对话目录…",
+      "noResults": "没有匹配结果，可按 Tab 用当前内容发起对话",
       "incomplete": "部分目录不可用或不完整，请连接或更新来源设备后重新打开搜索",
       "unavailable": "目标已不可用，请重新搜索并检查设备或目录访问权限",
       "refine": "显示前 24 条匹配，请继续输入以缩小范围",
-      "keys": "↑ ↓ 选择 · Enter 打开 · Esc 关闭",
+      "keys": "↑ ↓ 选择 · ← → 类型 · Tab 发消息 · ↵ 打开 · Esc 关闭",
       "project": "项目",
-      "session": "任务",
+      "session": "对话",
       "cancel": "取消",
       "offline": "设备已离线或仍在连接中",
       "missing": "任务或目录已不存在",
       "changed": "项目已发生变化，请重新搜索后选择",
-      "access": "没有访问此设备或任务的权限"
+      "access": "没有访问此设备或任务的权限",
+      "tabs": {
+        "all": "全部",
+        "chats": "对话",
+        "projects": "项目",
+        "running": "运行中",
+        "archived": "已归档"
+      },
+      "sections": {
+        "running": "运行中",
+        "recent": "最近",
+        "actions": "新建与快捷操作",
+        "results": "匹配结果",
+        "archived": "已归档",
+        "compose": "发起方式"
+      },
+      "archivedCollapse": "已归档 ({{count}})",
+      "actions": {
+        "newChat": "新建对话",
+        "newChatSubtitle": "使用默认工作区发起新任务",
+        "newDialogue": "无项目纯对话",
+        "newDialogueSubtitle": "不绑定项目目录，直接开启对话",
+        "openSettings": "打开设置",
+        "openSettingsSubtitle": "查看并调整应用偏好与快捷键"
+      },
+      "compose": {
+        "newChat": "新建对话并发送",
+        "newChatSubtitle": "进入新建页并预填当前消息",
+        "inProject": "在 {{project}} 中新建任务并发送",
+        "inProjectSubtitle": "在项目 {{path}} 中预填当前消息",
+        "newDialogue": "新建无项目纯对话并发送",
+        "newDialogueSubtitle": "不绑定项目目录并预填当前消息"
+      },
+      "time": {
+        "justNow": "刚刚",
+        "withinHour": "1小时内",
+        "today": "今天",
+        "yesterday": "昨天",
+        "thisWeek": "本周",
+        "older": "更早"
+      },
+      "footer": {
+        "select": "选择",
+        "type": "类型",
+        "compose": "发消息",
+        "search": "搜索",
+        "open": "打开",
+        "send": "继续",
+        "close": "关闭"
+      }
     },
     "agentStatus": {
       "waitingRemoteResponse": "正在等待远端响应…",
@@ -23387,17 +23461,5 @@
     "review": "$t(macControlPermission.selectApp)\n系统若提供「选择 App」，可限定控制范围。整机控制允许访问所有应用和数据。如果同意，请逐项阅读并点「OK」确认，再点窗口底部的允许按钮。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「Override System Protections」；已在列表中的，在 ⓘ 里打开「Control Your Entire Mac and All Apps」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
     "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「System & App Protection Override」里点 {{app}} 右侧的 ⓘ，打开「Control Your Entire Mac and All Apps」。"
-  },
-  "googleSubscription": {
-    "usage": "Google 用量",
-    "quotaUnavailable": "账号剩余配额暂无法获取",
-    "quotaGuide": "此版本 ACP 未提供账号配额及重置时间，可在官方 Antigravity CLI 输入 /usage 查看。",
-    "openQuotaGuide": "查看官方配额查询方法",
-    "moneyUnavailable": "当前接口未提供 credits 余额及实际费用。",
-    "context": "本任务上下文（最近上报）",
-    "lastTurnTokens": "最近一轮 Tokens",
-    "unavailable": "暂无法获取",
-    "modelControlsThinking": "此模型自行控制推理强度。",
-    "noFastMode": "此来源未提供独立的 Fast / Standard 切换。"
   }
 }

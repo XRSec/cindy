@@ -1,4 +1,16 @@
 {
+  "googleSubscription": {
+    "usage": "Uso do Google",
+    "quotaUnavailable": "A cota da conta está indisponível no momento",
+    "quotaGuide": "Esta versão do ACP não informa a cota nem o horário de redefinição. Consulte esses dados com /usage na CLI oficial do Antigravity.",
+    "openQuotaGuide": "Como consultar a cota oficial",
+    "moneyUnavailable": "Esta interface não informa o saldo de créditos nem as cobranças reais.",
+    "context": "Contexto da sessão (último relatório)",
+    "lastTurnTokens": "Tokens do último turno",
+    "unavailable": "Indisponível",
+    "modelControlsThinking": "Este modelo gerencia o próprio esforço de raciocínio.",
+    "noFastMode": "Esta fonte não oferece uma opção separada entre os modos rápido e padrão."
+  },
   "runtimePlugins": {
     "save": "Salvar",
     "promptUnsupported": "Este local de execução do Pi não oferece suporte a trechos de instruções de sistema.",
@@ -2394,6 +2406,10 @@
         "label": "Estilo da lista",
         "hint": "Para sessões não fixadas: Texto usa uma linha; Lista adiciona uma prévia.",
         "aria": "Alternar estilo da lista de sessões"
+      },
+      "rightSidebarExpandWindow": {
+        "label": "Expandir a largura da janela ao abrir a barra lateral direita",
+        "hint": "Quando desativado, mantém a largura total da janela constante e estreita a área do chat ao abrir a barra lateral direita."
       },
       "wallpaper": {
         "title": "Papel de parede",
@@ -11388,7 +11404,8 @@
       "back": "Voltar",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "Ainda não há detalhes de progresso"
+      "noProgress": "Ainda não há detalhes de progresso",
+      "locateInChat": "Localizar na conversa"
     },
     "resourceUsage": {
       "sections": {
@@ -16147,7 +16164,10 @@
       "remoteStopUnsupported": "A versão do {{appName}} no computador remoto é antiga demais para parar tarefas em segundo plano por aqui. Atualize e tente novamente",
       "remoteStopUnreachable": "O computador remoto não está respondendo agora, então a tarefa em segundo plano não foi interrompida. Tente novamente mais tarde",
       "bashWorkStatus_many": "Trabalhando em segundo plano ({{count}} comandos)…",
-      "bashServiceStatus_many": "{{count}} serviços em segundo plano em execução"
+      "bashServiceStatus_many": "{{count}} serviços em segundo plano em execução",
+      "waitingSubagentSingle": "Aguardando subagente · {{label}}",
+      "waitingSubagentMultiple": "Aguardando {{count}} subagentes · {{label}}",
+      "concurrentBadge": "{{count}} em segundo plano"
     },
     "interruptedBanner": {
       "text": "Esta tarefa foi interrompida porque o aplicativo foi fechado durante a execução.",
@@ -17124,7 +17144,8 @@
       "closeDescription": "A tarefa correspondente na barra lateral esquerda também será arquivada.",
       "closeDescriptionRunning": "A tarefa correspondente na barra lateral esquerda também será arquivada, e seus Workers serão interrompidos.",
       "closeConfirm": "Fechar e arquivar",
-      "closeFailed": "Não foi possível fechar a conversa paralela. Tente novamente."
+      "closeFailed": "Não foi possível fechar a conversa paralela. Tente novamente.",
+      "btwCommandDescription": "Faça uma pergunta rápida em uma conversa paralela com o contexto desta tarefa. O texto após /btw é enviado imediatamente."
     },
     "teammateProcess": {
       "empty": "Não há detalhes do processo para esta resposta",
@@ -17253,22 +17274,75 @@
       "saveFailed": "Falha ao salvar a faixa da janela de contexto"
     },
     "quickSwitcher": {
-      "title": "Trocar de projeto ou tarefa",
-      "placeholder": "Buscar projetos, títulos de tarefas ou mensagens…",
-      "hint": "Digite um nome de projeto, título de tarefa ou mensagem para trocar.",
-      "loading": "Lendo títulos de tarefas…",
-      "noResults": "Nenhum resultado. Tente outro nome.",
-      "incomplete": "Alguns diretórios estão indisponíveis ou incompletos. Reconecte ou atualize o dispositivo de origem e reabra a busca.",
-      "unavailable": "Este destino não está mais disponível. Atualize a busca e verifique o acesso ao dispositivo ou diretório.",
+      "title": "Alternar projeto ou tarefa",
+      "placeholder": "Pesquisar ou iniciar uma conversa…",
+      "placeholderFiltered": "Pesquisar…",
+      "placeholderCompose": "Escreva uma mensagem…",
+      "clear": "Limpar pesquisa e filtros",
+      "removeFilter": "Remover filtro {{label}}",
+      "hint": "Pesquise conversas e projetos ou pressione Tab para escrever uma mensagem.",
+      "loading": "Lendo conversas…",
+      "noResults": "Nenhum resultado. Pressione Tab para iniciar uma conversa com este texto.",
+      "incomplete": "Alguns diretórios estão indisponíveis ou incompletos. Reconecte ou atualize o dispositivo de origem e reabra a pesquisa.",
+      "unavailable": "Este destino não está mais disponível. Atualize a pesquisa e verifique o acesso ao dispositivo ou diretório.",
       "refine": "Mostrando 24 resultados. Continue digitando para refinar.",
-      "keys": "↑ ↓ Selecionar · Enter Abrir · Esc Fechar",
+      "keys": "↑ ↓ Selecionar · ← → Tipo · Tab Mensagem · ↵ Abrir · Esc Fechar",
       "project": "Projeto",
-      "session": "Tarefa",
+      "session": "Conversa",
       "cancel": "Cancelar",
       "offline": "Este dispositivo está offline ou ainda conectando.",
       "missing": "Esta tarefa ou diretório não existe mais.",
-      "changed": "Este projeto mudou. Busque novamente para escolher a localização atual.",
-      "access": "O acesso a este dispositivo ou tarefa foi negado."
+      "changed": "Este projeto mudou. Pesquise novamente para escolher o local atual.",
+      "access": "O acesso a este dispositivo ou tarefa foi negado.",
+      "tabs": {
+        "all": "Tudo",
+        "chats": "Conversas",
+        "projects": "Projetos",
+        "running": "Em execução",
+        "archived": "Arquivadas"
+      },
+      "sections": {
+        "running": "Em execução",
+        "recent": "Recentes",
+        "actions": "Ações",
+        "results": "Resultados",
+        "archived": "Arquivadas",
+        "compose": "Enviar para"
+      },
+      "archivedCollapse": "Arquivadas ({{count}})",
+      "actions": {
+        "newChat": "Nova conversa",
+        "newChatSubtitle": "Iniciar uma nova tarefa no espaço padrão",
+        "newDialogue": "Conversa sem projeto",
+        "newDialogueSubtitle": "Iniciar uma conversa sem vincular pasta de projeto",
+        "openSettings": "Abrir configurações",
+        "openSettingsSubtitle": "Ajustar preferências, modelos e atalhos"
+      },
+      "compose": {
+        "newChat": "Nova conversa com mensagem",
+        "newChatSubtitle": "Abrir nova conversa com rascunho preenchido",
+        "inProject": "Nova tarefa em {{project}} e enviar",
+        "inProjectSubtitle": "Preparar esta mensagem em {{path}}",
+        "newDialogue": "Conversa sem projeto com mensagem",
+        "newDialogueSubtitle": "Preparar esta mensagem sem pasta de projeto"
+      },
+      "time": {
+        "justNow": "Agora",
+        "withinHour": "Há <1 h",
+        "today": "Hoje",
+        "yesterday": "Ontem",
+        "thisWeek": "Esta semana",
+        "older": "Mais antigo"
+      },
+      "footer": {
+        "select": "Selecionar",
+        "type": "Tipo",
+        "compose": "Mensagem",
+        "search": "Pesquisar",
+        "open": "Abrir",
+        "send": "Continuar",
+        "close": "Fechar"
+      }
     },
     "agentStatus": {
       "waitingRemoteResponse": "Aguardando a resposta remota…",
@@ -23695,17 +23769,5 @@
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, você pode limitar o controle aos apps que escolher. O controle total dá acesso a todos os apps e dados. Se concordar, leia e confirme cada item e permita o acesso no fim da janela.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nTeclado e mouse remotos agem em todo o Mac, por isso precisam do controle do Mac inteiro: ao adicionar com +, escolha “Override System Protections”; se o app já estiver na lista, ative “Control Your Entire Mac and All Apps” em ⓘ. Se só alguns apps forem permitidos, o macOS bloqueia toda entrada remota de teclado e mouse. Revise o acesso que o macOS lista antes de permitir.",
     "chosenAppsOnly": "{{app}} só pode controlar os apps escolhidos, por isso o macOS bloqueia toda entrada remota de teclado e mouse. Para o controle remoto, clique em ⓘ ao lado de {{app}} em “System & App Protection Override” e ative “Control Your Entire Mac and All Apps”."
-  },
-  "googleSubscription": {
-    "usage": "Uso do Google",
-    "quotaUnavailable": "A cota da conta está indisponível no momento",
-    "quotaGuide": "Esta versão do ACP não informa a cota nem o horário de redefinição. Consulte esses dados com /usage na CLI oficial do Antigravity.",
-    "openQuotaGuide": "Como consultar a cota oficial",
-    "moneyUnavailable": "Esta interface não informa o saldo de créditos nem as cobranças reais.",
-    "context": "Contexto da sessão (último relatório)",
-    "lastTurnTokens": "Tokens do último turno",
-    "unavailable": "Indisponível",
-    "modelControlsThinking": "Este modelo gerencia o próprio esforço de raciocínio.",
-    "noFastMode": "Esta fonte não oferece uma opção separada entre os modos rápido e padrão."
   }
 }

@@ -253,8 +253,13 @@ function capabilitiesForSession(
 ): Capabilities {
   if (agentDeviceId) {
     // Agent 在另一台电脑上：对话在那台截断(handle 转发 commitRewindFiles)，文件由本机按保存点
-    // 回退。那台的 Cindy 不支持转发时不提供。
-    if (base.rewind.supported && typeof handle?.commitRewindFiles === 'function') return base;
+    // 回退。那台的 Cindy 不支持转发时不提供；Antigravity 使用可移植 context_rebuild + 本机保存点。
+    if (
+      base.rewind.supported &&
+      (agentKind === 'antigravity' || typeof handle?.commitRewindFiles === 'function')
+    ) {
+      return base;
+    }
     return {
       ...base,
       rewind: {

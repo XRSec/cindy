@@ -296,14 +296,22 @@ export function lookupSubagentRunStatus(
 }
 
 export interface SubagentRunSummarySource extends SubagentRunStatusSource {
+  id?: string;
   title?: string;
   description?: string;
   summary?: string;
+  returnedResult?: string;
+  lastToolName?: string;
   model?: string;
   reasoningEffort?: string;
   totalTokens?: number;
   toolUses?: number;
   durationMs?: number;
+  usage?: {
+    totalTokens?: number;
+    toolUses?: number;
+    durationMs?: number;
+  };
   startedAt?: number;
   endedAt?: number;
 }
@@ -313,6 +321,8 @@ export interface SubagentRunSummary {
   title?: string;
   description?: string;
   summary?: string;
+  returnedResult?: string;
+  lastToolName?: string;
   model?: string;
   reasoningEffort?: string;
   totalTokens?: number;
@@ -333,9 +343,12 @@ export function buildSubagentRunSummaryIndex(
     const status = run.status === 'running' ? 'running' : normalizeAgentTaskTerminalStatus(run.status);
     if (!status) continue;
     const updatedAt = typeof run.updatedAt === 'number' ? run.updatedAt : 0;
+    const rawDurationMs = run.usage?.durationMs ?? run.durationMs;
+    const rawTotalTokens = run.usage?.totalTokens ?? run.totalTokens;
+    const rawToolUses = run.usage?.toolUses ?? run.toolUses;
     const derivedDurationMs =
-      typeof run.durationMs === 'number' && Number.isFinite(run.durationMs) && run.durationMs >= 0
-        ? run.durationMs
+      typeof rawDurationMs === 'number' && Number.isFinite(rawDurationMs) && rawDurationMs >= 0
+        ? rawDurationMs
         : typeof run.startedAt === 'number' &&
             typeof run.endedAt === 'number' &&
             run.endedAt >= run.startedAt
@@ -346,17 +359,23 @@ export function buildSubagentRunSummaryIndex(
       ...(typeof run.title === 'string' && run.title ? { title: run.title } : {}),
       ...(typeof run.description === 'string' && run.description ? { description: run.description } : {}),
       ...(typeof run.summary === 'string' && run.summary ? { summary: run.summary } : {}),
+      ...(typeof run.returnedResult === 'string' && run.returnedResult
+        ? { returnedResult: run.returnedResult }
+        : {}),
+      ...(typeof run.lastToolName === 'string' && run.lastToolName
+        ? { lastToolName: run.lastToolName }
+        : {}),
       ...(typeof run.model === 'string' && run.model ? { model: run.model } : {}),
       ...(typeof run.reasoningEffort === 'string' && run.reasoningEffort
         ? { reasoningEffort: run.reasoningEffort }
         : {}),
-      ...(typeof run.totalTokens === 'number' ? { totalTokens: run.totalTokens } : {}),
-      ...(typeof run.toolUses === 'number' ? { toolUses: run.toolUses } : {}),
+      ...(typeof rawTotalTokens === 'number' ? { totalTokens: rawTotalTokens } : {}),
+      ...(typeof rawToolUses === 'number' ? { toolUses: rawToolUses } : {}),
       ...(derivedDurationMs !== undefined ? { durationMs: derivedDurationMs } : {}),
       ...(typeof run.startedAt === 'number' ? { startedAt: run.startedAt } : {}),
       ...(typeof run.endedAt === 'number' ? { endedAt: run.endedAt } : {}),
     };
-    const keys = [run.parentToolUseId, run.logicalAgentId, ...(run.identityAliases ?? [])];
+    const keys = [run.id, run.parentToolUseId, run.logicalAgentId, ...(run.identityAliases ?? [])];
     for (const key of keys) {
       if (typeof key !== 'string' || key.length === 0) continue;
       const previous = updatedAtByKey.get(key);
@@ -896,9 +915,9 @@ export function buildAgentTaskCardModel(input: {
     ?? briefFallback.subagentType;
   const title = compactText(
     formatAgentTaskTitle(provider, update?.title
-      ?? readInputString(toolInput, ['description', 'task', 'name', 'Role', 'Name', 'toolSummary', 'Task'])
+      ?? readInputString(toolInput, ['description', 'name', 'Role', 'Name', 'toolSummary'])
       ?? briefFallback.title
-      ?? readInputString(toolInput, ['TypeName'])
+      ?? readInputString(toolInput, ['TypeName', 'task', 'Task'])
       ?? (provider === 'antigravity' ? cleanSubagentPreviewText(rawPrompt, 96) : rawPrompt)),
     96,
   );

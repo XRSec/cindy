@@ -604,3 +604,73 @@ it.each(['local', 'device'] as const)('retries image delivery through the %s tas
     }
   } finally { window.electronAPI = previous; }
 });
+
+describe('AgentActionRow — MCP gateway unwrapping, structured KV inspector, and send_to_session', () => {
+  it('unwraps cindy_helper call_tool into real tool label + inline detail and renders unescaped multi-line strings on expand', () => {
+    const { container } = render(
+      createElement(AgentActionRow, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        message: mkTool('gw-1', 'mcp__cindy_helper__call_tool', {
+          name: 'get_capabilities',
+          args: {
+            key: 'native.send_to_session',
+            notes: 'Line one\nLine two without backslash-n',
+          },
+          toolSummary: 'Check send_to_session capability',
+        }),
+        toolResult: 'done',
+      }),
+    );
+
+    expect(screen.getByText('cindy_helper · get capabilities')).toBeTruthy();
+    expect(screen.getByText('native.send_to_session')).toBeTruthy();
+    expect(screen.queryByText(/call tool/)).toBeNull();
+
+    // Expand inline inspector: shows unwrapped keys without wrapper `{ name, args, toolSummary }`
+    // and suppresses synthetic bare "done" result!
+    fireEvent.click(screen.getByRole('button'));
+    expect(container.querySelector('[data-agent-action-kv-inspector="true"]')).toBeTruthy();
+    expect(screen.getByText('key')).toBeTruthy();
+    expect(screen.getByText('notes')).toBeTruthy();
+    expect(screen.getByText(/Line one\s+Line two without backslash-n/)).toBeTruthy();
+    expect(container.textContent).not.toContain('\\n');
+    expect(screen.queryByText('toolSummary')).toBeNull();
+    expect(screen.queryByText('done')).toBeNull();
+  });
+
+  it('renders send_to_session with target title, queued state, preview, and GFM markdown body on expand', () => {
+    const { container } = render(
+      createElement(AgentActionRow, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        message: mkTool('send-rea', 'mcp__cindy_helper__call_tool', {
+          name: 'send_to_session',
+          args: {
+            target_session_id: 'sess-rea-42',
+            message: '## Code Review\n- Verify **all** edge cases\n- Ship cleanly',
+          },
+        }),
+        toolResult: JSON.stringify({
+          ok: true,
+          target_session_id: 'sess-rea-42',
+          target_title: 'REA',
+          wake_kind: 'queued',
+        }),
+      }),
+    );
+
+    // Collapsed single-line grayscale header: verb + 「REA」 + · queued + cleaned 1-line preview
+    expect(screen.getByText('chat.botStartedTasks.handedToOne')).toBeTruthy();
+    expect(screen.getByText('「REA」')).toBeTruthy();
+    expect(screen.getByText(/chat\.workflowTree\.state\.queued/)).toBeTruthy();
+    expect(screen.getByText('Code Review Verify all edge cases Ship cleanly')).toBeTruthy();
+
+    // Expanded view renders Markdown directly (no JSON braces or \n escapes) + receipt footer
+    fireEvent.click(screen.getByRole('button'));
+    const mdBody = container.querySelector('[data-session-handoff-message="true"]');
+    expect(mdBody).toBeTruthy();
+    expect(mdBody?.querySelector('h2')?.textContent).toBe('Code Review');
+    expect(mdBody?.querySelector('strong')?.textContent).toBe('all');
+    expect(mdBody?.textContent).not.toContain('target_session_id');
+    expect(screen.getByText('REA · chat.workflowTree.state.queued')).toBeTruthy();
+  });
+});

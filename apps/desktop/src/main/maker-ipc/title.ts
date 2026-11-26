@@ -20,6 +20,7 @@ import { eq } from 'drizzle-orm';
 
 import { connectedProvidersForAgent, type ProviderView } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
+import { AUTO_TITLE_MAX_CHARS } from '@cindy/maker-shared/session-title';
 
 import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -28,7 +29,9 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import {
   generateTitleWithAuxiliaryModel,
   generateTitleWithAuxiliaryModelResult,
+  readNativeSessionTitle,
 } from '../maker-host/auxiliary-title-one-shot.js';
+import { validateTitleOutput } from '../maker-host/title-output-validation.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { createLogger } from '../logger.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
@@ -106,9 +109,17 @@ export async function generateMakerSessionTitle(
 ): Promise<string | null> {
   // 空消息(如仅图片/附件的首条输入)不发标题请求:LLM 收到空素材会把
   // "请提供用户消息内容"式回复当标题返回。直接放弃,调用方保留默认名。
-  if (agentKind === 'antigravity') return null;
   const trimmed = message.trim();
   if (!trimmed) return null;
+  if (agentKind === 'antigravity' && sessionId) {
+    try {
+      const nativeRaw = await readNativeSessionTitle(sessionId);
+      const nativeTitle = nativeRaw ? validateTitleOutput(nativeRaw, AUTO_TITLE_MAX_CHARS) : null;
+      if (nativeTitle) return nativeTitle;
+    } catch {
+      // Native title lookup is best-effort; fall back to the shared auxiliary chain.
+    }
+  }
   return generateTitleWithAuxiliaryModel(
     {
       sessionId: sessionId ?? '',

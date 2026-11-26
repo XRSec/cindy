@@ -53,12 +53,18 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { Check, ChevronDown, ChevronRight } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { useInRouterContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   describeToolUse,
   normalizeDisplayCommand,
   piEditReplacements,
+  truncateToolText,
+  unwrapMcpGatewayCall,
   type CommandIntent,
+  type SessionHandoffDescriptor,
   type ToolUseDescriptor,
 } from '@cindy/maker-shared';
 
@@ -98,6 +104,12 @@ import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useChatSessionFile } from './ChatSessionFileContext';
+import {
+  parseSessionHandoffReceipt,
+  useLinkedTaskTitle,
+  useOpenLinkedTask,
+  type SessionHandoffReceipt,
+} from './BotStartedTasks';
 import { renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import {
@@ -548,27 +560,68 @@ export function humanizeDocumentToolResult(toolName: string, toolResult: string)
 
 function commandDisplayText(inp: Record<string, unknown>): string {
   if (typeof inp.displayCommand === 'string') return inp.displayCommand;
-  if (typeof inp.command !== 'string') return '';
-  return normalizeDisplayCommand(inp.command) ?? inp.command;
+  const raw = typeof inp.CommandLine === 'string'
+    ? inp.CommandLine
+    : typeof inp.command === 'string'
+      ? inp.command
+      : '';
+  if (!raw) return '';
+  return normalizeDisplayCommand(raw) ?? raw;
 }
+
+const DEDICATED_TEXT_TOOLS = new Set([
+  'Bash',
+  'bash',
+  'exec',
+  'run_command',
+  'Grep',
+  'grep',
+  'grep_search',
+  'Glob',
+  'find',
+  'find_by_name',
+  'ls',
+  'WebFetch',
+  'read_url_content',
+  'WebSearch',
+  'web_search',
+  'search_web',
+]);
 
 function formatInlineInput(toolName: string, inp: Record<string, unknown> | null): string {
   if (!inp) return '';
   switch (toolName) {
     case 'Bash':
     case 'bash':
-    case 'exec': {
+    case 'exec':
+    case 'run_command': {
       // description 已上移为行主文案(issue #450),这里只展示命令原文 + cwd,
       // 避免同一句话在折叠行和展开区重复出现。
       const cmd = commandDisplayText(inp);
-      const cwd = typeof inp.cwd === 'string' && inp.cwd ? `cwd: ${inp.cwd}` : '';
+      const cwdVal = typeof inp.cwd === 'string' ? inp.cwd : typeof inp.Cwd === 'string' ? inp.Cwd : '';
+      const cwd = cwdVal ? `cwd: ${cwdVal}` : '';
       return cwd ? `${cmd}\n${cwd}` : cmd;
     }
     case 'Grep':
-    case 'grep': {
-      const pattern = typeof inp.pattern === 'string' ? inp.pattern : '';
-      const path = typeof inp.path === 'string' ? inp.path : '';
-      const glob = typeof inp.glob === 'string' ? inp.glob : '';
+    case 'grep':
+    case 'grep_search': {
+      const pattern = typeof inp.pattern === 'string'
+        ? inp.pattern
+        : typeof inp.Query === 'string'
+          ? inp.Query
+          : typeof inp.Pattern === 'string'
+            ? inp.Pattern
+            : '';
+      const path = typeof inp.path === 'string'
+        ? inp.path
+        : typeof inp.SearchPath === 'string'
+          ? inp.SearchPath
+          : '';
+      const glob = typeof inp.glob === 'string'
+        ? inp.glob
+        : Array.isArray(inp.Includes)
+          ? inp.Includes.filter((entry): entry is string => typeof entry === 'string').join(', ')
+          : '';
       const type = typeof inp.type === 'string' ? inp.type : '';
       const output_mode = typeof inp.output_mode === 'string' ? inp.output_mode : '';
       return [
@@ -582,9 +635,18 @@ function formatInlineInput(toolName: string, inp: Record<string, unknown> | null
         .join('\n');
     }
     case 'Glob':
-    case 'find': {
-      const pattern = typeof inp.pattern === 'string' ? inp.pattern : '';
-      const path = typeof inp.path === 'string' ? inp.path : '';
+    case 'find':
+    case 'find_by_name': {
+      const pattern = typeof inp.pattern === 'string'
+        ? inp.pattern
+        : typeof inp.Pattern === 'string'
+          ? inp.Pattern
+          : '';
+      const path = typeof inp.path === 'string'
+        ? inp.path
+        : typeof inp.SearchDirectory === 'string'
+          ? inp.SearchDirectory
+          : '';
       return path ? `${pattern}\nin: ${path}` : pattern;
     }
     case 'ls': {
@@ -592,13 +654,24 @@ function formatInlineInput(toolName: string, inp: Record<string, unknown> | null
       const path = typeof inp.path === 'string' ? inp.path : '';
       return path;
     }
-    case 'WebFetch': {
-      const url = typeof inp.url === 'string' ? inp.url : '';
+    case 'WebFetch':
+    case 'read_url_content': {
+      const url = typeof inp.url === 'string'
+        ? inp.url
+        : typeof inp.Url === 'string'
+          ? inp.Url
+          : '';
       const prompt = typeof inp.prompt === 'string' ? inp.prompt : '';
       return prompt ? `${url}\n---\n${prompt}` : url;
     }
-    case 'WebSearch': {
-      const query = typeof inp.query === 'string' ? inp.query : '';
+    case 'WebSearch':
+    case 'web_search':
+    case 'search_web': {
+      const query = typeof inp.query === 'string'
+        ? inp.query
+        : typeof inp.Query === 'string'
+          ? inp.Query
+          : '';
       return query;
     }
     default:
@@ -608,6 +681,280 @@ function formatInlineInput(toolName: string, inp: Record<string, unknown> | null
         return String(inp);
       }
   }
+}
+
+export interface StructuredInputEntry {
+  key: string;
+  kind: 'text' | 'code';
+  value: string;
+}
+
+/** Guard against JSON.parse silently rounding >15-digit integer IDs (snowflakes, etc.). */
+function hasLossyLargeInteger(jsonText: string): boolean {
+  return /(?:[:,\[])\s*-?\d{16,}(?=\s*[,}\]\r\n]|$)/.test(jsonText);
+}
+
+/**
+ * Format structured tool arguments into clean key-value rows (`t3code` style):
+ * plain strings render directly without `JSON.stringify` quotes or `\n` escapes;
+ * objects, arrays, JSON-encoded strings, and primitives pretty-print safely.
+ */
+export function structuredInputEntries(inp: Record<string, unknown> | null): StructuredInputEntry[] {
+  if (!inp) return [];
+  const rawEntries = Object.entries(inp).filter(([, value]) => value !== undefined);
+  const filtered = rawEntries.length > 1
+    ? rawEntries.filter(([key]) => key !== 'toolSummary')
+    : rawEntries;
+  return filtered.map(([key, rawVal]) => {
+    if (typeof rawVal === 'string') {
+      const trimmed = rawVal.trim();
+      if (
+        ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+          (trimmed.startsWith('[') && trimmed.endsWith(']'))) &&
+        !hasLossyLargeInteger(trimmed)
+      ) {
+        try {
+          const parsed = JSON.parse(trimmed) as unknown;
+          if (parsed !== null && typeof parsed === 'object') {
+            return { key, kind: 'code', value: JSON.stringify(parsed, null, 2) };
+          }
+        } catch {
+          // Fall through to plain unescaped text.
+        }
+      }
+      return { key, kind: 'text', value: rawVal };
+    }
+    try {
+      return { key, kind: 'code', value: JSON.stringify(rawVal, null, 2) ?? String(rawVal) };
+    } catch {
+      return { key, kind: 'text', value: String(rawVal) };
+    }
+  });
+}
+
+export function formatStructuredResult(rawResult: string): { text: string; isError: boolean } {
+  const trimmed = rawResult.trim();
+  const errorTagMatch = /^<tool_use_error>([\s\S]*?)<\/tool_use_error>$/i.exec(trimmed);
+  const body = errorTagMatch ? errorTagMatch[1].trim() : rawResult;
+  const bodyTrimmed = body.trim();
+  let isError = Boolean(errorTagMatch) || /^Error:\s/i.test(bodyTrimmed);
+  if (
+    ((bodyTrimmed.startsWith('{') && bodyTrimmed.endsWith('}')) ||
+      (bodyTrimmed.startsWith('[') && bodyTrimmed.endsWith(']'))) &&
+    !hasLossyLargeInteger(bodyTrimmed)
+  ) {
+    try {
+      const parsed = JSON.parse(bodyTrimmed) as unknown;
+      if (parsed !== null && typeof parsed === 'object') {
+        const rec = parsed as Record<string, unknown>;
+        if (rec.ok === false || rec.isError === true) {
+          isError = true;
+        }
+        return { text: JSON.stringify(parsed, null, 2), isError };
+      }
+    } catch {
+      // Render raw body when not valid JSON.
+    }
+  }
+  return { text: body, isError };
+}
+
+const HANDOFF_REMARK_PLUGINS = [remarkGfm];
+
+function resolveHandoffDeliveryBadge(
+  receipt: SessionHandoffReceipt | null,
+  rawResultText: string,
+  t: (key: string) => string,
+): { label: string; isError: boolean } | null {
+  if (
+    receipt?.ok === false ||
+    /^<tool_use_error>|^Error:\s/i.test(rawResultText.trim())
+  ) {
+    return { label: t('chat.workflowTree.state.failed'), isError: true };
+  }
+  switch (receipt?.wakeKind) {
+    case 'queued':
+      return { label: t('chat.workflowTree.state.queued'), isError: false };
+    case 'resumed':
+    case 'woken':
+    case 'already-active':
+    case 'steered':
+      return { label: t('chat.workflowTree.state.running'), isError: false };
+    case 'created':
+      return { label: t('chat.workflowTree.state.completed'), isError: false };
+    default:
+      return null;
+  }
+}
+
+function SessionHandoffDisplayCell({
+  handoff,
+  receipt,
+  rawResultText,
+  hostSessionId,
+}: {
+  handoff: SessionHandoffDescriptor;
+  receipt: SessionHandoffReceipt | null;
+  rawResultText: string;
+  hostSessionId: string | undefined;
+}) {
+  const { t } = useTranslation();
+  const resolvedSessionId = receipt?.targetSessionId ?? handoff.targetSessionId;
+  const linkedTitle = useLinkedTaskTitle(
+    resolvedSessionId,
+    hostSessionId,
+    receipt?.targetTitle ?? handoff.title ?? null,
+  );
+  const targetLabel = linkedTitle
+    ? `「${linkedTitle}」`
+    : resolvedSessionId
+      ? truncateToolText(resolvedSessionId, 16)
+      : t('chat.botStartedTasks.untitled');
+  const deliveryBadge = resolveHandoffDeliveryBadge(receipt, rawResultText, t);
+  return (
+    <span className="flex min-w-0 items-baseline gap-1.5 cursor-pointer">
+      <span className="shrink-0 text-14 font-medium text-[var(--msg-tool-card-chevron)]">
+        {targetLabel}
+      </span>
+      {deliveryBadge && (
+        <span
+          className={cn(
+            'shrink-0 text-12 leading-[1.33]',
+            deliveryBadge.isError ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]',
+          )}
+        >
+          · {deliveryBadge.label}
+        </span>
+      )}
+      {handoff.messagePreview && (
+        <span
+          className="min-w-0 truncate text-13 leading-[1.33] text-[var(--text-tertiary)]"
+          title={handoff.messagePreview}
+        >
+          {handoff.messagePreview}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function SessionHandoffOpenButton({
+  targetSessionId,
+  hostSessionId,
+  titleLabel,
+}: {
+  targetSessionId: string | undefined;
+  hostSessionId: string | undefined;
+  titleLabel: string;
+}) {
+  const { t } = useTranslation();
+  const openTask = useOpenLinkedTask(targetSessionId, hostSessionId);
+  if (!openTask) return null;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        openTask();
+      }}
+      aria-label={t('chat.botStartedTasks.open', { title: titleLabel })}
+      className={cn(
+        'inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5',
+        'text-12 leading-[1.33] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+        ACTIVITY_ROW_HOVER_SURFACE_CLASS,
+        ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
+        'cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+      )}
+    >
+      <span>{t('chat.botTaskLetter.openTask')}</span>
+      <ChevronRight size={12} />
+    </button>
+  );
+}
+
+function SessionHandoffExpandedBody({
+  handoff,
+  receipt,
+  rawResultText,
+  hostSessionId,
+}: {
+  handoff: SessionHandoffDescriptor;
+  receipt: SessionHandoffReceipt | null;
+  rawResultText: string;
+  hostSessionId: string | undefined;
+}) {
+  const { t } = useTranslation();
+  const inRouter = useInRouterContext();
+  const resolvedSessionId = receipt?.targetSessionId ?? handoff.targetSessionId;
+  const linkedTitle = useLinkedTaskTitle(
+    resolvedSessionId,
+    hostSessionId,
+    receipt?.targetTitle ?? handoff.title ?? null,
+  );
+  const deliveryBadge = resolveHandoffDeliveryBadge(receipt, rawResultText, t);
+  const formattedFallback = rawResultText ? formatStructuredResult(rawResultText) : null;
+  const isError = Boolean(deliveryBadge?.isError || formattedFallback?.isError);
+  const errorText = isError
+    ? (receipt?.errorMessage ?? formattedFallback?.text ?? rawResultText)
+    : null;
+  const metaParts = [
+    linkedTitle ?? resolvedSessionId,
+    deliveryBadge && !deliveryBadge.isError ? deliveryBadge.label : undefined,
+    handoff.device,
+  ].filter((part): part is string => Boolean(part));
+  const hasFooter = Boolean(errorText || metaParts.length > 0 || (inRouter && resolvedSessionId));
+
+  if (!handoff.message && !hasFooter) {
+    return (
+      <span className="text-[var(--msg-tool-card-chevron)]">
+        {t('chat.agentActionRow.noContent')}
+      </span>
+    );
+  }
+
+  return (
+    <div className="font-sans">
+      {handoff.message && (
+        <div
+          data-session-handoff-message="true"
+          className={cn(
+            'max-h-72 overflow-y-auto break-words text-13 leading-[1.54] text-[var(--text-primary)]',
+            '[&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0',
+            '[&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-4',
+            '[&_li]:my-0.5',
+            '[&_h1]:my-1.5 [&_h1]:text-14 [&_h1]:leading-[1.43] [&_h1]:font-medium',
+            '[&_h2]:my-1.5 [&_h2]:text-13 [&_h2]:leading-[1.45] [&_h2]:font-medium',
+            '[&_h3]:my-1 [&_h3]:text-13 [&_h3]:leading-[1.45] [&_h3]:font-medium',
+            '[&_pre]:my-1.5 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-[var(--bg-sunken)] [&_pre]:p-2',
+            '[&_code]:font-mono [&_code]:text-12 [&_code]:leading-[1.45]',
+          )}
+        >
+          <ReactMarkdown remarkPlugins={HANDOFF_REMARK_PLUGINS}>{handoff.message}</ReactMarkdown>
+        </div>
+      )}
+      {hasFooter && (
+        <>
+          {handoff.message && <div className="my-2 h-px bg-[var(--border-default)]" />}
+          {errorText ? (
+            <div className="whitespace-pre-wrap break-words text-12 leading-[1.45] text-[var(--error-fg)]">
+              {errorText}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 text-12 leading-[1.33] text-[var(--text-tertiary)]">
+              <span className="min-w-0 truncate">{metaParts.join(' · ')}</span>
+              {inRouter && resolvedSessionId && (
+                <SessionHandoffOpenButton
+                  targetSessionId={resolvedSessionId}
+                  hostSessionId={hostSessionId}
+                  titleLabel={linkedTitle ?? resolvedSessionId}
+                />
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 type FileChangeDescriptor = Extract<ToolUseDescriptor, { kind: 'fileChange' }>;
@@ -800,16 +1147,18 @@ export function AgentActionRow({
   const { t } = useTranslation();
   const processMedia = useMemo(() => readToolProcessMedia(toolResult), [toolResult]);
   const resultText = readToolProcessText(toolResult);
-  const compactedToolResult = parseToolResultCompactionMarker(resultText);
+  const sanitizedResultText = resultText?.trim() === 'done' ? undefined : resultText;
+  const compactedToolResult = parseToolResultCompactionMarker(sanitizedResultText);
   const displayedToolResult = compactedToolResult
     ? t('chat.toolResultCompacted', {
         size: formatToolResultCompactionBytes(compactedToolResult.originalBytes),
       })
-    : resultText;
+    : sanitizedResultText;
   // 会话文件来源:remote 时 Read 图片走远程媒体改写、文件打开走远程分流。
   const fileCtx = useChatSessionFile();
   const toolName = message.toolName ?? '';
   const inp = (message.toolInput as Record<string, unknown> | null) ?? null;
+  const unwrappedCall = useMemo(() => unwrapMcpGatewayCall(toolName, inp), [toolName, inp]);
 
   // 意识召唤行(ghost_call):以意识身份渲染(「名字」· 工具名),
   // 两条触发路径($硬指令 / 花名册语义召回)在**调用点**获得统一可视化
@@ -846,6 +1195,11 @@ export function AgentActionRow({
     if (!intentOverride || resolved.kind !== 'command' || resolved.description) return resolved;
     return { ...resolved, intent: intentOverride };
   }, [toolName, inp, intentOverride, descriptorOverride]);
+  const sessionHandoff = descriptor.kind === 'collab' ? descriptor.sessionHandoff : undefined;
+  const handoffReceipt = useMemo(
+    () => (sessionHandoff && sanitizedResultText ? parseSessionHandoffReceipt(sanitizedResultText) : null),
+    [sessionHandoff, sanitizedResultText],
+  );
   const isFileChange = descriptor.kind === 'fileChange';
   // command 类带模型 description 时,description 自含动词语义("查看工作区
   // 状态"),再渲染英文动词 label 会变成"Ran 查看工作区状态"的中英混排 —
@@ -870,10 +1224,20 @@ export function AgentActionRow({
         ? 'chat.agentActionRow.verb.ranCommand'
         : isFileChange
           ? fileChangeVerbKey(descriptor)
-          : verbLabelKeyForRow(verbForTool(toolName)),
+          : verbLabelKeyForRow(verbForTool(unwrappedCall.toolName)),
   );
   // 意识行动词固定"召唤意识"(与其它工具的 Ran/Read 语系并列)。
-  const rowVerbLabel = ghostInfo ? t('chat.ghostCall.verb') : verbLabel;
+  const rowVerbLabel = ghostInfo
+    ? t('chat.ghostCall.verb')
+    : sessionHandoff
+      ? t(
+          sessionHandoff.mode === 'create' &&
+            handoffReceipt?.wakeKind !== 'queued' &&
+            handoffReceipt?.wakeKind !== 'resumed'
+            ? 'chat.botStartedTasks.startedOne'
+            : 'chat.botStartedTasks.handedToOne',
+        )
+      : verbLabel;
   const displayParam = useMemo(
     () => extractDisplayParam(descriptor, { hideRawCommandFallback: showRawCommand }),
     [descriptor, showRawCommand],
@@ -891,7 +1255,7 @@ export function AgentActionRow({
       ? descriptor.command
       : null;
   const userFacingToolResult = displayedToolResult
-    ? (humanizeDocumentToolResult(toolName, displayedToolResult) ?? displayedToolResult)
+    ? (humanizeDocumentToolResult(unwrappedCall.toolName, displayedToolResult) ?? displayedToolResult)
     : null;
   const diffSources = useMemo(() => diffSourcesForToolCall(toolName, inp), [toolName, inp]);
   const syncDiff = useMemo<ToolDiffDetails | null>(() => {
@@ -1035,10 +1399,25 @@ export function AgentActionRow({
 
   const closeLightbox = () => setLightbox({ kind: 'none' });
 
+  const isDedicatedTextInput = DEDICATED_TEXT_TOOLS.has(unwrappedCall.toolName);
   // 就地展开时要展示的 input 文本(已按 tool 名做了人类可读的格式化)。
   const inlineInputText = useMemo(
-    () => (isInlineExpand ? formatInlineInput(toolName, inp) : ''),
-    [isInlineExpand, toolName, inp],
+    () =>
+      isInlineExpand && isDedicatedTextInput
+        ? formatInlineInput(unwrappedCall.toolName, unwrappedCall.effectiveInput)
+        : '',
+    [isInlineExpand, isDedicatedTextInput, unwrappedCall],
+  );
+  const kvInputEntries = useMemo(
+    () =>
+      isInlineExpand && !isDedicatedTextInput && !sessionHandoff
+        ? structuredInputEntries(unwrappedCall.effectiveInput)
+        : [],
+    [isInlineExpand, isDedicatedTextInput, sessionHandoff, unwrappedCall],
+  );
+  const formattedInlineResult = useMemo(
+    () => (userFacingToolResult ? formatStructuredResult(userFacingToolResult) : null),
+    [userFacingToolResult],
   );
 
   // v12: 文件 chip 右键菜单 (复制 / 复制文件路径 / 打开文件所在目录)。
@@ -1064,6 +1443,16 @@ export function AgentActionRow({
         <span className="truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
           「{ghostInfo.name}」· {ghostInfo.tool}
         </span>
+      );
+    }
+    if (sessionHandoff) {
+      return (
+        <SessionHandoffDisplayCell
+          handoff={sessionHandoff}
+          receipt={handoffReceipt}
+          rawResultText={sanitizedResultText ?? ''}
+          hostSessionId={fileCtx.sessionId}
+        />
       );
     }
     if (fileChangeCountText) {
@@ -1093,6 +1482,24 @@ export function AgentActionRow({
         >
           <FileTypeIcon name={chipFilePath} size={12} className="shrink-0 text-[var(--chat-input-chip-icon)]" />
           <span className="truncate">{displayParam.text}</span>
+        </span>
+      );
+    }
+    if (displayParam.detail) {
+      return (
+        <span className="flex min-w-0 items-baseline gap-2 cursor-pointer">
+          <span
+            className="shrink-0 text-14 font-medium text-[var(--msg-tool-card-chevron)]"
+            title={displayParam.fullTitle}
+          >
+            {displayParam.text}
+          </span>
+          <span
+            className="min-w-0 truncate text-13 leading-[1.33] text-[var(--text-tertiary)]"
+            title={displayParam.detail}
+          >
+            {displayParam.detail}
+          </span>
         </span>
       );
     }
@@ -1239,23 +1646,84 @@ export function AgentActionRow({
             'select-text cursor-text',
           )}
         >
-          {inlineInputText && (
-            <pre className="whitespace-pre-wrap break-words m-0">{inlineInputText}</pre>
-          )}
-          {userFacingToolResult && (
+          {sessionHandoff ? (
+            <SessionHandoffExpandedBody
+              handoff={sessionHandoff}
+              receipt={handoffReceipt}
+              rawResultText={sanitizedResultText ?? ''}
+              hostSessionId={fileCtx.sessionId}
+            />
+          ) : isDedicatedTextInput ? (
             <>
               {inlineInputText && (
-                <div className="my-2 h-px bg-[var(--msg-tool-card-chevron)]/20" />
+                <pre className="whitespace-pre-wrap break-words m-0">{inlineInputText}</pre>
               )}
-              <pre className="whitespace-pre-wrap break-words m-0 text-[var(--msg-tool-card-chevron)]">
-                {userFacingToolResult}
-              </pre>
+              {formattedInlineResult && (
+                <>
+                  {inlineInputText && <div className="my-2 h-px bg-[var(--border-default)]" />}
+                  <pre
+                    className={cn(
+                      'm-0 max-h-60 overflow-auto whitespace-pre-wrap break-words',
+                      formattedInlineResult.isError
+                        ? 'text-[var(--error-fg)]'
+                        : 'text-[var(--msg-tool-card-chevron)]',
+                    )}
+                  >
+                    {formattedInlineResult.text}
+                  </pre>
+                </>
+              )}
+              {!inlineInputText && !formattedInlineResult && (
+                <span className="text-[var(--msg-tool-card-chevron)]">
+                  {t('chat.agentActionRow.noContent')}
+                </span>
+              )}
             </>
-          )}
-          {!inlineInputText && !userFacingToolResult && (
-            <span className="text-[var(--msg-tool-card-chevron)]">
-              {t('chat.agentActionRow.noContent')}
-            </span>
+          ) : (
+            <>
+              {kvInputEntries.length > 0 && (
+                <div className="space-y-2 font-sans" data-agent-action-kv-inspector="true">
+                  {kvInputEntries.map((entry) => (
+                    <div key={entry.key} className="min-w-0">
+                      <div className="font-mono text-12 leading-[1.33] text-[var(--text-tertiary)]">
+                        {entry.key}
+                      </div>
+                      {entry.kind === 'text' ? (
+                        <div className="mt-0.5 max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-13 leading-[1.5] text-[var(--text-primary)]">
+                          {entry.value}
+                        </div>
+                      ) : (
+                        <pre className="m-0 mt-0.5 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-12 leading-[1.45] text-[var(--text-primary)]">
+                          {entry.value}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {formattedInlineResult && (
+                <>
+                  {kvInputEntries.length > 0 && (
+                    <div className="my-2 h-px bg-[var(--border-default)]" />
+                  )}
+                  <pre
+                    className={cn(
+                      'm-0 max-h-60 overflow-auto whitespace-pre-wrap break-words',
+                      formattedInlineResult.isError
+                        ? 'text-[var(--error-fg)]'
+                        : 'text-[var(--msg-tool-card-chevron)]',
+                    )}
+                  >
+                    {formattedInlineResult.text}
+                  </pre>
+                </>
+              )}
+              {kvInputEntries.length === 0 && !formattedInlineResult && (
+                <span className="text-[var(--msg-tool-card-chevron)]">
+                  {t('chat.agentActionRow.noContent')}
+                </span>
+              )}
+            </>
           )}
         </div>
       ))}

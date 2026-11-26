@@ -12,6 +12,7 @@ import { __resetBuiltinPanelsForTest } from '../../panels/builtinPanels';
 import { __resetPanelRegistryForTest, registerPanelKind } from '../../panels/registry';
 import { LayoutRoot, normalizeSubMinFractions } from '../LayoutRoot';
 import { usePaneAtWindowTop, usePaneFill, usePaneAtWindowLeft } from '../panePlacement';
+import { writeRightSidebarExpandWindow } from '../../hooks/useRightSidebarExpansionPreference';
 
 const ghostPanelSyncMock = vi.hoisted(() => ({ version: 0 }));
 
@@ -592,7 +593,33 @@ describe('normalizeSubMinFractions', () => {
 
 
 describe('LayoutRoot sidebar window growth', () => {
-  it('expands once on open, restores on close, and leaves startup alone', async () => {
+  afterEach(() => {
+    writeRightSidebarExpandWindow(false);
+  });
+
+  it('keeps total window width constant by default (expandWindow=false) and restores bounds when toggled off', async () => {
+    const expand = vi.fn(async () => undefined);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const view = (collapsed: boolean) => (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <LayoutRoot rightTabsCollapsed={collapsed} />
+      </BuiltinPanelBridgeProvider>
+    );
+    const rendered = render(view(true));
+    vi.spyOn(screen.getByTestId('layout-root-content'), 'getBoundingClientRect')
+      .mockReturnValue({ width: 800 } as DOMRect);
+    rendered.rerender(view(false));
+    expect(expand).not.toHaveBeenCalled();
+
+    // Opting in while open expands, and opting back out restores standalone bounds (resize(0)).
+    await act(async () => { writeRightSidebarExpandWindow(true); });
+    expect(expand).toHaveBeenLastCalledWith(802);
+    await act(async () => { writeRightSidebarExpandWindow(false); });
+    expect(expand).toHaveBeenLastCalledWith(0);
+  });
+
+  it('expands once on open, restores on close, and leaves startup alone when opted in', async () => {
+    writeRightSidebarExpandWindow(true);
     const expand = vi.fn(async () => undefined);
     window.electronAPI.windowSidebarExpansion = expand;
     const view = (collapsed: boolean) => (
@@ -612,6 +639,7 @@ describe('LayoutRoot sidebar window growth', () => {
     expect(expand).toHaveBeenLastCalledWith(0);
   });
   it('does not grow rightwards for a panel docked on the left', () => {
+    writeRightSidebarExpandWindow(true);
     if (currentLayout.content.type === 'split') currentLayout.content.children.reverse();
     const expand = vi.fn(async () => undefined);
     window.electronAPI.windowSidebarExpansion = expand;
@@ -627,17 +655,22 @@ describe('LayoutRoot sidebar window growth', () => {
 });
 
 
-it('expands the saved standalone window when the initial session restores an open sidebar', async () => {
-  const expand = vi.fn(async () => undefined);
-  window.electronAPI.windowSidebarExpansion = expand;
-  const view = (ready: boolean) => (
-    <BuiltinPanelBridgeProvider value={bridge}>
-      <LayoutRoot rightTabsCollapsed={!ready} sidebarExpansionReady={ready} />
-    </BuiltinPanelBridgeProvider>
-  );
-  const rendered = render(view(false));
-  vi.spyOn(screen.getByTestId('layout-root-content'), 'getBoundingClientRect')
-    .mockReturnValue({ width: 800 } as DOMRect);
-  await act(async () => { rendered.rerender(view(true)); });
-  expect(expand).toHaveBeenCalledExactlyOnceWith(802);
+it('expands the saved standalone window when the initial session restores an open sidebar (opt-in)', async () => {
+  writeRightSidebarExpandWindow(true);
+  try {
+    const expand = vi.fn(async () => undefined);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const view = (ready: boolean) => (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <LayoutRoot rightTabsCollapsed={!ready} sidebarExpansionReady={ready} />
+      </BuiltinPanelBridgeProvider>
+    );
+    const rendered = render(view(false));
+    vi.spyOn(screen.getByTestId('layout-root-content'), 'getBoundingClientRect')
+      .mockReturnValue({ width: 800 } as DOMRect);
+    await act(async () => { rendered.rerender(view(true)); });
+    expect(expand).toHaveBeenCalledExactlyOnceWith(802);
+  } finally {
+    writeRightSidebarExpandWindow(false);
+  }
 });

@@ -1925,10 +1925,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     let usedBufferedContent = false;
 
     // 摘要 vs buffer 全文:取更长者;消费 buffer。
+    // 若摘要仅为合成占位 'done',而 tool_result_full 已显式给出全文(含空串 "" 或短输出),
+    // 以权威全文为准,避免合成 'done' 覆盖真实空结果或短输出。
+    const isSyntheticDone = summary === 'done';
     let content = summary;
     for (const id of ids) {
       const buffered = pending.get(id);
-      if (buffered && buffered.text.length > content.length) {
+      if (buffered && (isSyntheticDone || buffered.text.length > content.length)) {
         content = buffered.text;
         createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
         usedBufferedContent = true;
@@ -1953,8 +1956,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (existing) {
       for (const id of ids) idMap.set(id, existing);
       const prev = contentMap.get(existing);
-      // 内容没增长 → 不写库;renderer 已显示该条,返回现有内容即可(upsert 命中后无变化)。
-      if (prev === undefined || content.length <= prev.length) {
+      // 内容没增长(或仅到达合成 'done' 摘要而已有 tool_result_full 记录) → 不写库;
+      // renderer 已显示该条,返回现有内容即可(upsert 命中后无变化)。
+      if (prev === undefined || (isSyntheticDone && !usedBufferedContent) || content.length <= prev.length) {
         if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
         return {
           persistId: existing,

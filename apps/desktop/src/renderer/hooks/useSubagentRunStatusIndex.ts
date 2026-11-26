@@ -15,7 +15,9 @@
 import { useEffect, useState } from 'react';
 import {
   buildSubagentRunStatusIndex,
+  buildSubagentRunSummaryIndex,
   type SubagentRunStatusIndex,
+  type SubagentRunSummaryIndex,
 } from '@cindy/maker-shared/agent-task';
 import type { SubagentRun, SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 
@@ -26,6 +28,7 @@ import {
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 
 const EMPTY_INDEX: SubagentRunStatusIndex = new Map();
+const EMPTY_SUMMARIES: SubagentRunSummaryIndex = new Map();
 /** The host clamps list pages to 100; a task with more runs keeps its newest 1000. */
 const LIST_PAGE_LIMIT = 100;
 const MAX_LIST_PAGES = 10;
@@ -112,4 +115,74 @@ export function useSubagentRunStatusIndex(input: {
   // previous task's statuses while the new read is in flight.
   if (!enabled || !local || !sessionId || state?.sessionId !== sessionId) return EMPTY_INDEX;
   return state.index;
+}
+
+export function useSubagentRunSummaries(input: {
+  sessionId: string | null | undefined;
+  deviceId?: string | null;
+  enabled?: boolean;
+}): {
+  statuses: SubagentRunStatusIndex;
+  summaries: SubagentRunSummaryIndex;
+} {
+  const { sessionId, deviceId, enabled = true } = input;
+  const local = !(typeof deviceId === 'string' && deviceId.length > 0);
+  const [state, setState] = useState<{
+    sessionId: string;
+    statuses: SubagentRunStatusIndex;
+    summaries: SubagentRunSummaryIndex;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!enabled || !local || !sessionId) return;
+    const api = window.electronAPI?.localDb?.subagentRuns;
+    if (!api) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let readSeq = 0;
+
+    const read = async (): Promise<void> => {
+      const seq = ++readSeq;
+      const owner = getDataOwnerGeneration();
+      const runs: SubagentRun[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_LIST_PAGES; page++) {
+        const request = { sessionId, limit: LIST_PAGE_LIMIT, ...(cursor ? { cursor } : {}) };
+        const response = (await api.list(request)) as SubagentRunsListResponse;
+        if (disposed || seq !== readSeq || !isDataOwnerGenerationCurrent(owner)) return;
+        if (!response.supported) break;
+        runs.push(...response.runs);
+        cursor = response.nextCursor;
+        if (!cursor) break;
+      }
+      const statuses = runs.length > 0 ? buildSubagentRunStatusIndex(runs) : EMPTY_INDEX;
+      const summaries = runs.length > 0 ? buildSubagentRunSummaryIndex(runs) : EMPTY_SUMMARIES;
+      setState({ sessionId, statuses, summaries });
+    };
+    const refresh = (): void => {
+      const seq = readSeq + 1;
+      const owner = getDataOwnerGeneration();
+      void read().catch(() => {
+        if (disposed || seq !== readSeq || !isDataOwnerGenerationCurrent(owner)) return;
+        setState({ sessionId, statuses: EMPTY_INDEX, summaries: EMPTY_SUMMARIES });
+      });
+    };
+
+    refresh();
+    const unsubscribe = api.onChanged((payload, ownerStamp) => {
+      if (!isCurrentSubagentRunsChange(payload, ownerStamp, sessionId)) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(refresh, CHANGE_DEBOUNCE_MS);
+    });
+    return () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [enabled, local, sessionId]);
+
+  if (!enabled || !local || !sessionId || state?.sessionId !== sessionId) {
+    return { statuses: EMPTY_INDEX, summaries: EMPTY_SUMMARIES };
+  }
+  return { statuses: state.statuses, summaries: state.summaries };
 }

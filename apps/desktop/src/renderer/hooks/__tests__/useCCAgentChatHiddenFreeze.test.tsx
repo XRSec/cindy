@@ -61,6 +61,7 @@ vi.mock('@/lib/makerTransport', () => ({
   aroundMessagesByClientIdFor: vi.fn(async () => []),
   dismissErrorMessageFor: vi.fn(async () => undefined),
   isRemoteSession: vi.fn(() => false),
+  isRemoteSessionSticky: vi.fn(() => false),
   // useSessionEstimatedValue 的历史初值入口:本套测试全部按本机会话走,直接委托给
   // 下方 messageService mock(既有用例继续用它驱动/断言调用次数)。
   estimatedSessionValueFor: vi.fn(async (sessionId: string) =>
@@ -651,5 +652,58 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     });
 
     await waitFor(() => expect(screen.getByTestId('estimated-value').textContent).toBe('3.21'));
+  });
+
+  it('keeps composer isAgentBusy=false on idle Antigravity sessions while background subagents run', () => {
+    const sid = 'agy-idle-bg-subagent';
+    try {
+      act(() => {
+        makerChatStore.mirrorSessionFields(sid, { agentKind: 'antigravity' });
+        makerChatStore.__applyStatusUpdateForTest(sid, {
+          sessionId: sid,
+          status: 'Running',
+          tokenUsage: 0,
+          costUsd: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        });
+        makerChatStore.__applyStreamEventForTest(sid, {
+          sessionId: sid,
+          type: 'agent_task_update',
+          source: 'antigravity',
+          data: {
+            provider: 'antigravity',
+            taskId: 'sub-agy-1',
+            parentToolUseId: 'tu-agy-1',
+            status: 'running',
+            taskType: 'local_agent',
+            title: 'Background Researcher',
+          },
+        } as never);
+      });
+
+      const { result } = renderHook(() => useCCAgentChat(sid));
+      expect(result.current.isAgentBusy).toBe(true);
+
+      // Foreground turn ends while Antigravity background subagent continues:
+      // sidebar hasBackgroundAgentWork stays true, while composer isAgentBusy becomes false for direct Send!
+      act(() => {
+        makerChatStore.__applyStatusUpdateForTest(sid, {
+          sessionId: sid,
+          status: 'Done',
+          tokenUsage: 0,
+          costUsd: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: false,
+        });
+      });
+
+      expect(makerChatStore.hasBackgroundAgentWork(sid)).toBe(true);
+      expect(result.current.isAgentBusy).toBe(false);
+    } finally {
+      makerChatStore.purgeSession(sid);
+    }
   });
 });

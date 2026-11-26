@@ -13,6 +13,7 @@ import type { BrowserWindow } from 'electron';
 import { SidebarWindowExpansion } from '../../../main/sidebarWindowExpansion';
 import { LayoutRoot } from '../LayoutRoot';
 import { ContentAvailableWidthProvider, usePanelWidth } from '../paneWidths';
+import { writeRightSidebarExpandWindow } from '../../hooks/useRightSidebarExpansionPreference';
 
 /**
  * 引擎分割线拖宽 —— 锁"在场份额"口径(2026-07-29 Lizi 实测回归)。
@@ -358,9 +359,11 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
 
 
 it('keeps chat width during native resize, then drags the divider from the resized geometry', async () => {
+  writeRightSidebarExpandWindow(true);
   let resolve!: (delta: number) => void;
   window.electronAPI.windowSidebarExpansion = vi.fn(() => new Promise<number>((done) => { resolve = done; }));
   const viewport = window.innerWidth;
+  try {
   const view = (collapsed: boolean) => (
     <BuiltinPanelBridgeProvider value={bridge}>
       <LayoutRoot rightTabsCollapsed={collapsed} />
@@ -393,10 +396,15 @@ it('keeps chat width during native resize, then drags the divider from the resiz
   expect(right.fraction).toBeCloseTo(0.65); // 1300 / 2000, not the old 50% + 5%.
   expect(screen.getByTestId('w-right-tabs').textContent)
     .toBe('clamp(120px, calc(100cqw - 700px), calc(100cqw - 400px))');
-  window.innerWidth = viewport;
+  } finally {
+    window.innerWidth = viewport;
+    writeRightSidebarExpandWindow(false);
+  }
 });
 
 it('remembers native edge resizing and reopens at the saved pixel width', async () => {
+  writeRightSidebarExpandWindow(true);
+  try {
   let nativeResized: () => void = () => undefined;
   window.electronAPI.onSidebarWindowUserResize = (callback) => { nativeResized = callback; return () => undefined; };
   const expand = vi.fn(async () => 0);
@@ -424,12 +432,16 @@ it('remembers native edge resizing and reopens at the saved pixel width', async 
   mockPaneWidth('right-tabs', 350);
   fireEvent(window, new Event('resize'));
   expect(setCalls).toHaveLength(count);
+  } finally {
+    writeRightSidebarExpandWindow(false);
+  }
 });
 
 // Unit regression for the full open → divider drag → close → reopen path.
 // Existing tests stubbed native growth to zero or never reopened after dragging,
 // so they could not detect a changed total width despite saved panel pixels.
 it('reopens with the same combined width and divider allocation', async () => {
+  writeRightSidebarExpandWindow(true);
   const viewport = window.innerWidth;
   let bounds = { x: 0, y: 0, width: 800, height: 800 };
   const native = {
@@ -473,5 +485,6 @@ it('reopens with the same combined width and divider allocation', async () => {
   } finally {
     raf.mockRestore();
     window.innerWidth = viewport;
+    writeRightSidebarExpandWindow(false);
   }
 });

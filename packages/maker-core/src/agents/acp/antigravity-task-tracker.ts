@@ -365,7 +365,7 @@ export class AntigravityTaskTracker {
       const subagentType =
         readStr(input, ['TypeName', 'typeName', 'subagent_type']) ?? briefFallback.subagentType;
       const title =
-        readStr(input, ['Role', 'Name', 'toolSummary', 'description', 'task', 'name', 'Task'])
+        readStr(input, ['Role', 'Name', 'toolSummary', 'description', 'name'])
         ?? briefFallback.title
         ?? subagentType
         ?? cleanSubagentPreviewText(rawPrompt, 96);
@@ -464,7 +464,7 @@ export class AntigravityTaskTracker {
         changed = true;
       }
       const nextTitle =
-        readStr(input, ['Role', 'Name', 'toolSummary', 'description', 'task', 'name', 'Task'])
+        readStr(input, ['Role', 'Name', 'toolSummary', 'description', 'name'])
         ?? briefFallback.title
         ?? nextSubagentType
         ?? cleanSubagentPreviewText(rawPrompt, 96);

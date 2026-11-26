@@ -54,3 +54,25 @@ export async function generateTitleWithAuxiliaryModelResult(
 ): Promise<TitleOneShotResult> {
   return core.generateTitleWithAuxiliaryModelResult(args, runtimeDeps);
 }
+
+/**
+ * Wait briefly for the owning agent to publish a native session title (e.g. ACP `session_info_update`),
+ * polling briefly if the lazy session is still starting up, then returning undefined on timeout/error.
+ */
+export async function readNativeSessionTitle(
+  sessionId: string,
+  timeoutMs = 5_000,
+): Promise<string | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  let session = getMaker().getSession(sessionId);
+  if (!session) {
+    const attachDeadline = Math.min(deadline, Date.now() + 2_500);
+    while (!session && Date.now() < attachDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      session = getMaker().getSession(sessionId);
+    }
+  }
+  if (!session) return undefined;
+  const remaining = Math.max(0, deadline - Date.now());
+  return session.waitForSessionTitle ? session.waitForSessionTitle(remaining) : session.getSessionTitle?.();
+}

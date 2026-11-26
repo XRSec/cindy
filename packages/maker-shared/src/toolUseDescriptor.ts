@@ -34,12 +34,34 @@ export type ParsedToolName =
   | { kind: 'collab'; tool: string };
 
 /**
+ * Known Cindy MCP server names (longest first) so Antigravity single-underscore
+ * tool names like `mcp_cindy_helper_call_tool` or `mcp_orca_worker_bridge_send_to_lead`
+ * split cleanly at the server boundary even without live `mcpServers` session config.
+ */
+const KNOWN_SINGLE_UNDERSCORE_MCP_SERVERS = [
+  'cindy_group_history',
+  'orca_worker_bridge',
+  'companion_connections',
+  'companion_import',
+  'cindy_scheduler',
+  'cindy_discord',
+  'cindy_helper',
+  'cindy_memory',
+  'cindy_docs',
+  'cindy_orca',
+  'cindy_ssh',
+  'cindy',
+] as const;
+
+/**
  * 拆解 MCP / dynamic / collab 工具名。
  *
  * - `mcp__server__tool`（Claude Code）：去前缀后按双下划线切，首段是 server，
  *   其余段用 `__` 重接为 tool —— server 自身含单下划线（如 orca_worker_bridge）
  *   不受影响。
  * - `mcp:server:tool`（Codex）：按冒号切，tool 段可再含冒号。
+ * - `mcp_server_tool`（Antigravity raw declaration fallback）：优先匹配已知多词
+ *   server 名，其余按首个单下划线切分。
  * - 段数不足（拆不出 server + tool）时降级 plain，按原名展示。
  */
 export function parseToolName(toolName: string): ParsedToolName {
@@ -59,6 +81,24 @@ export function parseToolName(toolName: string): ParsedToolName {
     }
     return { kind: 'plain', name: toolName };
   }
+  if (toolName.startsWith('mcp_')) {
+    const rest = toolName.slice('mcp_'.length);
+    for (const server of KNOWN_SINGLE_UNDERSCORE_MCP_SERVERS) {
+      if (rest.startsWith(`${server}_`)) {
+        const tool = rest.slice(server.length + 1);
+        if (tool) return { kind: 'mcp', server, tool };
+      }
+    }
+    const sepIndex = rest.indexOf('_');
+    if (sepIndex > 0 && sepIndex < rest.length - 1) {
+      return {
+        kind: 'mcp',
+        server: rest.slice(0, sepIndex),
+        tool: rest.slice(sepIndex + 1),
+      };
+    }
+    return { kind: 'plain', name: toolName };
+  }
   if (toolName.startsWith('dynamic:')) {
     const segments = toolName.split(':');
     if (segments.length >= 3 && segments[1] && segments.slice(2).join(':')) {
@@ -75,6 +115,25 @@ export function parseToolName(toolName: string): ParsedToolName {
     return { kind: 'plain', name: toolName };
   }
   return { kind: 'plain', name: toolName };
+}
+
+export interface SessionHandoffDescriptor {
+  action: 'send_to_session' | 'steer_session';
+  mode: 'jump' | 'create';
+  targetSessionId?: string;
+  title?: string;
+  device?: string;
+  message?: string;
+  messagePreview?: string;
+}
+
+export interface UnwrappedMcpGatewayCall {
+  toolName: string;
+  server?: string;
+  tool?: string;
+  effectiveInput: Record<string, unknown> | null;
+  fallbackSummary?: string;
+  unwrappedFromGateway: boolean;
 }
 
 // ── 工具调用描述符 ───────────────────────────────────────────────────────────
@@ -186,6 +245,7 @@ export type ToolUseDescriptor =
       tool: string;
       toolLabel: string;
       detail?: string;
+      sessionHandoff?: SessionHandoffDescriptor;
     }
   | { kind: 'generic'; toolName: string; detail?: string };
 
@@ -244,10 +304,19 @@ const DETAIL_KEYS = [
   'description',
   'url',
   'query',
+  'key',
+  'category',
+  'operation',
+  'scope',
   'path',
   'file_path',
   'title',
   'name',
+  'target_session_id',
+  'targetSessionId',
+  'session_id',
+  'sessionId',
+  'message',
   'prompt',
   'toolSummary',
   'Description',
@@ -338,21 +407,99 @@ export function normalizeAntigravityToolName(toolName: string): string {
 }
 
 /**
+ * Unwrap MCP progressive-discovery gateway calls (`call_tool`, `run_tool`,
+ * `cindy_mcp_call_tool`, `call_mcp_tool`) into the underlying tool identity
+ * and parsed argument object so headers and expanded disclosures inspect the
+ * real tool instead of wrapper `{ name, args }` envelopes.
+ */
+export function unwrapMcpGatewayCall(rawToolName: string, rawInput: unknown): UnwrappedMcpGatewayCall {
+  let { toolName, input } = parseMessageToolUse({
+    role: 'tool_use',
+    content: { toolName: rawToolName, input: rawInput },
+  });
+  toolName = normalizeAntigravityToolName(toolName);
+  let inp = readRecordOrJsonObject(input);
+  let unwrappedFromGateway = toolName !== normalizeAntigravityToolName(rawToolName);
+  let fallbackSummary = readNonEmptyString(inp?.toolSummary);
+
+  // Handle cindy_mcp_call_tool / call_mcp_tool when args was JSON-stringified or omitted.
+  if (toolName === 'cindy_mcp_call_tool' || toolName === 'call_mcp_tool') {
+    const server = readNonEmptyString(inp?.server)
+      ?? readNonEmptyString(inp?.serverName)
+      ?? readNonEmptyString(inp?.ServerName);
+    const innerTool = readNonEmptyString(inp?.tool)
+      ?? readNonEmptyString(inp?.toolName)
+      ?? readNonEmptyString(inp?.name);
+    const rawArgs = inp?.args !== undefined ? inp.args : inp?.arguments;
+    const parsedArgs = rawArgs === undefined ? {} : readRecordOrJsonObject(rawArgs);
+    if (server && innerTool && parsedArgs !== null) {
+      toolName = `mcp:${server}:${innerTool}`;
+      inp = parsedArgs;
+      unwrappedFromGateway = true;
+    }
+  }
+
+  const parsed = parseToolName(toolName);
+  const isGatewayTool =
+    (parsed.kind === 'mcp' && (parsed.tool === 'call_tool' || parsed.tool === 'run_tool')) ||
+    (parsed.kind === 'plain' && (toolName === 'call_tool' || toolName === 'run_tool'));
+  if (isGatewayTool && inp) {
+    const innerName = readNonEmptyString(inp.name) ?? readNonEmptyString(inp.tool);
+    const rawInner = inp.args !== undefined ? inp.args : inp.arguments;
+    const innerArgs = rawInner === undefined ? {} : readRecordOrJsonObject(rawInner);
+    if (innerName && innerArgs !== null) {
+      fallbackSummary = readNonEmptyString(inp.toolSummary) ?? fallbackSummary;
+      const nextToolName =
+        parsed.kind === 'mcp' && !innerName.startsWith('mcp')
+          ? `mcp:${parsed.server}:${innerName}`
+          : innerName;
+      const nextParsed = parseToolName(nextToolName);
+      return {
+        toolName: nextToolName,
+        ...(nextParsed.kind === 'mcp' ? { server: nextParsed.server, tool: nextParsed.tool } : { tool: innerName }),
+        effectiveInput: innerArgs,
+        ...(fallbackSummary ? { fallbackSummary } : {}),
+        unwrappedFromGateway: true,
+      };
+    }
+  }
+
+  return {
+    toolName,
+    ...(parsed.kind === 'mcp' ? { server: parsed.server, tool: parsed.tool } : {}),
+    effectiveInput: readRecord(input) ?? inp,
+    ...(fallbackSummary ? { fallbackSummary } : {}),
+    unwrappedFromGateway,
+  };
+}
+
+/**
  * 解析一次工具调用为结构化描述符。
  *
  * 防御约定：input 可能是 null / string / array / 任意残缺对象（老消息、
  * 第三方 MCP、模型漏填），任何分支都不许抛异常 —— 拿不到关键参数时降级
  * generic（文件/搜索/Web 类）或空串回退（command 类）。
  */
-export function describeToolUse(toolName: string, input: unknown): ToolUseDescriptor {
-  ({ toolName, input } = parseMessageToolUse({ role: 'tool_use', content: { toolName, input } }));
-  toolName = normalizeAntigravityToolName(toolName);
-  const inp = readRecord(input);
+export function describeToolUse(rawToolName: string, rawInput: unknown): ToolUseDescriptor {
+  const unwrapped = unwrapMcpGatewayCall(rawToolName, rawInput);
+  const toolName = unwrapped.toolName;
+  const inp = unwrapped.effectiveInput;
+  const fallbackSummary = unwrapped.fallbackSummary;
 
   const parsed = parseToolName(toolName);
   if (parsed.kind === 'mcp') {
+    if (parsed.tool === 'send_to_session' || parsed.tool === 'steer_session') {
+      return sessionHandoffDescriptor(toolName, parsed.tool, inp, fallbackSummary);
+    }
     const createdPath = mcpOutputPath(inp);
     const sourceCandidates = createdPath ? mcpSourceCandidates(inp, createdPath) : [];
+    const discoveryDetail =
+      parsed.tool === 'list_tools' || parsed.tool === 'describe_tool'
+        ? mcpDiscoveryDetail(inp, parsed.tool)
+        : undefined;
+    const resolvedDetail = discoveryDetail ?? extractDetail(inp) ?? (
+      fallbackSummary ? truncateToolText(fallbackSummary, DETAIL_MAX_CHARS) : undefined
+    );
     return {
       kind: 'mcp',
       toolName,
@@ -360,7 +507,7 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       tool: parsed.tool,
       serverLabel: parsed.server,
       toolLabel: humanizeToolToken(parsed.tool),
-      ...withDetail(inp),
+      ...(resolvedDetail ? { detail: resolvedDetail } : {}),
       ...(createdPath ? { createdPath } : {}),
       ...(sourceCandidates.length > 0 ? { sourceCandidates } : {}),
     };
@@ -372,16 +519,19 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       ...(parsed.namespace ? { namespace: parsed.namespace } : {}),
       tool: parsed.tool,
       toolLabel: humanizeToolToken(parsed.tool),
-      ...withDetail(inp),
+      ...withDetail(inp, fallbackSummary),
     };
   }
   if (parsed.kind === 'collab') {
+    if (parsed.tool === 'send_to_session' || parsed.tool === 'steer_session') {
+      return sessionHandoffDescriptor(toolName, parsed.tool, inp, fallbackSummary);
+    }
     return {
       kind: 'collab',
       toolName,
       tool: parsed.tool,
       toolLabel: humanizeToolToken(parsed.tool),
-      ...withDetail(inp),
+      ...withDetail(inp, fallbackSummary),
     };
   }
 
@@ -544,6 +694,9 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
         ...(subagentType ? { subagentType } : {}),
       };
     }
+    case 'send_to_session':
+    case 'steer_session':
+      return sessionHandoffDescriptor(toolName, toolName, inp, fallbackSummary);
     case 'define_subagent':
     case 'manage_subagents':
     case 'send_message':
@@ -551,7 +704,7 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
     case 'schedule':
       return antigravityCollabDescriptor(toolName, inp);
     default:
-      return genericDescriptor(toolName, inp);
+      return genericDescriptor(toolName, inp, fallbackSummary);
   }
 }
 
@@ -709,12 +862,107 @@ function fileChangeDescriptor(
   return { kind: 'fileChange', toolName, changes };
 }
 
-function genericDescriptor(toolName: string, inp: Record<string, unknown> | null): ToolUseDescriptor {
-  return { kind: 'generic', toolName, ...withDetail(inp) };
+function sessionHandoffDescriptor(
+  toolName: string,
+  action: 'send_to_session' | 'steer_session',
+  inp: Record<string, unknown> | null,
+  fallbackSummary?: string,
+): ToolUseDescriptor {
+  const targetSessionId = readNonEmptyString(inp?.target_session_id)
+    ?? readNonEmptyString(inp?.targetSessionId)
+    ?? readNonEmptyString(inp?.session_id)
+    ?? readNonEmptyString(inp?.sessionId);
+  const mode: 'jump' | 'create' = action === 'steer_session' || Boolean(targetSessionId) ? 'jump' : 'create';
+  const title = readNonEmptyString(inp?.title)
+    ?? readNonEmptyString(inp?.target_title)
+    ?? readNonEmptyString(inp?.targetTitle)
+    ?? readNonEmptyString(inp?.name);
+  const device = readNonEmptyString(inp?.device)
+    ?? readNonEmptyString(inp?.device_id)
+    ?? readNonEmptyString(inp?.deviceId);
+  const rawMessage = typeof inp?.message === 'string'
+    ? inp.message
+    : typeof inp?.prompt === 'string'
+      ? inp.prompt
+      : typeof inp?.text === 'string'
+        ? inp.text
+        : undefined;
+  const message = rawMessage && rawMessage.trim().length > 0 ? rawMessage : undefined;
+  const messagePreview = message
+    ? cleanMarkdownPreview(message, DETAIL_MAX_CHARS)
+    : (fallbackSummary ? truncateToolText(fallbackSummary, DETAIL_MAX_CHARS) : undefined);
+  const baseLabel = humanizeToolToken(action);
+  const qualifier = title ?? (targetSessionId ? truncateToolText(targetSessionId, 24) : undefined);
+  const toolLabel = qualifier
+    ? `${baseLabel} · ${truncateToolText(qualifier, 48)}`
+    : baseLabel;
+  return {
+    kind: 'collab',
+    toolName,
+    tool: action,
+    toolLabel,
+    ...(messagePreview ? { detail: messagePreview } : {}),
+    sessionHandoff: {
+      action,
+      mode,
+      ...(targetSessionId ? { targetSessionId } : {}),
+      ...(title ? { title } : {}),
+      ...(device ? { device } : {}),
+      ...(message ? { message } : {}),
+      ...(messagePreview ? { messagePreview } : {}),
+    },
+  };
 }
 
-function withDetail(inp: Record<string, unknown> | null): { detail?: string } {
-  const detail = extractDetail(inp);
+function mcpDiscoveryDetail(
+  inp: Record<string, unknown> | null,
+  tool: 'list_tools' | 'describe_tool',
+): string | undefined {
+  if (!inp) return undefined;
+  if (tool === 'describe_tool') {
+    const targetName = readNonEmptyString(inp.name);
+    return targetName ? truncateToolText(targetName, DETAIL_MAX_CHARS) : undefined;
+  }
+  const key = readNonEmptyString(inp.key);
+  if (key) return truncateToolText(key, DETAIL_MAX_CHARS);
+  const parts = [
+    readNonEmptyString(inp.category),
+    readNonEmptyString(inp.name),
+    readNonEmptyString(inp.query),
+  ].filter((part): part is string => Boolean(part));
+  if (parts.length > 0) {
+    return truncateToolText(parts.join(' · '), DETAIL_MAX_CHARS);
+  }
+  return undefined;
+}
+
+function cleanMarkdownPreview(raw: string, max: number): string | undefined {
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+>]\s+/gm, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  return truncateToolText(cleaned, max);
+}
+
+function genericDescriptor(
+  toolName: string,
+  inp: Record<string, unknown> | null,
+  fallbackSummary?: string,
+): ToolUseDescriptor {
+  return { kind: 'generic', toolName, ...withDetail(inp, fallbackSummary) };
+}
+
+function withDetail(
+  inp: Record<string, unknown> | null,
+  fallbackSummary?: string,
+): { detail?: string } {
+  const detail = extractDetail(inp) ?? (
+    fallbackSummary ? truncateToolText(fallbackSummary, DETAIL_MAX_CHARS) : undefined
+  );
   return detail ? { detail } : {};
 }
 
@@ -810,6 +1058,22 @@ function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function readRecordOrJsonObject(value: unknown): Record<string, unknown> | null {
+  const direct = readRecord(value);
+  if (direct) return direct;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        return readRecord(JSON.parse(trimmed));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
 }
 
 function readNonEmptyString(value: unknown): string | undefined {

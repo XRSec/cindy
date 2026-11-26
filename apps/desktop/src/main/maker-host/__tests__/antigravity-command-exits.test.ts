@@ -9,6 +9,7 @@ import {
   parseAntigravitySubagentDescriptor,
   watchAntigravityCommandExits,
 } from '../antigravity-command-exits.js';
+import { readAntigravitySubagentsFromBrain } from '../antigravity-child-work.js';
 
 const PARENT_ID = '00000000-0000-4000-8000-000000000010';
 const CHILD_ID = '00000000-0000-4000-8000-000000000020';
@@ -220,6 +221,183 @@ describe('watchAntigravityCommandExits subagent & mailbox integration', () => {
       });
     } finally {
       stop();
+      await fs.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores historical read.json restart notices across watcher restarts and hydrates Brain child work', async () => {
+    const rawRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-hist-'));
+    const root = await fs.promises.realpath(rawRoot);
+    const parentConv = '11111111-1111-4111-8111-111111111111';
+    const childConv = '22222222-2222-4222-8222-222222222222';
+    const staleNoticeId = '5f3c657d-0000-4000-8000-000000000099';
+    const spawnMsgId = '6a4d768e-0000-4000-8000-000000000088';
+    const returnMsgId = '7b5e879f-0000-4000-8000-000000000077';
+
+    const brainRoot = path.join(root, 'antigravity-cli', 'brain');
+    const parentState = path.join(brainRoot, parentConv, '.system_generated');
+    const parentMailbox = path.join(parentState, 'messages');
+    const parentSubagents = path.join(parentState, 'subagents');
+    const childState = path.join(brainRoot, childConv, '.system_generated');
+    const childMailbox = path.join(childState, 'messages');
+    const childLogs = path.join(childState, 'logs');
+    await fs.promises.mkdir(parentMailbox, { recursive: true });
+    await fs.promises.mkdir(parentSubagents, { recursive: true });
+    await fs.promises.mkdir(childMailbox, { recursive: true });
+    await fs.promises.mkdir(childLogs, { recursive: true });
+
+    // Pre-existing restart notice from 2 minutes BEFORE watcher attach, marked read in read.json.
+    const oldTs = new Date(Date.now() - 120_000).toISOString();
+    const staleNoticePath = path.join(parentMailbox, `${staleNoticeId}.json`);
+    await fs.promises.writeFile(
+      staleNoticePath,
+      JSON.stringify({
+        id: staleNoticeId,
+        recipient: parentConv,
+        content: '[Notice] All your subagents and background tasks have been stopped due to server restart.',
+        timestamp: oldTs,
+      }),
+    );
+    const oldTime = new Date(Date.now() - 120_000);
+    await fs.promises.utimes(staleNoticePath, oldTime, oldTime);
+    await fs.promises.writeFile(
+      path.join(parentMailbox, 'read.json'),
+      JSON.stringify({ [staleNoticeId]: true }),
+    );
+
+    // Child spawn message carries Role + TypeName in argumentsJson even when SQLite rawInput omitted them.
+    await fs.promises.writeFile(
+      path.join(childMailbox, `${spawnMsgId}.json`),
+      JSON.stringify({
+        id: spawnMsgId,
+        sender: parentConv,
+        recipient: childConv,
+        content: '# TASK BRIEF: MS-C Live UX Polish -> moCode\nComplete BackgroundTasksBody.',
+        sourceMetadata: {
+          tool: {
+            conversationId: parentConv,
+            toolCall: {
+              id: 'call-live-sub-1',
+              name: 'invoke_subagent',
+              argumentsJson: JSON.stringify({
+                TypeName: 'moCode',
+                Role: 'MS-C Live UX & Full Integration Polish',
+                Prompt: '# TASK BRIEF: MS-C Live UX Polish -> moCode\nComplete BackgroundTasksBody.',
+              }),
+            },
+          },
+        },
+      }),
+    );
+
+    // Child compact transcript with double-encoded JSON string args (real Antigravity format).
+    await fs.promises.writeFile(
+      path.join(childLogs, 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          model: 'claude-opus-4-6-thinking',
+          input_tokens: 4000,
+          cache_read_tokens: 1000,
+          output_tokens: 500,
+          text: 'Inspecting target files first.',
+          tool_calls: [
+            {
+              name: 'default_api:read_file',
+              args: { Path: '"/Users/xr/IDEA.localized/cindy/apps/desktop/src/index.ts"' },
+            },
+            {
+              name: 'default_api:run_command',
+              args: JSON.stringify({ CommandLine: 'npx vitest run', toolSummary: 'Run unit tests' }),
+            },
+          ],
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const observed: Array<ReturnType<typeof readAntigravityExitMeta>> = [];
+    const stopFirst = watchAntigravityCommandExits(root, parentConv, (exit) => {
+      observed.push(readAntigravityExitMeta(exit));
+    });
+    stopFirst();
+
+    // Restart watcher (simulating wave-2 attach) and spawn a fresh alive subagent.
+    const stopSecond = watchAntigravityCommandExits(root, parentConv, (exit) => {
+      observed.push(readAntigravityExitMeta(exit));
+    });
+    try {
+      const subFile = path.join(parentSubagents, `${childConv}.json`);
+      await fs.promises.writeFile(
+        subFile,
+        JSON.stringify({
+          conversationId: childConv,
+          typeName: 'moCode',
+          role: 'MS-C Live UX & Full Integration Polish',
+          state: 'SUBAGENT_STATE_ALIVE',
+          stateDetail: 'read_file: Analyzed cindy/apps/desktop/src/index.ts',
+        }),
+      );
+
+      await expect.poll(() => observed.length, { timeout: 2_000 }).toBe(1);
+      // Stale restart notice MUST NOT fire all_stopped!
+      expect(observed.some((m) => m?.eventKind === 'all_stopped')).toBe(false);
+      expect(observed[0]).toMatchObject({
+        eventKind: 'subagent_state',
+        childConversationId: childConv,
+        alive: true,
+        title: 'MS-C Live UX & Full Integration Polish',
+        subagentType: 'moCode',
+        model: 'claude-opus-4-6-thinking',
+        usage: { totalTokens: 5500, toolUses: 2 },
+      });
+
+      // Settle subagent with <specialist_handback> report in parent mailbox.
+      await fs.promises.writeFile(
+        path.join(parentMailbox, `${returnMsgId}.json`),
+        JSON.stringify({
+          id: returnMsgId,
+          sender: childConv,
+          recipient: parentConv,
+          content: '<specialist_handback>\n## Summary\nImplemented SubagentDetail cleanly.\n</specialist_handback>',
+          timestamp: new Date().toISOString(),
+        }),
+      );
+      await fs.promises.writeFile(
+        subFile,
+        JSON.stringify({
+          conversationId: childConv,
+          typeName: 'moCode',
+          role: 'MS-C Live UX & Full Integration Polish',
+          state: 'SUBAGENT_STATE_SUCCESS',
+        }),
+      );
+
+      // Verify read-only Brain hydration IPC helper (both summary list and focused detail).
+      const list = await readAntigravitySubagentsFromBrain(root, parentConv);
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({
+        childConversationId: childConv,
+        toolUseId: 'call-live-sub-1',
+        title: 'MS-C Live UX & Full Integration Polish',
+        subagentType: 'moCode',
+        status: 'completed',
+        model: 'claude-opus-4-6-thinking',
+        totalTokens: 5500,
+        toolUses: 2,
+      });
+
+      const focused = await readAntigravitySubagentsFromBrain(root, parentConv, 'call-live-sub-1');
+      expect(focused).toHaveLength(1);
+      expect(focused[0]?.prompt).toContain('# TASK BRIEF: MS-C Live UX Polish -> moCode');
+      expect(focused[0]?.finalReport).toBe('## Summary\nImplemented SubagentDetail cleanly.');
+      expect(focused[0]?.steps).toHaveLength(1);
+      expect(focused[0]?.steps?.[0]?.toolCalls).toEqual([
+        { name: 'read_file', summary: 'index.ts' },
+        { name: 'run_command', summary: 'Run unit tests' },
+      ]);
+    } finally {
+      stopSecond();
       await fs.promises.rm(root, { recursive: true, force: true });
     }
   });

@@ -343,6 +343,30 @@ export function observePluginEngineEvent(sessionId: string, event: AgentEvent): 
       if (typeof id === 'string') removed = st.engineOpenTools.delete(id) || removed;
     }
     if (removed) refreshEngineOpenToolDeadlines(st, Date.now());
+  } else if (event.type === 'agent_task_update' && antigravity && data.taskType === 'local_agent') {
+    const key =
+      typeof data.parentToolUseId === 'string' && data.parentToolUseId
+        ? `subagent:${data.parentToolUseId}`
+        : typeof data.taskId === 'string' && data.taskId
+          ? `subagent:${data.taskId}`
+          : '';
+    if (key) {
+      if (data.status === 'running') {
+        st ??= ensureState(sessionId);
+        st.antigravity = true;
+        st.antigravitySessionInstanceId = event.sessionInstanceId;
+        const now = Date.now();
+        const deadline = st.turnRunning ? null : now + PLUGIN_ENGINE_OPEN_WORK_CAP_MS;
+        st.engineOpenTools.set(key, { deadline, observed: true });
+        refreshEngineOpenToolDeadlines(st, now);
+      } else if (st && (data.status === 'completed' || data.status === 'failed' || data.status === 'stopped')) {
+        let removed = st.engineOpenTools.delete(key);
+        if (typeof data.taskId === 'string' && data.taskId) {
+          removed = st.engineOpenTools.delete(`subagent:${data.taskId}`) || removed;
+        }
+        if (removed) refreshEngineOpenToolDeadlines(st, Date.now());
+      }
+    }
   }
   // Antigravity tool results can arrive long after the work ended. The call ID
   // handles their bookkeeping without treating history delivery as new work.

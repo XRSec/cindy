@@ -2703,6 +2703,10 @@ export interface AgentSessionHandle {
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   /** ACP-only slash-command names advertised by the current plugin session. */
   getPluginEngineCommandNames?(): readonly string[];
+  /** Native session title published by the engine (e.g. ACP `session_info_update`), if any. */
+  getSessionTitle?(): string | undefined;
+  /** Wait briefly for the engine to publish a native session title before falling back. */
+  waitForSessionTitle?(timeoutMs?: number): Promise<string | undefined>;
   /** An explicit Skill send may retry exhausted discovery on the existing process. */
   retryFailedRuntimeCapabilityCapture?(): void;
   /** Subscribe to Pi runtime catalog replacement; returns an idempotent disposer. */
