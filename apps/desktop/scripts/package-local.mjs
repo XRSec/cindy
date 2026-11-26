@@ -24,6 +24,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
@@ -357,6 +358,58 @@ function writeFreshCindySourceMetadata(destPath) {
   fs.writeFileSync(destPath, `${JSON.stringify({ sourceCommit, builtAt }, null, 2)}\n`, 'utf8');
 }
 
+export async function repackIncrementalAsar({
+  asarBaseDir,
+  viteDir,
+  appAsarPath,
+  infoPlistPath,
+}) {
+  const asar = _require('@electron/asar');
+  // @electron/asar matches options.unpack against absolute paths using minimatch(..., { matchBase: true })
+  // without `{ dot: true }`. Staging under a dot-prefixed directory (like `.cache` or `.stage-*`)
+  // causes every native `.node` / `.dylib` file to fail the unpack glob and stay inside app.asar.
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-asar-stage-'));
+  const appResources = path.dirname(appAsarPath);
+  const tmpAsarPath = path.join(appResources, `.app.asar.tmp-${process.pid}-${Date.now()}`);
+  try {
+    for (const item of ['package.json', 'node_modules', 'native']) {
+      const src = path.join(asarBaseDir, item);
+      if (!fs.existsSync(src)) continue;
+      const cpRes = spawnSync('/bin/cp', ['-cRp', src, path.join(stageDir, item)], {
+        stdio: 'pipe',
+      });
+      if (cpRes.status !== 0) {
+        fs.cpSync(src, path.join(stageDir, item), { recursive: true, dereference: true });
+      }
+    }
+    const cpVite = spawnSync('/bin/cp', ['-cRp', viteDir, path.join(stageDir, '.vite')], {
+      stdio: 'pipe',
+    });
+    if (cpVite.status !== 0) {
+      fs.cpSync(viteDir, path.join(stageDir, '.vite'), { recursive: true, dereference: true });
+    }
+    await asar.createPackageWithOptions(stageDir, tmpAsarPath, {
+      unpack: FULL_ASAR_UNPACK_GLOB,
+    });
+    if (
+      fs.existsSync(path.join(stageDir, 'node_modules')) &&
+      !fs.existsSync(`${tmpAsarPath}.unpacked`)
+    ) {
+      throw new Error(
+        `createPackageWithOptions produced no unpacked native files at ${tmpAsarPath}.unpacked (check stageDir=${stageDir} and FULL_ASAR_UNPACK_GLOB)`,
+      );
+    }
+    fs.renameSync(tmpAsarPath, appAsarPath);
+    if (infoPlistPath) {
+      updateAsarIntegrityInPlist(infoPlistPath, appAsarPath);
+    }
+  } finally {
+    fs.rmSync(tmpAsarPath, { force: true });
+    fs.rmSync(`${tmpAsarPath}.unpacked`, { recursive: true, force: true });
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
 function updateAsarIntegrityInPlist(infoPlistPath, asarPath) {
   const asar = _require('@electron/asar');
   const rawHeader = asar.getRawHeader(asarPath);
@@ -595,40 +648,12 @@ async function main() {
 
     await timeStep('repack-asar', async () => {
       const t0 = Date.now();
-      const asar = _require('@electron/asar');
-      const stageDir = path.join(localBaseCacheDir, `.stage-${process.pid}-${Date.now()}`);
-      const appResources = path.join(appPath, 'Contents', 'Resources');
-      const appAsarPath = path.join(appResources, 'app.asar');
-      const tmpAsarPath = path.join(appResources, `.app.asar.tmp-${process.pid}`);
-      fs.mkdirSync(stageDir, { recursive: true });
-      try {
-        for (const item of ['package.json', 'node_modules', 'native']) {
-          const src = path.join(asarBaseDir, item);
-          if (!fs.existsSync(src)) continue;
-          const cpRes = spawnSync('/bin/cp', ['-cRp', src, path.join(stageDir, item)], {
-            stdio: 'pipe',
-          });
-          if (cpRes.status !== 0) {
-            fs.cpSync(src, path.join(stageDir, item), { recursive: true, dereference: true });
-          }
-        }
-        const viteSrc = path.join(DESKTOP_ROOT, '.vite');
-        const cpVite = spawnSync('/bin/cp', ['-cRp', viteSrc, path.join(stageDir, '.vite')], {
-          stdio: 'pipe',
-        });
-        if (cpVite.status !== 0) {
-          fs.cpSync(viteSrc, path.join(stageDir, '.vite'), { recursive: true, dereference: true });
-        }
-        await asar.createPackageWithOptions(stageDir, tmpAsarPath, {
-          unpack: FULL_ASAR_UNPACK_GLOB,
-        });
-        fs.renameSync(tmpAsarPath, appAsarPath);
-        updateAsarIntegrityInPlist(path.join(appPath, 'Contents', 'Info.plist'), appAsarPath);
-      } finally {
-        fs.rmSync(tmpAsarPath, { force: true });
-        fs.rmSync(`${tmpAsarPath}.unpacked`, { recursive: true, force: true });
-        fs.rmSync(stageDir, { recursive: true, force: true });
-      }
+      await repackIncrementalAsar({
+        asarBaseDir,
+        viteDir: path.join(DESKTOP_ROOT, '.vite'),
+        appAsarPath: path.join(appPath, 'Contents', 'Resources', 'app.asar'),
+        infoPlistPath: path.join(appPath, 'Contents', 'Info.plist'),
+      });
       stepOk('Repacked app.asar & updated ElectronAsarIntegrity', {
         indent: 2,
         ms: Date.now() - t0,
