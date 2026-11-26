@@ -127,6 +127,16 @@ export const additionalSettings = defineSettings({
     sectionKey: 'settings.sections.bots',
     aliases: ['新伙伴默认权限', '伙伴默认权限', 'default permission for new buddies', 'teammate default permission'],
   },
+  buddyWorkspaceDirectory: {
+    id: 'storage.buddyWorkspaceDirectory',
+    tab: 'storage',
+    targetId: 'settings-buddy-workspace-directory',
+    fallbackTargetId: 'settings-panel-storage',
+    titleKey: 'settings.about.storage.buddyWorkspaceDirectoryTitle',
+    descriptionKey: 'settings.about.storage.buddyWorkspaceDirectoryDescription',
+    sectionKey: 'settings.tabs.storage',
+    aliases: ['伙伴工作区', '伙伴目录', 'buddy workspace', 'bot workspace'],
+  },
   botReplyTarget: {
     id: 'general.botReplyTarget',
     tab: 'general',
