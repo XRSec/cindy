@@ -2510,15 +2510,25 @@ export interface BackgroundTaskSnapshot {
   title?: string;
   /**
    * Agent that produced this task. Renderer hydration must preserve it so a
-   * durable Pi Subagent is not synthesized as claude-code after reload.
+   * durable Pi or Antigravity task is not synthesized as claude-code after reload.
    * Omitted snapshots default to claude-code.
    */
-  provider?: 'pi' | 'claude-code';
+  provider?: 'pi' | 'claude-code' | 'antigravity';
   /**
    * SDK 为该任务写入的输出文件(task_started 的 output_file)。主进程据此按
    * (会话, 任务) 读取后台命令的最近输出,调用方不能自带路径。
    */
   outputFile?: string;
+  /** Optional live subagent progress metadata preserved across renderer hydration. */
+  subagentType?: string;
+  model?: string;
+  lastToolName?: string;
+  summary?: string;
+  usage?: {
+    totalTokens?: number;
+    toolUses?: number;
+    durationMs?: number;
+  };
 }
 
 /**

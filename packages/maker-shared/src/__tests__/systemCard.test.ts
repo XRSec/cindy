@@ -67,6 +67,21 @@ describe('shared system card presentation model', () => {
       expect.arrayContaining([{ label: 'agent', value: 'Pi' }]),
     );
 
+    const antigravityStatus = formatSystemCard('status', buildSystemCardData('status', {
+      session: {
+        agentKind: 'antigravity',
+        fastMode: false,
+        model: 'gemini-2.5-pro',
+        permissionMode: 'ask',
+        status: 'active',
+        title: 'Antigravity Session',
+        workingDir: '/repo',
+      },
+    }));
+    expect(antigravityStatus.rows).toEqual(
+      expect.arrayContaining([{ label: 'agent', value: 'Antigravity' }]),
+    );
+
     const context = formatSystemCard('context', buildSystemCardData('context', {
       contextUsage: {
         totalTokens: 12000,

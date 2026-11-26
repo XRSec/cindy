@@ -1,11 +1,12 @@
 /**
- * piIdleReleaseWatcher —— 本机普通、插件、伙伴及自动化 Pi 会话的空闲运行时回收。
+ * piIdleReleaseWatcher —— 本机普通、插件、伙伴及自动化 Pi / Antigravity 会话的空闲运行时回收。
  *
- * 背景(2026-10 实测 + upstream #5830)：`pi --mode rpc` 子进程每个约 150~300MB，
- * 普通会话此前没有任何 Idle TTL/LRU —— 只有退出应用、切换 Agent 或 Orca 工人
- * 走各自路径才会回收，长时间使用后进程数与内存持续累积、整机变卡、重启才恢复。
- * 这里为「本机、桌面普通/插件/伙伴/自动化来源、非 Orca」的 Pi 会话补一个与
- * `orcaIdleReleaseWatcher` 同构的 watcher。
+ * 背景(2026-10 实测 + upstream #5830 + multi-agent 群聊实测)：`pi --mode rpc` 与
+ * `agy acp --process-per-session` / `agy acp --worker` 子进程每个约 80~300MB，
+ * 普通及伙伴/群聊会话此前缺少 Idle TTL —— 只有退出应用、切换 Agent 或 Orca 工人
+ * 走各自路径才会回收，长时间或多话题并发后进程数与内存持续累积、整机变卡。
+ * 这里为「本机、桌面普通/插件/伙伴/自动化来源、非 Orca」的 Pi 与 Antigravity 会话
+ * 统一提供与 `orcaIdleReleaseWatcher` 同构的 watcher。
  *
  * 候选由 SQL 给出(闲置起点取 max(updated_at, last_turn_ended_at, user_send_at))，
  * 但真正的闸门在**拿到发送锁之后**重读活会话：回合在跑、有排队输入、有后台任务
@@ -23,13 +24,16 @@ import type { Maker, Session } from '@cindy/maker-core';
 import { sessions } from '../localDb/schema.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 
+/** Engines whose local host-owned runtimes (desktop, plugin, bot, scheduler) share this idle release query. */
+export const PI_IDLE_RELEASE_AGENT_KINDS = ['pi', 'antigravity'] as const;
+
 /** Shared by the initial scan and the lock-protected recheck. */
 export const piIdleReleaseIdleSince = () =>
   sql<number>`max(${sessions.updatedAt}, coalesce(${sessions.lastTurnEndedAt}, 0), coalesce(${sessions.userSendAt}, 0))`;
 
 export const piIdleReleaseCandidateWhere = () =>
   and(
-    eq(sessions.agentKind, 'pi'),
+    inArray(sessions.agentKind, PI_IDLE_RELEASE_AGENT_KINDS),
     inArray(sessions.status, ['active', 'archived']),
     // These host-owned sources can be intentionally hidden (e.g. bot lanes).
     // Visibility does not give them a separate process owner; other hidden sources stay out.

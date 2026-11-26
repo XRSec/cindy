@@ -167,9 +167,11 @@ describe('sidebar display settings menu', () => {
       within(harness)
         .getAllByRole('menuitem')
         .map((row) => row.textContent),
-    ).toEqual(['全部', 'Claude Code', 'Codex', 'Pi']);
+    ).toEqual(['全部', 'Claude Code', 'Codex', 'Pi', 'Antigravity']);
     fireEvent.click(within(harness).getByRole('menuitem', { name: 'Pi' }));
     expect(filter.setVendor).toHaveBeenCalledWith('pi');
+    fireEvent.click(within(harness).getByRole('menuitem', { name: 'Antigravity' }));
+    expect(filter.setVendor).toHaveBeenCalledWith('antigravity');
     expect(screen.getAllByRole('menu').length).toBeGreaterThan(1);
   });
 

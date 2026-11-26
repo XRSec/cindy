@@ -58,7 +58,7 @@ const REMOTE_SIGNAL_ANCHOR: Record<EngineIconKind, { x: number; y: number }> = {
  * 吞成 Claude 脸,2026-07-30 实测 bug)。兼容 'claude-code' 别名与 null。
  */
 export function agentKindToVendor(kind: string | null | undefined): VendorIconKind {
-  return kind === 'codex' ? 'codex' : kind === 'pi' ? 'pi' : 'cc';
+  return kind === 'antigravity' ? 'antigravity' : kind === 'codex' ? 'codex' : kind === 'pi' ? 'pi' : 'cc';
 }
 
 /**

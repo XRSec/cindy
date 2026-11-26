@@ -240,9 +240,102 @@ export function truncateToolText(text: string, max: number): string {
 }
 
 /** MCP / dynamic / collab / generic 的 detail 抽取字段优先级。 */
-const DETAIL_KEYS = ['description', 'url', 'query', 'path', 'file_path', 'title', 'name', 'prompt'] as const;
+const DETAIL_KEYS = [
+  'description',
+  'url',
+  'query',
+  'path',
+  'file_path',
+  'title',
+  'name',
+  'prompt',
+  'toolSummary',
+  'Description',
+  'Url',
+  'Query',
+  'Pattern',
+  'Path',
+  'TargetFile',
+  'Title',
+  'Name',
+  'Role',
+  'TypeName',
+  'Action',
+  'TaskId',
+  'Recipient',
+  'Prompt',
+] as const;
 
 const DETAIL_MAX_CHARS = 80;
+
+/**
+ * Known native Antigravity (`agy`) tool names. Used to unwrap ACP titles like
+ * `"Run invoke_subagent"` or `"default_api:read_file"` without misclassifying
+ * generic human titles like `"Run npm test"` or `"Run command"`.
+ */
+export const ANTIGRAVITY_NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'invoke_subagent',
+  'define_subagent',
+  'manage_subagents',
+  'browser_subagent',
+  'update_steps',
+  'run_command',
+  'manage_task',
+  'read_file',
+  'view_file',
+  'write_file',
+  'write_to_file',
+  'create_file',
+  'write_text_file',
+  'fs/write_text_file',
+  'edit_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'grep_search',
+  'find_by_name',
+  'list_dir',
+  'search_web',
+  'read_url_content',
+  'send_message',
+  'schedule',
+  'ask_question',
+  'ask_user',
+  'generate_image',
+  'list_resources',
+  'read_resource',
+  'switch_mode',
+  'exit_plan_mode',
+  'enter_plan_mode',
+  'call_mcp_tool',
+]);
+
+/**
+ * Unwrap Antigravity's `"Run <tool>"` ACP title wrapper and `"default_api:"`
+ * namespace while leaving generic human phrases (e.g. `"Run npm test"`) intact.
+ */
+export function normalizeAntigravityToolName(toolName: string): string {
+  if (typeof toolName !== 'string' || !toolName) return toolName;
+  if (/^default_api:/i.test(toolName)) {
+    const stripped = toolName.replace(/^default_api:/i, '').trim();
+    if (stripped) return stripped;
+  }
+  const runMatch = /^Run\s+(.+)$/i.exec(toolName);
+  if (runMatch) {
+    const rawCandidate = runMatch[1].trim();
+    const hadDefaultApi = /^default_api:/i.test(rawCandidate);
+    const candidate = rawCandidate.replace(/^default_api:/i, '').trim();
+    if (
+      candidate &&
+      (hadDefaultApi ||
+        ANTIGRAVITY_NATIVE_TOOL_NAMES.has(candidate) ||
+        /^mcp[:_]\S+$/i.test(candidate) ||
+        /^[a-z][a-z0-9_]*_[a-z0-9_]+$/i.test(candidate))
+    ) {
+      return candidate;
+    }
+  }
+  return toolName;
+}
 
 /**
  * 解析一次工具调用为结构化描述符。
@@ -253,6 +346,7 @@ const DETAIL_MAX_CHARS = 80;
  */
 export function describeToolUse(toolName: string, input: unknown): ToolUseDescriptor {
   ({ toolName, input } = parseMessageToolUse({ role: 'tool_use', content: { toolName, input } }));
+  toolName = normalizeAntigravityToolName(toolName);
   const inp = readRecord(input);
 
   const parsed = parseToolName(toolName);
@@ -309,6 +403,19 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
         ...(intent ? { intent } : {}),
       };
     }
+    case 'run_command': {
+      const description = readNonEmptyString(inp?.toolSummary) ?? readNonEmptyString(inp?.description);
+      const command = readNonEmptyString(inp?.CommandLine) ?? readNonEmptyString(inp?.command) ?? '';
+      const intent = description ? undefined : commandIntentFromCommand(command);
+      return {
+        kind: 'command',
+        toolName,
+        ...(description ? { description } : {}),
+        command,
+        ...withCwd(inp),
+        ...(intent ? { intent } : {}),
+      };
+    }
     case 'exec': {
       // codex shell：displayCommand 是解包 wrapper 后的展示命令，优先。
       const rawCommand = readNonEmptyString(inp?.command) ?? '';
@@ -326,6 +433,9 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       return fileChangeDescriptor(toolName, inp);
     case 'Read':
     case 'read':
+    case 'read_file':
+    case 'view_file':
+    case 'list_dir':
     // pi ls 目标是目录,读取语义与 read 同档;path 可缺省(默认当前目录),
     // 缺省时 fileDescriptor 自然降级 generic。
     case 'ls':
@@ -333,9 +443,17 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
     case 'Edit':
     case 'MultiEdit':
     case 'edit':
+    case 'edit_file':
+    case 'replace_file_content':
+    case 'multi_replace_file_content':
       return fileDescriptor(toolName, 'edit', inp);
     case 'Write':
     case 'write':
+    case 'write_file':
+    case 'write_to_file':
+    case 'create_file':
+    case 'write_text_file':
+    case 'fs/write_text_file':
       return fileDescriptor(toolName, 'create', inp);
     // pi grep/find 与 CC Grep/Glob 同构:pattern 必有,path/glob 可选;
     // find 的 pattern 是 glob 表达式,归 glob 模式。
@@ -356,19 +474,42 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
         ...(glob ? { glob } : {}),
       };
     }
-    case 'WebFetch': {
-      const url = readNonEmptyString(inp?.url);
+    case 'grep_search':
+    case 'find_by_name': {
+      const pattern = toolName === 'grep_search'
+        ? (readNonEmptyString(inp?.Query) ?? readNonEmptyString(inp?.Pattern) ?? readNonEmptyString(inp?.pattern))
+        : (readNonEmptyString(inp?.Pattern) ?? readNonEmptyString(inp?.Query) ?? readNonEmptyString(inp?.pattern));
+      if (!pattern) return genericDescriptor(toolName, inp);
+      const path = readNonEmptyString(inp?.SearchPath)
+        ?? readNonEmptyString(inp?.SearchDirectory)
+        ?? readNonEmptyString(inp?.Path)
+        ?? readNonEmptyString(inp?.path);
+      const glob = readGlobFilter(inp?.Includes ?? inp?.Extensions ?? inp?.Glob ?? inp?.glob);
+      return {
+        kind: 'search',
+        toolName,
+        mode: toolName === 'grep_search' ? 'grep' : 'glob',
+        pattern,
+        ...(path ? { path } : {}),
+        ...(glob ? { glob } : {}),
+      };
+    }
+    case 'WebFetch':
+    case 'read_url_content': {
+      const url = readNonEmptyString(inp?.url) ?? readNonEmptyString(inp?.Url);
       if (!url) return genericDescriptor(toolName, inp);
       return { kind: 'web', toolName, mode: 'fetch', target: url };
     }
     case 'WebSearch':
-    case 'web_search': {
-      const query = readNonEmptyString(inp?.query);
+    case 'web_search':
+    case 'search_web': {
+      const query = readNonEmptyString(inp?.query) ?? readNonEmptyString(inp?.Query);
       if (!query) return genericDescriptor(toolName, inp);
       return { kind: 'web', toolName, mode: 'search', target: query };
     }
     case 'TodoWrite':
     case 'update_plan':
+    case 'update_steps':
       return { kind: 'todo', toolName };
     case 'Task':
     case 'Agent': {
@@ -381,6 +522,34 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
         ...(subagentType ? { subagentType } : {}),
       };
     }
+    case 'invoke_subagent':
+    case 'browser_subagent': {
+      const rawDesc = readNonEmptyString(inp?.toolSummary)
+        ?? readNonEmptyString(inp?.description)
+        ?? readNonEmptyString(inp?.TaskName)
+        ?? readNonEmptyString(inp?.Prompt)
+        ?? readNonEmptyString(inp?.Task)
+        ?? readNonEmptyString(inp?.prompt)
+        ?? readNonEmptyString(inp?.task);
+      const description = rawDesc ? truncateToolText(rawDesc, DETAIL_MAX_CHARS) : undefined;
+      const subagentType = readNonEmptyString(inp?.Role)
+        ?? readNonEmptyString(inp?.TypeName)
+        ?? readNonEmptyString(inp?.Name)
+        ?? readNonEmptyString(inp?.subagent_type)
+        ?? readNonEmptyString(inp?.name);
+      return {
+        kind: 'task',
+        toolName,
+        ...(description ? { description } : {}),
+        ...(subagentType ? { subagentType } : {}),
+      };
+    }
+    case 'define_subagent':
+    case 'manage_subagents':
+    case 'send_message':
+    case 'manage_task':
+    case 'schedule':
+      return antigravityCollabDescriptor(toolName, inp);
     default:
       return genericDescriptor(toolName, inp);
   }
@@ -388,12 +557,98 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
+function antigravityCollabDescriptor(
+  toolName: 'define_subagent' | 'manage_subagents' | 'send_message' | 'manage_task' | 'schedule',
+  inp: Record<string, unknown> | null,
+): ToolUseDescriptor {
+  const baseLabel = humanizeToolToken(toolName);
+  let qualifier: string | undefined;
+  let detailRaw: string | undefined;
+  switch (toolName) {
+    case 'define_subagent': {
+      qualifier = readNonEmptyString(inp?.Name)
+        ?? readNonEmptyString(inp?.TypeName)
+        ?? readNonEmptyString(inp?.Role)
+        ?? readNonEmptyString(inp?.name);
+      detailRaw = readNonEmptyString(inp?.Description)
+        ?? readNonEmptyString(inp?.toolSummary)
+        ?? readNonEmptyString(inp?.description)
+        ?? qualifier;
+      break;
+    }
+    case 'manage_subagents': {
+      const action = readNonEmptyString(inp?.Action) ?? readNonEmptyString(inp?.action);
+      const target = readNonEmptyString(inp?.Name)
+        ?? readNonEmptyString(inp?.Role)
+        ?? readNonEmptyString(inp?.ConversationId)
+        ?? readNonEmptyString(inp?.SubagentId);
+      qualifier = action && target ? `${action} · ${target}` : (action ?? target);
+      detailRaw = readNonEmptyString(inp?.toolSummary) ?? target ?? action;
+      break;
+    }
+    case 'send_message': {
+      qualifier = readNonEmptyString(inp?.Recipient) ?? readNonEmptyString(inp?.recipient);
+      detailRaw = readNonEmptyString(inp?.Message)
+        ?? readNonEmptyString(inp?.message)
+        ?? readNonEmptyString(inp?.toolSummary)
+        ?? qualifier;
+      break;
+    }
+    case 'manage_task': {
+      const action = readNonEmptyString(inp?.Action) ?? readNonEmptyString(inp?.action);
+      const taskId = readNonEmptyString(inp?.TaskId) ?? readNonEmptyString(inp?.taskId);
+      qualifier = action;
+      detailRaw = taskId ?? readNonEmptyString(inp?.toolSummary) ?? action;
+      break;
+    }
+    case 'schedule': {
+      const cron = readNonEmptyString(inp?.CronExpression) ?? readNonEmptyString(inp?.cron);
+      const dur = typeof inp?.DurationSeconds === 'number' && Number.isFinite(inp.DurationSeconds)
+        ? `${inp.DurationSeconds}s`
+        : undefined;
+      qualifier = cron ?? dur;
+      detailRaw = readNonEmptyString(inp?.Prompt)
+        ?? readNonEmptyString(inp?.toolSummary)
+        ?? readNonEmptyString(inp?.prompt)
+        ?? qualifier;
+      break;
+    }
+  }
+  const toolLabel = qualifier
+    ? `${baseLabel} · ${truncateToolText(qualifier, 48)}`
+    : baseLabel;
+  const detail = detailRaw ? truncateToolText(detailRaw, DETAIL_MAX_CHARS) : undefined;
+  return {
+    kind: 'collab',
+    toolName,
+    tool: toolName,
+    toolLabel,
+    ...(detail ? { detail } : {}),
+  };
+}
+
+function readGlobFilter(raw: unknown): string | undefined {
+  if (typeof raw === 'string') return readNonEmptyString(raw);
+  if (Array.isArray(raw)) {
+    const parts = raw
+      .map((entry) => readNonEmptyString(entry))
+      .filter((entry): entry is string => Boolean(entry));
+    return parts.length > 0 ? parts.join(', ') : undefined;
+  }
+  return undefined;
+}
+
 function fileDescriptor(
   toolName: string,
   action: 'read' | 'edit' | 'create',
   inp: Record<string, unknown> | null,
 ): ToolUseDescriptor {
-  const filePath = readNonEmptyString(inp?.file_path) ?? readNonEmptyString(inp?.path);
+  const filePath = readNonEmptyString(inp?.file_path)
+    ?? readNonEmptyString(inp?.path)
+    ?? readNonEmptyString(inp?.Path)
+    ?? readNonEmptyString(inp?.TargetFile)
+    ?? readNonEmptyString(inp?.AbsolutePath)
+    ?? readNonEmptyString(inp?.DirectoryPath);
   if (!filePath) return genericDescriptor(toolName, inp);
   return {
     kind: 'file',
@@ -464,7 +719,7 @@ function withDetail(inp: Record<string, unknown> | null): { detail?: string } {
 }
 
 function withCwd(inp: Record<string, unknown> | null): { cwd?: string } {
-  const cwd = readNonEmptyString(inp?.cwd);
+  const cwd = readNonEmptyString(inp?.cwd) ?? readNonEmptyString(inp?.Cwd);
   return cwd ? { cwd } : {};
 }
 

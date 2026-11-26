@@ -204,7 +204,7 @@ function workflowAgentCounts(
 function canStopItem(item: SessionTaskItem, sessionId: string | null): boolean {
   return (
     item.status === 'running' &&
-    item.provider === 'claude-code' &&
+    (item.provider === 'claude-code' || item.provider === 'antigravity') &&
     Boolean(item.update?.taskId) &&
     Boolean(sessionId && canManageBackgroundTasks(sessionId))
   );

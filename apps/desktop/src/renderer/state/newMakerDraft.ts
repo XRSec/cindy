@@ -1386,25 +1386,29 @@ export function patchVendorPrefsFromTaskModelSwitch(
   patch: Pick<VendorPrefs, 'model' | 'providerId'> & { effort?: Effort },
   taskProviderId: string | null,
   resolveDraftProviderId?: (prefs: VendorPrefs) => string | null,
+  options?: { selectVendor?: boolean },
 ): boolean {
-  // 先吸收另一窗口刚保存的默认，再比较来源，避免用过期的内存值放行后覆盖它。
+  // 先吸收另一窗口刚保存的默认，再决定来源，避免用过期的内存值覆盖它。
   rebaseStoredDefaultTuplePreference();
   const saved = currentDraft.lastByVendor[vendor];
-  if (taskProviderId) {
-    // 存着的来源可能已被服务端搬走(例如企业号池 Auto 搬到 XD)，先按实际路由解析，
-    // 解析不出再用存的值。
-    const draftProviderId = resolveDraftProviderId?.(saved) ?? saved.providerId ?? null;
-    // 只有确认新建默认就在任务的来源上才写回；来源不明(目录未就绪、账号切换中、没有来源提供该
-    // 模型)按保守处理，宁可这次不写，也不把默认搬到任务的来源。
-    if (draftProviderId !== taskProviderId) return false;
-  }
-  // 走到这里说明新建默认的实际来源已确认等于任务来源(或任务来源未知的旧行为)。草稿本来跟随默认
-  // 路由(providerId=null)就保持跟随，不因为任务显式用了某来源就把它固化成 override；草稿显式存着
-  // 来源时写入已确认的任务来源(不信任 patch 里可能过期的值)——存着的旧来源可能已被搬走，不能复活。
-  patchVendorPrefs(vendor, {
-    ...patch,
-    providerId: saved.providerId ? (taskProviderId ?? patch.providerId ?? saved.providerId) : null,
-  });
+  const draftProviderId = taskProviderId
+    ? (resolveDraftProviderId?.(saved) ?? saved.providerId ?? null)
+    : null;
+  const sameProvider = !taskProviderId || draftProviderId === taskProviderId;
+  // 草稿本来跟随默认路由(providerId=null)且仍在同一实际来源上时保持跟随，不固化成 override；
+  // 跨来源换模、草稿来源为空且无法解析(例如旧 Auto 已退役 / 空种子)、或原本显式存着来源时，
+  // 写入本次已确认的任务来源，使显式换模在下次新建任务时生效。
+  patchVendorPrefs(
+    vendor,
+    {
+      ...patch,
+      providerId:
+        sameProvider && !saved.providerId
+          ? null
+          : (taskProviderId ?? patch.providerId ?? saved.providerId ?? null),
+    },
+    options,
+  );
   return true;
 }
 

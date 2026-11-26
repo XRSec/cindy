@@ -149,6 +149,8 @@ export interface AgentTaskUpdate {
   usage?: AgentTaskUsage;
   lastToolName?: string;
   taskType?: string;
+  subagentType?: string;
+  backgroundCommandKind?: 'work' | 'service';
   workflowName?: string;
   /** `null` is an explicit live-update instruction to clear a stale model badge. */
   model?: string | null;
@@ -291,14 +293,113 @@ export function lookupSubagentRunStatus(
     if (status) return status;
   }
   return undefined;
+}
 
+export interface SubagentRunSummarySource extends SubagentRunStatusSource {
+  title?: string;
+  description?: string;
+  summary?: string;
+  model?: string;
+  reasoningEffort?: string;
+  totalTokens?: number;
+  toolUses?: number;
+  durationMs?: number;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export interface SubagentRunSummary {
+  status: AgentTaskStatus;
+  title?: string;
+  description?: string;
+  summary?: string;
+  model?: string;
+  reasoningEffort?: string;
+  totalTokens?: number;
+  toolUses?: number;
+  durationMs?: number;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export type SubagentRunSummaryIndex = ReadonlyMap<string, SubagentRunSummary>;
+
+export function buildSubagentRunSummaryIndex(
+  runs: readonly SubagentRunSummarySource[],
+): SubagentRunSummaryIndex {
+  const index = new Map<string, SubagentRunSummary>();
+  const updatedAtByKey = new Map<string, number>();
+  for (const run of runs) {
+    const status = run.status === 'running' ? 'running' : normalizeAgentTaskTerminalStatus(run.status);
+    if (!status) continue;
+    const updatedAt = typeof run.updatedAt === 'number' ? run.updatedAt : 0;
+    const derivedDurationMs =
+      typeof run.durationMs === 'number' && Number.isFinite(run.durationMs) && run.durationMs >= 0
+        ? run.durationMs
+        : typeof run.startedAt === 'number' &&
+            typeof run.endedAt === 'number' &&
+            run.endedAt >= run.startedAt
+          ? run.endedAt - run.startedAt
+          : undefined;
+    const summaryObj: SubagentRunSummary = {
+      status,
+      ...(typeof run.title === 'string' && run.title ? { title: run.title } : {}),
+      ...(typeof run.description === 'string' && run.description ? { description: run.description } : {}),
+      ...(typeof run.summary === 'string' && run.summary ? { summary: run.summary } : {}),
+      ...(typeof run.model === 'string' && run.model ? { model: run.model } : {}),
+      ...(typeof run.reasoningEffort === 'string' && run.reasoningEffort
+        ? { reasoningEffort: run.reasoningEffort }
+        : {}),
+      ...(typeof run.totalTokens === 'number' ? { totalTokens: run.totalTokens } : {}),
+      ...(typeof run.toolUses === 'number' ? { toolUses: run.toolUses } : {}),
+      ...(derivedDurationMs !== undefined ? { durationMs: derivedDurationMs } : {}),
+      ...(typeof run.startedAt === 'number' ? { startedAt: run.startedAt } : {}),
+      ...(typeof run.endedAt === 'number' ? { endedAt: run.endedAt } : {}),
+    };
+    const keys = [run.parentToolUseId, run.logicalAgentId, ...(run.identityAliases ?? [])];
+    for (const key of keys) {
+      if (typeof key !== 'string' || key.length === 0) continue;
+      const previous = updatedAtByKey.get(key);
+      if (previous !== undefined && previous > updatedAt) continue;
+      index.set(key, summaryObj);
+      updatedAtByKey.set(key, updatedAt);
+    }
+  }
+  return index;
+}
+
+export function lookupSubagentRunSummary(
+  index: SubagentRunSummaryIndex | undefined,
+  toolUseId: string | undefined,
+  update?: Pick<AgentTaskUpdate, 'taskId' | 'parentToolUseId'>,
+): SubagentRunSummary | undefined {
+  if (!index || index.size === 0) return undefined;
+  for (const key of [toolUseId, update?.parentToolUseId, update?.taskId]) {
+    if (typeof key !== 'string' || key.length === 0) continue;
+    const match = index.get(key);
+    if (match) return match;
+  }
+  return undefined;
 }
 
 const COLLAB_SPAWN_TOOL_RE = /^collab:spawn/i;
+const ANTIGRAVITY_SUBAGENT_TOOL_RE = /^(?:Run\s+)?(?:default_api:)?invoke_subagent$/i;
+const ANTIGRAVITY_RUN_COMMAND_TOOL_RE = /^(?:Run\s+)?(?:default_api:)?run_command$/i;
+const ANTIGRAVITY_CONVERSATION_UUID_RE =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+export function isAntigravitySubagentToolName(toolName: string | undefined): boolean {
+  return typeof toolName === 'string' && ANTIGRAVITY_SUBAGENT_TOOL_RE.test(toolName.trim());
+}
+
+export function isAntigravityRunCommandToolName(toolName: string | undefined): boolean {
+  return typeof toolName === 'string' && ANTIGRAVITY_RUN_COMMAND_TOOL_RE.test(toolName.trim());
+}
 
 /**
  * Tool names that spawn a sub-agent task: Claude `Task`/`Agent`, Codex collab agents,
- * PI `subagent` (stable presentation identity; native dispatch is namespaced).
+ * PI `subagent` (stable presentation identity; native dispatch is namespaced),
+ * and Antigravity `invoke_subagent` (including legacy `"Run invoke_subagent"` transcripts).
  *
  * Runtime names are projected by parseMessageToolUse before card classification.
  */
@@ -306,6 +407,7 @@ export function isSubagentSpawnToolName(toolName: string): boolean {
   return toolName === 'Agent'
     || toolName === 'Task'
     || toolName === PI_SUBAGENT_TOOL_NAME
+    || isAntigravitySubagentToolName(toolName)
     // Codex collab 的 spawn 工具名按版本变化(`collab:spawn` / `collab:spawnAgent`),
     // 与 translator 的 spawn 判据同口径(前缀),升级后新名字不会静默退化成普通工具行。
     || COLLAB_SPAWN_TOOL_RE.test(toolName);
@@ -361,11 +463,15 @@ export function normalizeAgentTaskUpdate(
     rawStatus === 'completed' || rawStatus === 'failed' || rawStatus === 'stopped'
       ? rawStatus
       : 'running';
-  const provider = raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi'
-    ? raw.provider
-    : source === 'codex' || source === 'pi'
-      ? source
-      : 'claude-code';
+  const provider =
+    raw.provider === 'codex'
+    || raw.provider === 'claude-code'
+    || raw.provider === 'pi'
+    || raw.provider === 'antigravity'
+      ? raw.provider
+      : source === 'codex' || source === 'pi' || source === 'antigravity'
+        ? source
+        : 'claude-code';
   const usageRaw = raw.usage && typeof raw.usage === 'object' ? raw.usage as Record<string, unknown> : null;
   const usage: AgentTaskUsage | undefined = usageRaw
     ? {
@@ -388,6 +494,10 @@ export function normalizeAgentTaskUpdate(
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName ? { lastToolName: raw.lastToolName } : {}),
     ...(typeof raw.taskType === 'string' && raw.taskType ? { taskType: raw.taskType } : {}),
+    ...(typeof raw.subagentType === 'string' && raw.subagentType ? { subagentType: raw.subagentType } : {}),
+    ...(raw.backgroundCommandKind === 'work' || raw.backgroundCommandKind === 'service'
+      ? { backgroundCommandKind: raw.backgroundCommandKind }
+      : {}),
     ...(typeof raw.workflowName === 'string' && raw.workflowName ? { workflowName: raw.workflowName } : {}),
     ...(raw.model === null
       ? { model: null }
@@ -416,6 +526,8 @@ export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: Ag
     summary: next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
+    subagentType: next.subagentType ?? prev.subagentType,
+    backgroundCommandKind: next.backgroundCommandKind ?? prev.backgroundCommandKind,
     // CLI 节流帧不带 workflowProgress(undefined = 沿用旧树),必须保留上一帧。
     workflowProgress: next.workflowProgress ?? prev.workflowProgress,
     createdAt: prev.createdAt ?? next.createdAt,
@@ -501,6 +613,7 @@ export interface AgentTaskCardModel {
   provider: 'claude-code' | 'codex' | 'pi' | 'antigravity';
   /** Best title, or null when nothing usable was found (caller supplies its own fallback). */
   title: string | null;
+  subagentType?: string;
   description?: string;
   summary?: string;
   /**
@@ -514,6 +627,110 @@ export interface AgentTaskCardModel {
   totalTokens?: number;
   toolUses?: number;
   durationMs?: number;
+}
+
+const SPECIALIST_WRAPPER_TAG_RE = /<\/?(?:specialist_handback|recon_report|SYSTEM_MESSAGE)\s*>/gi;
+const TASK_BRIEF_HEADER_RE =
+  /^\s*#{1,3}\s*(?:TASK\s+BRIEF|RECON\s+BRIEF|SUBAGENT\s+BRIEF|BRIEF)\s*:\s*([^\n]+?)\s*$/im;
+
+/**
+ * Strip internal orchestration wrapper tags (`<specialist_handback>`, `<recon_report>`)
+ * while preserving clean Markdown body. Also ignores bare `"done"` placeholder strings.
+ */
+export function stripSubagentMarkup(text: string | undefined): string | undefined {
+  if (typeof text !== 'string') return undefined;
+  const cleaned = text.replace(SPECIALIST_WRAPPER_TAG_RE, '').trim();
+  if (!cleaned || cleaned.toLowerCase() === 'done') return undefined;
+  return cleaned;
+}
+
+/**
+ * Extract `{ title, subagentType }` from `# TASK BRIEF: <Title> -> <TypeName>` prompts
+ * when auto-approved `invoke_subagent` calls omitted `Role` / `TypeName` from `rawInput`.
+ */
+export function extractTaskBriefFallbackTitle(
+  prompt: string | undefined,
+): { title?: string; subagentType?: string } {
+  if (typeof prompt !== 'string' || !prompt.trim()) return {};
+  const headerMatch = TASK_BRIEF_HEADER_RE.exec(prompt);
+  if (!headerMatch?.[1]) return {};
+  const raw = headerMatch[1].replace(/`+/g, '').trim();
+  const arrowParts = raw.split(/\s*(?:->|→|—>)\s*/);
+  if (arrowParts.length >= 2) {
+    const title = arrowParts[0]?.trim();
+    const candidateType = arrowParts[arrowParts.length - 1]?.trim();
+    const validType =
+      candidateType && /^[A-Za-z][A-Za-z0-9_-]{1,24}$/.test(candidateType)
+        ? candidateType
+        : undefined;
+    return {
+      ...(title ? { title } : {}),
+      ...(validType ? { subagentType: validType } : {}),
+    };
+  }
+  return raw ? { title: raw } : {};
+}
+
+/**
+ * Produce a clean 1-2 line plain-text preview from Markdown task prompts or reports,
+ * stripping `# TASK BRIEF:` headers, `- **Target Repo**:` metadata lines, heading hashes,
+ * bold asterisks, and inline code backticks.
+ */
+export function cleanSubagentPreviewText(
+  text: string | undefined,
+  max = 200,
+): string | undefined {
+  const stripped = stripSubagentMarkup(text);
+  if (!stripped) return undefined;
+  const lines = stripped
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      if (/^#{1,6}\s*(?:TASK\s+BRIEF|RECON\s+BRIEF|SUBAGENT\s+BRIEF|Objectives?|Context|Scope|Verification|Acceptance\s+Criteria)\b/i.test(line)) {
+        return false;
+      }
+      if (/^[-*]\s*\*\*(?:Target\s+Repo|Workspace|Read-Only|Write\s+Scope|Role)\*\*\s*:/i.test(line)) {
+        return false;
+      }
+      if (/^---+$/.test(line)) return false;
+      return true;
+    })
+    .map((line) =>
+      line
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^[-*+]\s+/, '')
+        .replace(/^\d+\.\s+/, '')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .trim(),
+    )
+    .filter(Boolean);
+  if (lines.length === 0) return undefined;
+  return compactText(lines.join(' · '), max);
+}
+
+/**
+ * Parse Antigravity `subagents/<id>.json` `stateDetail` (e.g. `"read_file: Analyzed foo.ts"`)
+ * into `{ lastToolName, summary }`, ignoring transient `"thinking"` placeholders.
+ */
+export function humanizeAntigravityStateDetail(
+  stateDetail: string | undefined,
+): { lastToolName?: string; summary?: string } {
+  if (typeof stateDetail !== 'string') return {};
+  const trimmed = stateDetail.trim();
+  if (!trimmed || /^thinking\.{0,3}$/i.test(trimmed)) return {};
+  const colonMatch = /^([a-z][a-z0-9_]*)\s*:\s*(.+)$/i.exec(trimmed);
+  if (colonMatch) {
+    const tool = colonMatch[1]!.trim();
+    const rest = compactText(colonMatch[2], 160);
+    return {
+      ...(tool ? { lastToolName: tool } : {}),
+      ...(rest ? { summary: rest } : {}),
+    };
+  }
+  return { summary: compactText(trimmed, 160) };
 }
 
 /**
@@ -567,6 +784,53 @@ export function subagentSpawnResultIndicatesRunning(
     )) {
     return true;
   }
+  // Antigravity asynchronous `invoke_subagent` launch receipt (textual, JSON metadata, or ACP `'done'` ack).
+  if (isAntigravitySubagentToolName(toolName)) {
+    if (
+      trimmed.toLowerCase() === 'done'
+      || trimmed.includes('Created the following subagent:')
+      || /The subagent will send you a message\b/i.test(trimmed)
+    ) {
+      return true;
+    }
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const convId = typeof parsed.conversationId === 'string'
+            ? parsed.conversationId
+            : typeof parsed.conversation_id === 'string'
+              ? parsed.conversation_id
+              : undefined;
+          const hasLogUri = typeof parsed.logAbsoluteUri === 'string'
+            || typeof parsed.log_absolute_uri === 'string';
+          const launchOnlyKeys = new Set([
+            'conversationId',
+            'conversation_id',
+            'logAbsoluteUri',
+            'log_absolute_uri',
+            'state',
+            'status',
+          ]);
+          const keys = Object.keys(parsed);
+          if (
+            convId
+            && ANTIGRAVITY_CONVERSATION_UUID_RE.test(convId)
+            && (hasLogUri || keys.every((key) => launchOnlyKeys.has(key)))
+          ) {
+            return true;
+          }
+        }
+      } catch {
+        // Not valid JSON; fall through.
+      }
+    }
+    return false;
+  }
+  // Antigravity background `run_command` handoff receipt (`Tool is running as a background task with task id: ...`).
+  if (isAntigravityRunCommandToolName(toolName)) {
+    return /Tool is running as a background task with task id:\s*\S+/i.test(trimmed);
+  }
   if (toolName !== 'collab:spawnAgent') return false;
   return (result ?? '').split(/\r?\n/).some((line) =>
     /^[^:\n]+:\s*(?:running|in[_-]?progress|started|active)\s*$/i.test(line.trim()),
@@ -607,7 +871,9 @@ export function buildAgentTaskCardModel(input: {
       ? 'codex'
       : toolName === PI_SUBAGENT_TOOL_NAME
         ? 'pi'
-        : 'claude-code');
+        : isAntigravitySubagentToolName(toolName) || isAntigravityRunCommandToolName(toolName)
+          ? 'antigravity'
+          : 'claude-code');
   const claudeProtocolResult = toolName !== undefined
     ? isClaudeSubagentToolName(toolName)
     : providerFallback === 'claude-code';
@@ -620,15 +886,31 @@ export function buildAgentTaskCardModel(input: {
     resultIsError: claudeProtocolResult && isSubagentResultError(result),
   });
   const provider = providerFallback;
+  const rawPrompt = readInputString(toolInput, ['prompt', 'Prompt', 'Task', 'task']);
+  const briefFallback = provider === 'antigravity'
+    ? extractTaskBriefFallbackTitle(rawPrompt)
+    : {};
+  const subagentType =
+    update?.subagentType
+    ?? readInputString(toolInput, ['TypeName', 'subagent_type', 'agentType'])
+    ?? briefFallback.subagentType;
   const title = compactText(
     formatAgentTaskTitle(provider, update?.title
-      ?? readInputString(toolInput, ['description', 'task', 'name'])
-      ?? readInputString(toolInput, ['prompt'])),
+      ?? readInputString(toolInput, ['description', 'task', 'name', 'Role', 'Name', 'toolSummary', 'Task'])
+      ?? briefFallback.title
+      ?? readInputString(toolInput, ['TypeName'])
+      ?? (provider === 'antigravity' ? cleanSubagentPreviewText(rawPrompt, 96) : rawPrompt)),
     96,
   );
-  const description = compactText(
-    update?.description ?? readInputString(toolInput, ['prompt', 'description', 'task']),
-  );
+  const description = provider === 'antigravity'
+    ? cleanSubagentPreviewText(
+        update?.description
+          ?? readInputString(toolInput, ['Prompt', 'Task', 'prompt', 'task', 'description', 'toolSummary']),
+      )
+    : compactText(
+        update?.description
+          ?? readInputString(toolInput, ['prompt', 'description', 'task', 'Prompt', 'Task', 'toolSummary']),
+      );
   const spawnReceiptName = subagentSpawnReceiptName(toolName, toolInput, result);
   // 有实时 update(子线程送来的 tokens / 工具调用数 / 终态)时不再暴露启动回执:
   // title 与运行状态已经表达了同样的信息,再显示「Subagent X 已启动」会让 codex 卡
@@ -637,16 +919,23 @@ export function buildAgentTaskCardModel(input: {
   const spawnedAgentName = update ? undefined : formatAgentTaskTitle(provider, spawnReceiptName);
   // 启动回执命中时 summary 不携带裸路径(路径已在 spawnedAgentName / title 中),
   // 否则手机端会把 agentPath 原样当摘要展示。
-  // Claude 异步 Agent 的启动回执是写给模型的内部元数据(agentId / output 文件),不当摘要展示。
-  const claudeLaunchReceipt = (toolName === 'Agent' || toolName === 'Task')
+  // Claude / Antigravity 异步子代理的启动回执是写给模型的内部元数据,不当摘要展示。
+  const claudeLaunchReceipt = (toolName === 'Agent' || toolName === 'Task' || isAntigravitySubagentToolName(toolName))
     && subagentSpawnResultIndicatesRunning(toolName, result);
+  const cleanedUpdateSummary = provider === 'antigravity'
+    ? stripSubagentMarkup(update?.summary)
+    : update?.summary;
+  const cleanedResult = provider === 'antigravity'
+    ? stripSubagentMarkup(result)
+    : result;
   const summary = spawnReceiptName || claudeLaunchReceipt
-    ? detailText(update?.summary)
-    : detailText(result, update?.summary);
+    ? detailText(cleanedUpdateSummary)
+    : detailText(cleanedResult, cleanedUpdateSummary);
   return {
     status,
     provider,
     title: title ?? null,
+    ...(subagentType ? { subagentType } : {}),
     ...(description ? { description } : {}),
     ...(summary ? { summary } : {}),
     ...(spawnedAgentName ? { spawnedAgentName } : {}),

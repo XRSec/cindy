@@ -28,10 +28,20 @@ import {
   useRemoteInitialDiscoverySettled,
   useRemoteProjectSessions,
 } from '@/features/device-link/remoteProjectsStore';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { orcaWorkflowsFor } from '@/lib/makerTransport';
+import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { loadLastChatView } from './lib/lastViewStore';
 import { mergeSessionSources } from './lib/mergeSessionSources';
+import type { NewMakerRouteState } from './lib/newMakerRouteState';
+
+function makeIndexRedirectNewMakerRouteState(): NewMakerRouteState {
+  if (getLastCreatedTaskWorkspace(getDataOwnerGeneration().dataOwnerId)) {
+    return { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true };
+  }
+  return { workspacePrompt: 'generic' };
+}
 
 export function CCAgentIndexRedirect() {
   const { t } = useTranslation();
@@ -71,7 +81,7 @@ export function CCAgentIndexRedirect() {
       hasRedirected.current = true;
       navigate(route, {
         replace: true,
-        ...(genericNew ? { state: { workspacePrompt: 'generic' } } : {}),
+        ...(genericNew ? { state: makeIndexRedirectNewMakerRouteState() } : {}),
       });
     };
     void (async () => {

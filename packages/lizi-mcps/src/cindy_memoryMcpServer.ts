@@ -112,7 +112,23 @@ function registerCallToolEntry(server: McpServer, registry: MemoryToolRegistry, 
       name: z.string().describe('工具名, 从 list_tools 获取 (e.g. memory_write / memory_search)'),
       args: jsonObjectArg('工具参数 JSON; 不确定 schema 可先传 {} 触发反馈'),
     },
-    async ({ name, args }) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async () => registry.call(name, args)),
+    async ({ name, args }) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async () => {
+      if (deps.authorizeToolCall) {
+        try {
+          await deps.authorizeToolCall(name, args ?? {}, deps.getSessionContext?.());
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const code = typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+            ? (err as { code: string }).code
+            : 'MEMORY_TOOL_UNAUTHORIZED';
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ error: message, code }) }],
+            isError: true,
+          };
+        }
+      }
+      return registry.call(name, args);
+    }),
   );
 }
 

@@ -1239,7 +1239,13 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
   const engineLabel = (kind: unknown, name: unknown): string =>
     kind === 'acp'
       ? (typeof name === 'string' && name ? name : t('newChat.pluginEngines.genericName'))
-      : kind === 'codex' ? 'Codex' : kind === 'pi' ? 'Pi' : 'Claude Code';
+      : kind === 'codex'
+        ? 'Codex'
+        : kind === 'pi'
+          ? 'Pi'
+          : kind === 'antigravity'
+            ? 'Antigravity'
+            : 'Claude Code';
   const fromLabel = engineLabel(data?.fromAgentKind, data?.fromEngineName);
   const toLabel = engineLabel(data?.toAgentKind, data?.toEngineName);
   const rawToModel = typeof data?.toModel === 'string' ? data.toModel : '';
@@ -1413,7 +1419,12 @@ function ContextRebuildCard({ data }: { data?: Record<string, unknown> }) {
   );
 }
 
-const IMPORT_HARNESS_LABEL: Record<string, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
+const IMPORT_HARNESS_LABEL: Record<string, string> = {
+  cc: 'Claude Code',
+  codex: 'Codex',
+  pi: 'Pi',
+  antigravity: 'Antigravity',
+};
 
 /** 任务导入的时间线标记：开头说明来源与原文件夹，结尾一条分隔说明之后由谁接着做。 */
 function SessionImportCard({ data }: { data?: Record<string, unknown> }) {

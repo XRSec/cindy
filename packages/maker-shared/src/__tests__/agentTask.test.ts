@@ -808,3 +808,114 @@ describe('isClaudeSubagentToolName', () => {
     expect(isClaudeSubagentToolName(undefined)).toBe(false);
   });
 });
+
+describe('Antigravity subagent & background task support (AC-06 / AC-07)', () => {
+  it('recognizes invoke_subagent (and historical Run/default_api variants) as spawn tools', () => {
+    expect(isSubagentSpawnToolName('invoke_subagent')).toBe(true);
+    expect(isSubagentSpawnToolName('Run invoke_subagent')).toBe(true);
+    expect(isSubagentSpawnToolName('default_api:invoke_subagent')).toBe(true);
+    expect(isAgentTaskToolName('invoke_subagent')).toBe(true);
+    expect(isAgentTaskToolName('Run invoke_subagent')).toBe(true);
+    expect(isAgentTaskToolName('define_subagent')).toBe(false);
+    expect(isAgentTaskToolName('manage_subagents')).toBe(false);
+  });
+
+  it('preserves provider="antigravity" and backgroundCommandKind in normalizeAgentTaskUpdate / merge', () => {
+    const fromData = normalizeAgentTaskUpdate({
+      provider: 'antigravity',
+      taskId: 'child-1',
+      parentToolUseId: 'call-1',
+      status: 'running',
+      taskType: 'local_bash',
+      backgroundCommandKind: 'service',
+      title: 'Dev server startup',
+    });
+    expect(fromData).toMatchObject({
+      provider: 'antigravity',
+      taskId: 'child-1',
+      parentToolUseId: 'call-1',
+      status: 'running',
+      taskType: 'local_bash',
+      backgroundCommandKind: 'service',
+      title: 'Dev server startup',
+    });
+
+    const fromSource = normalizeAgentTaskUpdate({ taskId: 'child-2', status: 'running' }, 'antigravity');
+    expect(fromSource?.provider).toBe('antigravity');
+
+    const merged = mergeAgentTaskUpdate(
+      fromData!,
+      normalizeAgentTaskUpdate({ provider: 'antigravity', taskId: 'child-1', status: 'completed' })!,
+    );
+    expect(merged.provider).toBe('antigravity');
+    expect(merged.backgroundCommandKind).toBe('service');
+    expect(merged.status).toBe('completed');
+  });
+
+  it('recognizes Antigravity async invoke_subagent and run_command launch receipts without closing running state', () => {
+    const childUuid = '11111111-2222-4333-8444-555555555555';
+    const textReceipt = [
+      'Created the following subagent:',
+      `Conversation ID: ${childUuid}`,
+      'The subagent will send you a message when it has completed.',
+    ].join('\n');
+    const jsonReceipt = JSON.stringify({
+      conversationId: childUuid,
+      logAbsoluteUri: `file:///tmp/brain/${childUuid}/transcript.jsonl`,
+    });
+
+    expect(subagentSpawnResultIndicatesRunning('invoke_subagent', textReceipt)).toBe(true);
+    expect(subagentSpawnResultIndicatesRunning('Run invoke_subagent', textReceipt)).toBe(true);
+    expect(subagentSpawnResultIndicatesRunning('invoke_subagent', jsonReceipt)).toBe(true);
+    expect(subagentSpawnResultIndicatesRunning('invoke_subagent', 'Direct synchronous answer: 42')).toBe(false);
+
+    expect(
+      subagentSpawnResultIndicatesRunning(
+        'run_command',
+        `Tool is running as a background task with task id: ${childUuid}/task-4`,
+      ),
+    ).toBe(true);
+
+    // Card model keeps running status on async launch receipt and extracts PascalCase fields.
+    const runningCard = buildAgentTaskCardModel({
+      toolName: 'invoke_subagent',
+      toolInput: { Role: 'moCode', Prompt: 'Implement AC-06 lifecycle' },
+      result: textReceipt,
+      update: {
+        provider: 'antigravity',
+        taskId: childUuid,
+        parentToolUseId: 'call-sub-1',
+        status: 'running',
+        taskType: 'local_agent',
+      },
+    });
+    expect(runningCard).toMatchObject({
+      status: 'running',
+      provider: 'antigravity',
+      title: 'moCode',
+      description: 'Implement AC-06 lifecycle',
+    });
+    expect(runningCard.summary).toBeUndefined();
+
+    // Once Reactive Wakeup delivers update.summary + completed, summary surfaces cleanly.
+    const completedCard = buildAgentTaskCardModel({
+      toolName: 'Run invoke_subagent',
+      toolInput: { TypeName: 'Verifier', Task: 'Run tests' },
+      result: textReceipt,
+      update: {
+        provider: 'antigravity',
+        taskId: childUuid,
+        parentToolUseId: 'call-sub-1',
+        status: 'completed',
+        summary: 'All 42 unit tests passed.',
+      },
+    });
+    expect(completedCard).toMatchObject({
+      status: 'completed',
+      provider: 'antigravity',
+      title: 'Verifier',
+      description: 'Run tests',
+      summary: 'All 42 unit tests passed.',
+    });
+  });
+});

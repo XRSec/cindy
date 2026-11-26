@@ -353,8 +353,7 @@ export function BotGroupComposer({
   const hasMembers = thread || activeMembers.length > 0;
   const attachmentCount = attachmentState.attachments.length;
   const tooManyAttachments = attachmentCount > BOT_GROUP_ATTACHMENTS_MAX;
-  const canSend =
-    !disabled && !voice.isBusy && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
+  const canSend = !disabled && !voice.isBusy && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
   const showStop = !voice.isBusy && !thread && canStop && running && trimmed.length === 0 && attachmentCount === 0;
 
   // Picking 引用回复 brings the caret here, ready to type the reply; picking the same message

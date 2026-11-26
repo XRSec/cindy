@@ -2521,6 +2521,10 @@
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
         "saveFailed": "未能保存隐私屏设置。"
+      },
+      "autoResumeInterrupted": {
+        "label": "重启时自动继续上次中断的任务",
+        "hint": "应用重启并检测到上次未正常结束的任务时，自动恢复并继续，不再弹出确认窗口。同一任务 5 分钟内连续自动恢复 3 次后将退回手动确认。默认关闭。"
       }
     },
     "agentIsland": {
@@ -7860,6 +7864,10 @@
           "label": "截图",
           "description": "在任意应用中截图，可以标注、贴到屏幕，或交给 {{appName}} 处理"
         },
+        "open-quick-switcher": {
+          "label": "快速切换",
+          "description": "查找并打开项目或任务"
+        },
         "toggle-sidebar": {
           "label": "切换侧边栏",
           "description": "收起或展开左侧任务列表"
@@ -12450,6 +12458,9 @@
           "assistantHint": "谁 @ 它，就在谁自己的电脑上做。",
           "replyModeAssistant": "Cindy 回答",
           "replyModeAssistantNote": "由群里的 Cindy 回答。",
+          "replyModeMaskCompanion": "AI 代答伙伴",
+          "replyModeMaskCompanionNote": "由你在「AI 代答模式」中选择的伙伴回答。",
+          "replyModeMaskCompanionNamedNote": "由 AI 代答伙伴（{{name}}）回答。",
           "work": "分工",
           "ownFolder": "自动选择",
           "projectDirHint": "只在这台电脑上生效。",
@@ -13234,6 +13245,71 @@
       "toggle": "启用「{{name}}」",
       "manage": "在自动化页面管理",
       "create": "去自动化页面新建"
+    },
+    "groupTasks": {
+      "lobby": "群大厅",
+      "newTask": "新建任务",
+      "newTaskMenu": "新建独立任务 (/new)",
+      "newTaskPlaceholder": "输入任务目标…",
+      "createSubmit": "创建",
+      "archivedTasks": "已归档",
+      "actions": {
+        "digest": "沉淀",
+        "archive": "归档"
+      },
+      "status": {
+        "clarifying": "澄清中",
+        "ready_for_dev": "待开发",
+        "in_progress": "进行中",
+        "in_review": "待评审",
+        "blocked": "已阻塞",
+        "done": "已完成",
+        "archived": "已归档"
+      },
+      "blackboard": {
+        "title": "任务黑板",
+        "toggle": "黑板",
+        "close": "收起黑板",
+        "share": "分享到群话题",
+        "reset": "重置对话",
+        "resetSuccess": "已重置任务对话",
+        "goal": "目标",
+        "constraints": "已确认约束",
+        "openItems": "待确认问题与猜测",
+        "resolveItem": "标为已解决",
+        "todos": "待办事项",
+        "artifacts": "产物",
+        "relayLog": "接力记录",
+        "empty": "暂无",
+        "loopGuard": "防循环 {{stall}}/{{max}}"
+      },
+      "errors": {
+        "createFailed": "创建任务失败",
+        "actionFailed": "操作失败"
+      },
+      "topology": {
+        "title": "多伙伴任务编排",
+        "caption": "为每个独立任务创建隔离话题与共享项目黑板，并按角色隔离工作区权限。",
+        "requiresProjectDir": "请先在上方选择项目文件夹，再启用多伙伴任务编排。",
+        "enable": "启用任务编排",
+        "enableHint": "通过 /new 创建独立任务话题，并启用共享任务黑板。",
+        "autoHandoff": "自动接力",
+        "autoHandoffHint": "当伙伴输出指定 nextHandoffBotId 时自动 @ 下一位伙伴。",
+        "autoConsolidate": "完成后自动沉淀",
+        "autoConsolidateHint": "任务完成时自动将摘要沉淀到项目记忆。",
+        "maxStallCount": "防循环阈值",
+        "maxStallCountHint": "连续无进展达到该次数后自动暂停接力。",
+        "memberRoleHint": "该伙伴在任务编排中的分工角色",
+        "roleLabel": "角色",
+        "saveFailed": "保存编排设置失败",
+        "roles": {
+          "primary": "主执行伙伴（完整工作区）",
+          "clarifier": "需求澄清（只读）",
+          "reviewer": "代码评审（只读）",
+          "specialist": "专项顾问（只读）",
+          "docMaintainer": "文档维护（仅文档）"
+        }
+      }
     }
   },
   "common": {
@@ -15795,7 +15871,9 @@
       "continueNone": "继续任务",
       "later": "暂不继续",
       "continueFailed_one": "有 {{count}} 个任务没能继续，可以打开任务后重试。",
-      "continueFailed_other": "有 {{count}} 个任务没能继续，可以打开任务后重试。"
+      "continueFailed_other": "有 {{count}} 个任务没能继续，可以打开任务后重试。",
+      "autoResumed_one": "已自动继续 {{count}} 个上次中断的任务",
+      "autoResumed_other": "已自动继续 {{count}} 个上次中断的任务"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
@@ -16807,6 +16885,24 @@
       "shrinkWarning": "当前已用 {{used}}，换到更小档位会先触发压缩或换窗。",
       "saveFailed": "保存上下文窗口档位失败"
     },
+    "quickSwitcher": {
+      "title": "切换项目或任务",
+      "placeholder": "搜索项目名称、任务标题或消息内容…",
+      "hint": "输入项目名称、任务标题或消息内容以切换",
+      "loading": "正在读取任务标题…",
+      "noResults": "没有匹配结果，请尝试其他名称",
+      "incomplete": "部分目录不可用或不完整，请连接或更新来源设备后重新打开搜索",
+      "unavailable": "目标已不可用，请重新搜索并检查设备或目录访问权限",
+      "refine": "显示前 24 条匹配，请继续输入以缩小范围",
+      "keys": "↑ ↓ 选择 · Enter 打开 · Esc 关闭",
+      "project": "项目",
+      "session": "任务",
+      "cancel": "取消",
+      "offline": "设备已离线或仍在连接中",
+      "missing": "任务或目录已不存在",
+      "changed": "项目已发生变化，请重新搜索后选择",
+      "access": "没有访问此设备或任务的权限"
+    },
     "agentStatus": {
       "waitingRemoteResponse": "正在等待远端响应…",
       "readingMemory": "正在读取记忆…",
@@ -17085,7 +17181,8 @@
         "all": "全部",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "antigravity": "Antigravity"
       },
       "filterGroupBy": {
         "project": "项目",

@@ -2521,6 +2521,10 @@
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
         "saveFailed": "未能保存隐私屏设置。"
+      },
+      "autoResumeInterrupted": {
+        "label": "重启时自动续前断之务",
+        "hint": "应用重启而察前务未竟者，自动续行，不复弹窗询问。同一务五分内连复三次则退归手决。默认关闭。"
       }
     },
     "agentIsland": {
@@ -7866,6 +7870,10 @@
           "label": "截图",
           "description": "于任一应用程序中截图，可加标注、钉于屏幕，或交 {{appName}} 处置"
         },
+        "open-quick-switcher": {
+          "label": "速切",
+          "description": "寻并启案或差事"
+        },
         "toggle-sidebar": {
           "label": "显隐侧栏",
           "description": "收或展左侧差事录"
@@ -12439,6 +12447,9 @@
           "assistantHint": "谁 @ 之，即于其人之电脑行事。",
           "replyModeAssistant": "Cindy 答之",
           "replyModeAssistantNote": "群中 Cindy 答之。",
+          "replyModeMaskCompanion": "AI 代答同伴",
+          "replyModeMaskCompanionNote": "以君于「AI 代答之式」所择同伴答之。",
+          "replyModeMaskCompanionNamedNote": "由 AI 代答同伴（{{name}}）答之。",
           "work": "分职",
           "ownFolder": "自动择取",
           "projectDirHint": "唯此机有效。",
@@ -13234,6 +13245,71 @@
       "toggle": "启「{{name}}」",
       "manage": "于自运之页管理",
       "create": "往自运之页新建"
+    },
+    "groupTasks": {
+      "lobby": "群大厅",
+      "newTask": "新建任务",
+      "newTaskMenu": "新建独立任务 (/new)",
+      "newTaskPlaceholder": "输入任务目标…",
+      "createSubmit": "创建",
+      "archivedTasks": "已归档",
+      "actions": {
+        "digest": "沉淀",
+        "archive": "归档"
+      },
+      "status": {
+        "clarifying": "澄清中",
+        "ready_for_dev": "待开发",
+        "in_progress": "进行中",
+        "in_review": "待评审",
+        "blocked": "已阻塞",
+        "done": "已完成",
+        "archived": "已归档"
+      },
+      "blackboard": {
+        "title": "任务黑板",
+        "toggle": "黑板",
+        "close": "收起黑板",
+        "share": "分享到群话题",
+        "reset": "重置对话",
+        "resetSuccess": "已重置任务对话",
+        "goal": "目标",
+        "constraints": "已确认约束",
+        "openItems": "待确认问题与猜测",
+        "resolveItem": "标为已解决",
+        "todos": "待办事项",
+        "artifacts": "产物",
+        "relayLog": "接力记录",
+        "empty": "暂无",
+        "loopGuard": "防循环 {{stall}}/{{max}}"
+      },
+      "errors": {
+        "createFailed": "创建任务失败",
+        "actionFailed": "操作失败"
+      },
+      "topology": {
+        "title": "多伙伴任务编排",
+        "caption": "为每个独立任务创建隔离话题与共享项目黑板，并按角色隔离工作区权限。",
+        "requiresProjectDir": "请先在上方选择项目文件夹，再启用多伙伴任务编排。",
+        "enable": "启用任务编排",
+        "enableHint": "通过 /new 创建独立任务话题，并启用共享任务黑板。",
+        "autoHandoff": "自动接力",
+        "autoHandoffHint": "当伙伴输出指定 nextHandoffBotId 时自动 @ 下一位伙伴。",
+        "autoConsolidate": "完成后自动沉淀",
+        "autoConsolidateHint": "任务完成时自动将摘要沉淀到项目记忆。",
+        "maxStallCount": "防循环阈值",
+        "maxStallCountHint": "连续无进展达到该次数后自动暂停接力。",
+        "memberRoleHint": "该伙伴在任务编排中的分工角色",
+        "roleLabel": "角色",
+        "saveFailed": "保存编排设置失败",
+        "roles": {
+          "primary": "主执行伙伴（完整工作区）",
+          "clarifier": "需求澄清（只读）",
+          "reviewer": "代码评审（只读）",
+          "specialist": "专项顾问（只读）",
+          "docMaintainer": "文档维护（仅文档）"
+        }
+      }
     }
   },
   "common": {
@@ -15786,7 +15862,9 @@
       "continueNone": "续差事",
       "later": "暂不续",
       "continueFailed_one": "有 {{count}} 件差事未能续，可开差事再试。",
-      "continueFailed_other": "有 {{count}} 件差事未能续，可开差事再试。"
+      "continueFailed_other": "有 {{count}} 件差事未能续，可开差事再试。",
+      "autoResumed_one": "已自动续行 {{count}} 项前断之务",
+      "autoResumed_other": "已自动续行 {{count}} 项前断之务"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "模型清单暂未能核实。已保留所选模型，可刷新清单后重试。",
@@ -16807,6 +16885,24 @@
       "shrinkWarning": "今已用 {{used}}，易至更小之档，将先触压缩或换窗。",
       "saveFailed": "上下文窗口档位存之未成"
     },
+    "quickSwitcher": {
+      "title": "更易案与差事",
+      "placeholder": "寻案名、差事题或讯文…",
+      "hint": "书案名、差事题或讯文以择之",
+      "loading": "方阅差事题…",
+      "noResults": "无所得，试易他名",
+      "incomplete": "部分目录未全或未通，连或新其源机，复启以寻",
+      "unavailable": "所择已不可用，请复寻并核机与目录之权柄",
+      "refine": "先列二十四项，续书以收其围",
+      "keys": "↑ ↓ 择 · Enter 启 · Esc 阖",
+      "project": "案",
+      "session": "差事",
+      "cancel": "罢",
+      "offline": "此机离线或方连",
+      "missing": "此差事或目录已无存",
+      "changed": "此案已移易，请复寻而择之",
+      "access": "无权柄以入此机或差事"
+    },
     "agentStatus": {
       "waitingRemoteResponse": "正候远端回应…",
       "readingMemory": "方读记忆…",
@@ -17085,7 +17181,8 @@
         "all": "全",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "antigravity": "Antigravity"
       },
       "filterGroupBy": {
         "project": "案",

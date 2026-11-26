@@ -10,11 +10,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AntigravityAgent, probeAntigravityRuntime, type AntigravityHost } from './antigravity-agent.js';
+import { AntigravityAgent, attachAntigravityExitMeta, probeAntigravityRuntime, type AntigravityHost } from './antigravity-agent.js';
 import { createConsoleLogger } from '../../interfaces/logger.js';
 import { TASK_SYSTEM_PROMPT } from '../base-agent.js';
 import { AcpSubscriptionSession } from './subscription-session.js';
-import { personalSubscriptionEnv } from './transport.js';
+import { personalSubscriptionEnv, spawnAcp } from './transport.js';
 import { AcpClient, type AcpTransport, type AcpRecord } from './client.js';
 import { ANTIGRAVITY_NATIVE_TOOL_NAME, type AntigravityCommandExit } from '../../types/events.js';
 function setup(authFails = false, holdPrompt = false, version?: string, protocolVersion = 1, imageCapability = false) {
@@ -312,7 +312,7 @@ describe('AntigravityAgent native Cindy contract', () => {
         content: [{ type: 'content', content: { type: 'text', text: 'Command output' } }] });
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Work finished.' } });
       expect((await events.next()).value).toMatchObject({
-        type: 'tool_use', [ANTIGRAVITY_NATIVE_TOOL_NAME]: 'schedule', data: { toolName: 'Run schedule' },
+        type: 'tool_use', [ANTIGRAVITY_NATIVE_TOOL_NAME]: 'schedule', data: { toolName: 'schedule' },
       });
       expect((await events.next()).value).toMatchObject({ type: 'done', data: { status: 'completed' } });
       expect((await events.next()).value).toMatchObject({ type: 'tool_result_full', turnScope: 'background' });
@@ -382,6 +382,11 @@ describe('AntigravityAgent native Cindy contract', () => {
       expect((await events.next()).value).toMatchObject({ type: 'tool_use', data: { toolUseId: 'call-1' } });
       h.inbound({ id: h.sent.at(-1)?.id, result: { stopReason: 'end_turn' } });
       expect((await events.next()).value).toMatchObject({ type: 'done' });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        turnScope: 'background',
+        data: { provider: 'antigravity', taskId: 'call-1', parentToolUseId: 'call-1', status: 'running', taskType: 'local_bash' },
+      });
       expect(watchCommandExits).toHaveBeenCalledExactlyOnceWith('native-1', expect.any(Function));
 
       await handle.send({ type: 'user', content: 'next prompt' });
@@ -399,6 +404,11 @@ describe('AntigravityAgent native Cindy contract', () => {
       commandExited(exit);
       expect((await events.next()).value).toMatchObject({
         type: 'antigravity_tool_activity', turnScope: 'background', data: { kind: 'command_exited', ...exit },
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        turnScope: 'background',
+        data: { provider: 'antigravity', taskId: 'native-1/task-21', parentToolUseId: 'call-1', status: 'completed', taskType: 'local_bash' },
       });
       expect(stopWatching).toHaveBeenCalledOnce();
 
@@ -643,6 +653,11 @@ describe('AntigravityAgent native Cindy contract', () => {
       expect((await events.next()).value).toMatchObject({ type: 'tool_use' });
       h.inbound({ id: h.sent.at(-1)?.id, result: { stopReason: 'end_turn' } });
       expect((await events.next()).value).toMatchObject({ type: 'done' });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        turnScope: 'background',
+        data: { provider: 'antigravity', taskId: 'command', parentToolUseId: 'command', status: 'running', taskType: 'local_bash' },
+      });
 
       await handle.send({ type: 'user', content: 'hello' });
       expect((await events.next()).value).toMatchObject({ type: 'status' });
@@ -1405,6 +1420,511 @@ describe('AntigravityAgent native Cindy contract', () => {
       });
       await handle.close();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit: AntigravityAgent.refreshCachedState + AcpSubscriptionSession.open({ probeSessionId });
+  // gap: probe previously always called session/new, accumulating empty sessions in agy history;
+  // minimal failing input: refreshCachedState() with a persisted probeSessionId and resume capability.
+  it('reuses a persisted probe session via session/resume and falls back to session/new when resume fails', async () => {
+    const makeTransport = (opts: { failResume?: boolean; newSessionId?: string }) => {
+      const sent: AcpRecord[] = [];
+      const received = new Set<(line: string) => void>();
+      const transport: AcpTransport = {
+        onLine: fn => { received.add(fn); return () => { received.delete(fn); }; },
+        onClose: () => () => {},
+        close: async () => {},
+        write(line) {
+          const req = JSON.parse(line) as { id?: number; method: string; params?: AcpRecord };
+          sent.push(req);
+          if (req.id === undefined) return;
+          queueMicrotask(() => {
+            if (req.method === 'initialize') {
+              for (const fn of received) fn(JSON.stringify({
+                jsonrpc: '2.0', id: req.id,
+                result: {
+                  protocolVersion: 1,
+                  agentInfo: { name: 'Antigravity ACP Server' },
+                  agentCapabilities: { loadSession: true, sessionCapabilities: { resume: true } },
+                  authMethods: [{ id: 'oauth-personal' }],
+                },
+              }));
+              return;
+            }
+            if (req.method === 'session/resume' && opts.failResume) {
+              for (const fn of received) fn(JSON.stringify({
+                jsonrpc: '2.0', id: req.id, error: { code: -32001, message: 'session not found' },
+              }));
+              return;
+            }
+            const result = req.method === 'session/new'
+              ? { sessionId: opts.newSessionId ?? 'probe-new', _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } }, models: { currentModelId: 'gemini-test', availableModels: [{ modelId: 'gemini-test', name: 'Gemini' }] } }
+              : req.method === 'session/resume'
+                ? { _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } }, models: { currentModelId: 'gemini-test', availableModels: [{ modelId: 'gemini-test', name: 'Gemini' }] } }
+                : {};
+            for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }));
+          });
+        },
+      };
+      return { transport, sent };
+    };
+
+    const first = makeTransport({ failResume: false });
+    const writeProbe = vi.fn();
+    const agent1 = new AntigravityAgent({
+      binaryPath: '/official/agy',
+      runtimeConfig: {},
+      logger: createConsoleLogger('test'),
+      auth: { getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: false }), logout: async () => {}, getAuthEnv: async () => ({}) },
+    }, {
+      connect: async () => ({ transport: first.transport, assertSubscriptionOnly: async () => {} }),
+      readProbeSessionId: () => 'probe-1',
+      writeProbeSessionId: writeProbe,
+      modelsChanged: vi.fn(),
+    });
+    await agent1.refreshCachedState();
+    expect(first.sent.map(x => x.method)).toEqual(['initialize', 'session/resume', 'session/set_mode']);
+    expect(writeProbe).toHaveBeenCalledWith('probe-1');
+
+    const second = makeTransport({ failResume: true, newSessionId: 'probe-2' });
+    const writeProbeFallback = vi.fn();
+    const agent2 = new AntigravityAgent({
+      binaryPath: '/official/agy',
+      runtimeConfig: {},
+      logger: createConsoleLogger('test'),
+      auth: { getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: false }), logout: async () => {}, getAuthEnv: async () => ({}) },
+    }, {
+      connect: async () => ({ transport: second.transport, assertSubscriptionOnly: async () => {} }),
+      readProbeSessionId: () => 'stale-probe',
+      writeProbeSessionId: writeProbeFallback,
+      modelsChanged: vi.fn(),
+    });
+    await agent2.refreshCachedState();
+    expect(second.sent.map(x => x.method)).toEqual(['initialize', 'session/resume', 'session/new', 'session/set_mode']);
+    expect(writeProbeFallback).toHaveBeenCalledWith('probe-2');
+  });
+
+  // Unit: spawnAcp().close() SIGKILL fallback;
+  // gap: close() previously rejected ACP_PROCESS_EXIT_UNCONFIRMED on SIGTERM timeout without sending SIGKILL;
+  // minimal failing input: child process trapping SIGTERM during transport.close().
+  it('falls back to SIGKILL when an ACP child ignores SIGTERM on close', async () => {
+    const transport = spawnAcp(
+      process.execPath,
+      ['-e', "process.on('SIGTERM', () => {}); process.stdout.write('ready\\n'); setInterval(() => {}, 1000);"],
+      process.cwd(),
+      { closeGraceMs: 50, killGraceMs: 1000 },
+    );
+    await new Promise<void>((resolve) => {
+      const off = transport.onLine((line) => {
+        if (line === 'ready') { off(); resolve(); }
+      });
+    });
+    await expect(transport.close()).resolves.toBeUndefined();
+  });
+
+  // Unit: AC-05 unwrapping of "Run <tool>" and "default_api:<tool>" on Antigravity tool_use & permissions.
+  it('unwraps Run <tool> and default_api:<tool> into canonical Antigravity tool names', async () => {
+    const h = setup(false, true);
+    await h.session.close();
+    const { agent } = makeAgent(h);
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'ask',
+    });
+    try {
+      const events = handle.events()[Symbol.asyncIterator]();
+      await handle.send({ type: 'user', content: 'plan and delegate' });
+      expect((await events.next()).value).toMatchObject({ type: 'status' });
+      const update = (data: AcpRecord) =>
+        h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: data } });
+
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-def',
+        title: 'Run define_subagent',
+        rawInput: { Name: 'verifier', Role: 'Verifier' },
+        status: 'completed',
+      });
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-steps',
+        name: 'default_api:update_steps',
+        title: 'Run default_api:update_steps',
+        rawInput: { steps: [{ title: 'Step 1', status: 'in_progress' }] },
+        status: 'completed',
+      });
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-read',
+        name: 'default_api:read_file',
+        title: 'Read package.json',
+        rawInput: { Path: '/workspace/package.json' },
+        status: 'completed',
+      });
+
+      const collected = [];
+      for (let i = 0; i < 9; i++) collected.push((await events.next()).value);
+      const toolUses = collected
+        .filter((e) => e.type === 'tool_use')
+        .map((e) => (e.data as { toolName: string }).toolName);
+      expect(toolUses).toEqual(['define_subagent', 'update_steps', 'read_file']);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  // Unit: AC-06 synchronous vs asynchronous invoke_subagent Reactive Wakeup lifecycle.
+  it('tracks async invoke_subagent across turns and settles via Reactive Wakeup or kill', async () => {
+    const h = setup(false, true);
+    await h.session.close();
+    let emitNativeExit!: (exit: AntigravityCommandExit) => void;
+    const stopWatching = vi.fn();
+    const { agent } = makeAgent(h, {
+      watchCommandExits: (_sessionId, onExit) => {
+        emitNativeExit = onExit;
+        return stopWatching;
+      },
+    });
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'ask',
+    });
+    const childUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const killedUuid = '11111111-2222-4333-8444-666666666666';
+    const update = (data: AcpRecord) =>
+      h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: data } });
+    try {
+      const events = handle.events()[Symbol.asyncIterator]();
+      await handle.send({ type: 'user', content: 'spawn subagents' });
+      expect((await events.next()).value).toMatchObject({ type: 'status' });
+
+      // 1) Synchronous invoke_subagent settles immediately when tool result is a direct answer.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sub-sync',
+        title: 'Run invoke_subagent',
+        rawInput: { Role: 'QuickChecker', Prompt: 'Check config' },
+        status: 'in_progress',
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'tool_use',
+        data: { toolUseId: 'sub-sync', toolName: 'invoke_subagent' },
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: { provider: 'antigravity', parentToolUseId: 'sub-sync', status: 'running', taskType: 'local_agent', title: 'QuickChecker' },
+      });
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'sub-sync',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'Config looks valid.' } }],
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: { provider: 'antigravity', parentToolUseId: 'sub-sync', status: 'completed', summary: 'Config looks valid.' },
+      });
+      expect(handle.listBackgroundTasks?.()).toEqual([]);
+      expect(stopWatching).toHaveBeenCalledTimes(1);
+
+      // 2) Async invoke_subagent stays running after launch receipt and end_turn, then settles on mailbox wakeup.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sub-async',
+        name: 'default_api:invoke_subagent',
+        title: 'Run invoke_subagent',
+        rawInput: { Role: 'moCode', Prompt: 'Implement AC-06' },
+        status: 'in_progress',
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_use', data: { toolName: 'invoke_subagent' } });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: { provider: 'antigravity', taskId: 'sub-async', parentToolUseId: 'sub-async', status: 'running' },
+      });
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'sub-async',
+        status: 'completed',
+        content: [{
+          type: 'content',
+          content: {
+            type: 'text',
+            text: `Created the following subagent:\nConversation ID: ${childUuid}\nLog: file:///tmp/brain/${childUuid}/transcript.jsonl\nThe subagent will send you a message when it has completed.`,
+          },
+        }],
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          provider: 'antigravity',
+          taskId: childUuid,
+          parentToolUseId: 'sub-async',
+          status: 'running',
+          outputFile: `/tmp/brain/${childUuid}/transcript.jsonl`,
+        },
+      });
+
+      // Second async subagent that will be killed via SUBAGENT_STATE_KILLED.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sub-killed',
+        name: 'invoke_subagent',
+        rawInput: { TypeName: 'Explorer', Task: 'Scan repo' },
+        status: 'completed',
+        rawOutput: { conversationId: killedUuid, logAbsoluteUri: `file:///tmp/${killedUuid}.log` },
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_use' });
+      expect((await events.next()).value).toMatchObject({ type: 'agent_task_update', data: { status: 'running' } });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: { taskId: killedUuid, parentToolUseId: 'sub-killed', status: 'running' },
+      });
+
+      // End parent turn; both async subagents remain in listBackgroundTasks().
+      h.inbound({ id: h.sent.at(-1)?.id, result: { stopReason: 'end_turn' } });
+      expect((await events.next()).value).toMatchObject({ type: 'done' });
+      expect(handle.listBackgroundTasks?.()).toEqual([
+        expect.objectContaining({
+          provider: 'antigravity',
+          taskId: childUuid,
+          toolUseId: 'sub-async',
+          taskType: 'local_agent',
+          title: 'moCode',
+          outputFile: `/tmp/brain/${childUuid}/transcript.jsonl`,
+        }),
+        expect.objectContaining({
+          provider: 'antigravity',
+          taskId: killedUuid,
+          toolUseId: 'sub-killed',
+          taskType: 'local_agent',
+          title: 'Explorer',
+        }),
+      ]);
+
+      // Reactive Wakeup completion message from childUuid.
+      emitNativeExit(
+        attachAntigravityExitMeta(
+          { taskId: childUuid, toolUseId: 'sub-async' },
+          {
+            eventKind: 'subagent_exit',
+            childConversationId: childUuid,
+            status: 'completed',
+            summary: 'Implemented and verified.',
+            lastToolName: 'edit_file',
+            usage: { totalTokens: 4200, toolUses: 5 },
+          },
+        ),
+      );
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        turnScope: 'background',
+        data: {
+          provider: 'antigravity',
+          taskId: childUuid,
+          parentToolUseId: 'sub-async',
+          status: 'completed',
+          summary: 'Implemented and verified.',
+          lastToolName: 'edit_file',
+          usage: expect.objectContaining({ totalTokens: 4200, toolUses: 5 }),
+        },
+      });
+      expect(handle.listBackgroundTasks?.()).toHaveLength(1);
+
+      // SUBAGENT_STATE_KILLED settles the second subagent to stopped and stops the watcher.
+      emitNativeExit(
+        attachAntigravityExitMeta(
+          { taskId: killedUuid, toolUseId: '' },
+          {
+            eventKind: 'subagent_exit',
+            childConversationId: killedUuid,
+            status: 'stopped',
+          },
+        ),
+      );
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        turnScope: 'background',
+        data: {
+          provider: 'antigravity',
+          taskId: killedUuid,
+          parentToolUseId: 'sub-killed',
+          status: 'stopped',
+        },
+      });
+      expect(handle.listBackgroundTasks?.()).toEqual([]);
+      expect(stopWatching).toHaveBeenCalledTimes(2);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  // Unit: AC-07 3-trigger promotion for run_command (immediate daemon/fast-async, 5s timer, native task handoff + stopBackgroundTask).
+  it('promotes long-running and background run_command shells and supports stopBackgroundTask', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const h = setup(false, true);
+    await h.session.close();
+    let emitNativeExit!: (exit: AntigravityCommandExit) => void;
+    const { agent } = makeAgent(h, {
+      watchCommandExits: (_sessionId, onExit) => {
+        emitNativeExit = onExit;
+        return () => {};
+      },
+    });
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'ask',
+    });
+    const update = (data: AcpRecord) =>
+      h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: data } });
+    try {
+      const events = handle.events()[Symbol.asyncIterator]();
+      await handle.send({ type: 'user', content: 'run shells' });
+      expect((await events.next()).value).toMatchObject({ type: 'status' });
+
+      // Fast foreground shell (< 5s) does NOT promote into background tasks.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'cmd-fast',
+        name: 'run_command',
+        rawInput: { CommandLine: 'git status', WaitMsBeforeAsync: 5000, toolSummary: 'Git status check' },
+        status: 'in_progress',
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_use', data: { toolName: 'run_command' } });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(handle.listBackgroundTasks?.()).toEqual([]);
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'cmd-fast',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'clean' } }],
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+      expect(handle.listBackgroundTasks?.()).toEqual([]);
+
+      // Trigger 1: IsDaemon=true promotes immediately as service.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'cmd-daemon',
+        title: 'Run run_command',
+        rawInput: { CommandLine: 'pnpm dev', IsDaemon: true, toolSummary: 'Start dev server' },
+        status: 'in_progress',
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_use', data: { toolName: 'run_command' } });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          provider: 'antigravity',
+          taskId: 'cmd-daemon',
+          parentToolUseId: 'cmd-daemon',
+          status: 'running',
+          taskType: 'local_bash',
+          backgroundCommandKind: 'service',
+          title: 'Start dev server',
+        },
+      });
+
+      // Trigger 2: Foreground shell still running at 5,000ms promotes as work.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'cmd-slow',
+        name: 'run_command',
+        rawInput: { CommandLine: 'pnpm test:unit', WaitMsBeforeAsync: 10000, toolSummary: 'Run unit tests' },
+        status: 'in_progress',
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_use' });
+      expect(handle.listBackgroundTasks?.()).toHaveLength(1); // only daemon so far
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          provider: 'antigravity',
+          taskId: 'cmd-slow',
+          parentToolUseId: 'cmd-slow',
+          status: 'running',
+          taskType: 'local_bash',
+          backgroundCommandKind: 'work',
+          title: 'Run unit tests',
+        },
+      });
+      expect(handle.listBackgroundTasks?.()).toHaveLength(2);
+
+      // Trigger 3: cmd-slow transitions to native agy background task receipt and stays running!
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'cmd-slow',
+        status: 'completed',
+        content: [{
+          type: 'content',
+          content: {
+            type: 'text',
+            text: 'Tool is running as a background task with task id: native-1/task-7\nOutput log: file:///tmp/agy-task-7.log',
+          },
+        }],
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          provider: 'antigravity',
+          taskId: 'native-1/task-7',
+          parentToolUseId: 'cmd-slow',
+          status: 'running',
+          outputFile: '/tmp/agy-task-7.log',
+        },
+      });
+
+      // Native command exit settles native-1/task-7 to completed.
+      emitNativeExit(
+        attachAntigravityExitMeta(
+          { taskId: 'native-1/task-7', toolUseId: 'cmd-slow' },
+          { eventKind: 'command_exit', status: 'completed', summary: 'Command exited with code 0.' },
+        ),
+      );
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        turnScope: 'background',
+        data: {
+          provider: 'antigravity',
+          taskId: 'native-1/task-7',
+          parentToolUseId: 'cmd-slow',
+          status: 'completed',
+          summary: 'Command exited with code 0.',
+        },
+      });
+      expect(handle.listBackgroundTasks?.()).toEqual([
+        expect.objectContaining({ taskId: 'cmd-daemon', backgroundCommandKind: 'service' }),
+      ]);
+
+      // User stops the remaining daemon shell via stopBackgroundTask; idempotent on repeat.
+      await handle.stopBackgroundTask?.('cmd-daemon');
+      await handle.stopBackgroundTask?.('cmd-daemon');
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          provider: 'antigravity',
+          taskId: 'cmd-daemon',
+          parentToolUseId: 'cmd-daemon',
+          status: 'stopped',
+        },
+      });
+      expect(handle.listBackgroundTasks?.()).toEqual([]);
+    } finally {
+      await handle.close();
       vi.useRealTimers();
     }
   });

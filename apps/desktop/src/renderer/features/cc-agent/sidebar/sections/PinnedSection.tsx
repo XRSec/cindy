@@ -34,6 +34,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { clearQuickSwitcherFocus, useQuickSwitcherFocus } from '@/state/quickSwitcherFocus';
 
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
@@ -238,11 +239,14 @@ export function PinnedSection({
   const { mode, setMode } = useSidebarCardMode();
   // 段头 trigger 的图标 = 当前选中的显示模式(用户一眼看出现在是哪种)。
   const ViewStyleTriggerIcon = viewStyleIcon(mode);
-  const [collapsed, setCollapsed] = useState(loadPinnedSectionCollapsed);
+  const quickFocus = useQuickSwitcherFocus();
+  const [storedCollapsed, setCollapsed] = useState(loadPinnedSectionCollapsed);
+  const collapsed = storedCollapsed && !quickFocus;
   const toggleCollapsed = useCallback(() => {
     const next = !collapsed;
     setCollapsed(next);
     persistPinnedSectionCollapsed(next);
+    clearQuickSwitcherFocus();
   }, [collapsed]);
 
   const activities = useAgentIslandActivityMap();

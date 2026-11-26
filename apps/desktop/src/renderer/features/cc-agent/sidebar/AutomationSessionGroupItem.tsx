@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ChevronDown, ChevronRight, EllipsisVertical, Play } from 'lucide-react';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
+import { clearQuickSwitcherFocus, useQuickSwitcherFocus } from '@/state/quickSwitcherFocus';
 
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
@@ -139,14 +140,18 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       group.id,
       group.legacyId,
     );
-    const collapsed = controlledCollapsed ?? storedCollapsed;
+    const quickFocus = useQuickSwitcherFocus();
+    const collapsed =
+      (controlledCollapsed ?? storedCollapsed) &&
+      !group.sessions.some((s) => s.id === quickFocus?.session?.id);
     const toggleCollapsed = useCallback(() => {
+      clearQuickSwitcherFocus();
       if (onCollapsedChange) {
         onCollapsedChange(!collapsed);
         return;
       }
-      toggleStoredCollapsed();
-    }, [collapsed, onCollapsedChange, toggleStoredCollapsed]);
+      if (collapsed === storedCollapsed) toggleStoredCollapsed();
+    }, [collapsed, storedCollapsed, onCollapsedChange, toggleStoredCollapsed]);
     // 轴 2:运行列表内部的「前 5 条 / 显示全部」临时态,离开自动收回。
     // 切换组折叠状态时复位历史上限，覆盖单组开关与父层「收起所有分组」。
     const [showAll, setShowAll] = useState(false);

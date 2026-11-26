@@ -1,11 +1,20 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { botGroupFolderPath, createBotGroupWorkDir, parsePorcelainPaths } from '../botGroupWorkDir.js';
+import {
+  botGroupBlackboardPath,
+  botGroupCompanionMemoryPath,
+  botGroupFolderPath,
+  botGroupMemoryPath,
+  botGroupTasksPath,
+  createBotGroupWorkDir,
+  parsePorcelainPaths,
+} from '../botGroupWorkDir.js';
 
 describe('botGroupWorkDir', () => {
   let root: string;
@@ -117,9 +126,20 @@ describe('botGroupWorkDir', () => {
   it("moves the group's folder to the trash, never deleting it", async () => {
     const trashItem = vi.fn(async () => undefined);
     const workDir = create({ trashItem });
-    await mkdir(botGroupFolderPath(path.join(root, 'owner'), 'g1'), { recursive: true });
+    const owner = path.join(root, 'owner');
+    const projectDir = path.join(root, 'project');
+    await mkdir(botGroupFolderPath(owner, 'g1'), { recursive: true });
+    await mkdir(botGroupMemoryPath(owner, 'g1'), { recursive: true });
+    await mkdir(botGroupCompanionMemoryPath(owner, 'g1', 'bot-1'), { recursive: true });
+    await mkdir(botGroupTasksPath(owner, 'g1'), { recursive: true });
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(path.join(botGroupCompanionMemoryPath(owner, 'g1', 'bot-1'), 'MEMORY.md'), '# mem\n');
+    await writeFile(botGroupBlackboardPath(owner, 'g1'), '{"version":2,"groupId":"g1"}\n');
+    await writeFile(path.join(projectDir, 'keep.txt'), 'keep\n');
+
     await workDir.trashGroupFolder('g1');
-    expect(trashItem).toHaveBeenCalledWith(path.join(root, 'owner', 'bot-groups', 'g1'));
+    expect(trashItem).toHaveBeenCalledWith(path.join(owner, 'bot-groups', 'g1'));
+    expect(existsSync(path.join(projectDir, 'keep.txt'))).toBe(true);
     await workDir.trashGroupFolder('never-created');
     expect(trashItem).toHaveBeenCalledTimes(1);
   });

@@ -12,7 +12,7 @@ import { readFile as fsReadFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Logger } from '../../interfaces/logger.js';
-import { TurnPermissionPolicyUnsupportedError, type AgentSessionHandle, type SendOptions } from '../base-agent.js';
+import { TurnPermissionPolicyUnsupportedError, type AgentSessionHandle, type BackgroundTaskSnapshot, type SendOptions } from '../base-agent.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
@@ -56,7 +56,8 @@ import {
   type AcpPermissionOutcome,
   type AcpRecord,
 } from './protocol.js';
-import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
+import { acpToolDisplayName, AcpUpdateTranslator, renderAcpToolContent, type AcpTurnOutcome } from './translator.js';
+import { AntigravityTaskTracker } from './antigravity-task-tracker.js';
 
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
@@ -413,6 +414,9 @@ export class AcpSession {
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
+  private readonly taskTracker: AntigravityTaskTracker;
+  private readonly openedToolIds = new Set<string>();
+  private readonly settledToolIds = new Set<string>();
   private readonly pendingPrompts: AcpContentBlock[][] = [];
   /** Sent once, ahead of the first prompt of a new session. */
   private pendingBriefing: string | null;
@@ -470,6 +474,18 @@ export class AcpSession {
       if (trimmed) this.commandNames.add(trimmed);
     }
     this.translator = new AcpUpdateTranslator({ blockIdPrefix: `acp-${init.sessionId}` });
+    this.taskTracker = new AntigravityTaskTracker({
+      emitTaskUpdate: (data, background) => {
+        if (this.ended) return;
+        this.queue.push({
+          type: 'agent_task_update',
+          data,
+          source: 'antigravity',
+          ...(background || this.turn === null ? { turnScope: 'background' as const } : {}),
+        });
+      },
+      now: this.now,
+    });
     if (init.options.permissionMode) this.applyPermissionMode(init.options.permissionMode);
     this.connection.onClose((info) => this.handleConnectionClosed(info));
     // Logical RPC closure cancels requests. Only an endpoint exit can end
@@ -534,6 +550,18 @@ export class AcpSession {
     return this.hasBackgroundWork();
   }
 
+  listBackgroundTasks(): BackgroundTaskSnapshot[] {
+    return this.taskTracker.listBackgroundTasks();
+  }
+
+  async stopBackgroundTask(taskId: string): Promise<void> {
+    if (this.ended || this.closing) return;
+    const stopped = this.taskTracker.stopTask(taskId, this.turn === null);
+    if (stopped && !this.turn && !this.connection.closed) {
+      this.connection.notify('session/cancel', { sessionId: this.id });
+    }
+  }
+
   /** The next send reopens this session with `session/resume` or `session/load`; without either a resume fails. */
   canResumeAfterClose(): boolean {
     const { loadSession, sessionCapabilities } = this.initializeResult.agentCapabilities;
@@ -542,7 +570,7 @@ export class AcpSession {
 
   private hasBackgroundWork(): boolean {
     if (this.ended || this.turn) return false;
-    if (this.translator.openToolCount() > 0) return true;
+    if (this.translator.openToolCount() > 0 || this.taskTracker.listBackgroundTasks().length > 0) return true;
     return this.lastBackgroundAt > 0 && this.now() - this.lastBackgroundAt <= ACP_BACKGROUND_QUIET_MS;
   }
 
@@ -772,12 +800,44 @@ export class AcpSession {
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
         this.emit(this.translator.handleUpdate(update));
+        if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+          this.observeToolTaskLifecycle(update);
+        }
         if (this.turn) return;
         // Progress on a running call may change nothing on screen, yet it proves the agent
         // is still working: it keeps the runtime busy and restarts the open-call quiet bound.
         this.lastBackgroundAt = this.now();
         this.armOpenToolCap();
         this.armBackgroundSegmentClose();
+    }
+  }
+
+  private observeToolTaskLifecycle(update: AcpRecord): void {
+    const fields = normalizeToolCallFields(update);
+    if (!fields) return;
+    const toolUseId = fields.toolCallId;
+    if (this.settledToolIds.has(toolUseId)) return;
+    const background = this.turn === null;
+    const terminal = fields.status === 'completed' || fields.status === 'failed';
+    const canonicalName = acpToolDisplayName(fields);
+    const fullText = renderAcpToolContent(fields.content, fields.rawOutput);
+    if (!this.openedToolIds.has(toolUseId)) {
+      this.openedToolIds.add(toolUseId);
+      this.taskTracker.onToolOpen(toolUseId, canonicalName, fields.rawInput, background, terminal);
+    } else if (!terminal) {
+      this.taskTracker.onToolProgress(toolUseId, fields.rawInput, fullText, fields.rawOutput, background);
+    }
+    if (terminal) {
+      this.settledToolIds.add(toolUseId);
+      this.taskTracker.onToolComplete(
+        toolUseId,
+        canonicalName,
+        fields.rawInput,
+        fullText,
+        fields.rawOutput,
+        fields.status === 'failed',
+        background,
+      );
     }
   }
 
@@ -836,8 +896,13 @@ export class AcpSession {
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
     this.turn = null;
+    const cancelledOrFailed = 'error' in outcome || outcome.stopReason === 'cancelled';
+    if (cancelledOrFailed) this.taskTracker.onTurnEnd(true);
     // Turn-closing events belong to the turn that just ended, so they are not tagged background.
     for (const event of this.translator.finish(outcome)) this.queue.push(event);
+    if (!cancelledOrFailed && outcome.stopReason === 'end_turn') {
+      this.taskTracker.onTurnEnd(false);
+    }
     this.pump();
     // Calls the agent left running continue as background work.
     if (!this.turn) this.armOpenToolCap();
@@ -1072,6 +1137,7 @@ export class AcpSession {
       // and mark calls it left running as interrupted.
       this.emit(this.translator.flushPending());
       this.emit(this.translator.settleOpenTools('interrupted'));
+      this.taskTracker.stopAll('stopped', true);
     }
     this.clearBackgroundSegmentClose();
     this.clearOpenToolCap();
@@ -1112,6 +1178,7 @@ export class AcpSession {
 
   private endEvents(): void {
     if (this.ended) return;
+    this.taskTracker.stopAll('stopped', true);
     this.ended = true;
     this.clearBackgroundSegmentClose();
     this.clearOpenToolCap();

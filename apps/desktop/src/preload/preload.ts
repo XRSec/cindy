@@ -940,6 +940,7 @@ const fanOutMakerSessionBackgroundWorkChanged = createIpcFanOut(
   'maker:session-background-work-changed',
 );
 const fanOutBotGroupChanged = createIpcFanOut('maker:bot-group:changed');
+const fanOutGroupOrchestratorChanged = createIpcFanOut('maker:group-orchestrator:changed');
 const fanOutBotGroupOutboxChanged = createIpcFanOut('maker:bot-group:outbox-changed');
 const fanOutBotReadStateChanged = createIpcFanOut('maker:bot-read-state:changed');
 const fanOutCompanionCloudChanged = createIpcFanOut('maker:companion-cloud:changed');
@@ -4431,11 +4432,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // BrowserTabBody 焦点 chrome URL bar。payload 是 null,只用作信号。
   onRsbBrowserFocusUrlBar: (callback: () => void): (() => void) =>
     fanOutRsbBrowserFocusUrlBar(() => callback()),
-  // RSB web-browser plugin:guest webview 内浏览器级快捷键(导航 + ⌘W 关 tab)。
+  // Guest WebView shortcuts: browser commands and the host quick switcher.
   onRsbBrowserCommand: (
     callback: (payload: {
       command:
-        'go-back' | 'go-forward' | 'reload' | 'close-tab' | 'right-tab-prev' | 'right-tab-next';
+        | 'go-back'
+        | 'go-forward'
+        | 'reload'
+        | 'close-tab'
+        | 'right-tab-prev'
+        | 'right-tab-next'
+        | 'open-quick-switcher';
     }) => void,
   ): (() => void) =>
     fanOutRsbBrowserCommand((payload) => {
@@ -4446,7 +4453,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         command === 'reload' ||
         command === 'close-tab' ||
         command === 'right-tab-prev' ||
-        command === 'right-tab-next'
+        command === 'right-tab-next' ||
+        command === 'open-quick-switcher'
       ) {
         callback({ command });
       }
@@ -6602,6 +6610,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
     },
     conversations: {
+      catalog: (cursor?: string | null) => ipcRenderer.invoke('local-db:conversations:catalog', cursor),
       search: (request: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:conversations:search', request),
     },
@@ -7108,6 +7117,41 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<import('../shared/botGroupChat').BotGroupMutationResult> =>
       ipcRenderer.invoke('maker:bot-group:plan-edit', input),
     onBotGroupChanged: fanOutBotGroupChanged,
+    groupOrchestrator: {
+      getBlackboard: (input: {
+        groupId: string;
+        projectDir?: string | null;
+      }): Promise<import('../shared/groupTaskOrchestration').GroupBlackboard | null> =>
+        ipcRenderer.invoke('maker:group-orchestrator:get-blackboard', input),
+      updateBlackboard: (input: {
+        groupId: string;
+        projectDir?: string | null;
+        patch: import('../shared/groupTaskOrchestration').GroupBlackboardManualUpdate;
+      }): Promise<import('../shared/groupTaskOrchestration').GroupBlackboard | null> =>
+        ipcRenderer.invoke('maker:group-orchestrator:update-blackboard', input),
+      runSlashAction: (input: {
+        groupId: string;
+        threadRootId?: string | null;
+        command: string;
+        projectDir?: string | null;
+      }): Promise<{
+        ok: boolean;
+        message?: string;
+        blackboard?: import('../shared/groupTaskOrchestration').GroupBlackboard | null;
+        errorCode?: string;
+      }> => ipcRenderer.invoke('maker:group-orchestrator:run-slash', input),
+      resetSession: (input: {
+        groupId: string;
+        threadRootId?: string | null;
+        projectDir?: string | null;
+      }): Promise<import('../shared/groupTaskOrchestration').GroupBlackboard | null> =>
+        ipcRenderer.invoke('maker:group-orchestrator:reset-session', input),
+      onChanged: (
+        callback: (
+          event: import('../shared/groupTaskOrchestration').GroupOrchestratorChangedEvent,
+        ) => void,
+      ): (() => void) => fanOutGroupOrchestratorChanged(callback as IpcCallback),
+    },
     getCompanionCloudState: (): Promise<import('../shared/companionCloud').CompanionCloudSnapshot> =>
       ipcRenderer.invoke('maker:companion-cloud:state'),
     onCompanionCloudChanged: fanOutCompanionCloudChanged,

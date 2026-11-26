@@ -17,15 +17,15 @@
  */
 
 import {
+  PI_SUBAGENT_TOOL_NAME,
   deriveAgentTaskStatus,
   isAgentTaskToolName,
-
+  isAntigravityRunCommandToolName,
+  isAntigravitySubagentToolName,
   isClaudeSubagentToolName,
   isSubagentResultError,
-
   lookupSubagentRunStatus,
   normalizeAgentTaskTerminalStatus,
-
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
   type SubagentRunStatusIndex,
@@ -133,15 +133,15 @@ function deriveKind(toolName: string | undefined, update: AgentTaskUpdate | unde
   const taskType = update?.taskType;
   if (taskType) return KNOWN_TASK_TYPE_KIND[taskType] ?? 'other';
   if (toolName === 'Workflow') return 'workflow';
-  if (toolName === 'Bash') return 'bash';
+  if (toolName === 'Bash' || isAntigravityRunCommandToolName(toolName)) return 'bash';
   return 'agent';
 }
 
 /**
  * 标题链(口径 = AgentTaskCard):
  * - workflow:update.workflowName 优先;
- * - bash:update.title ?? description ?? command;
- * - 其余:update.title ?? description/task/name ?? prompt。
+ * - bash:update.title ?? description/toolSummary ?? command/CommandLine;
+ * - 其余:update.title ?? description/task/name/Role/TypeName/Name/toolSummary ?? prompt/Prompt。
  */
 function deriveTitle(
   kind: SessionTaskItem['kind'],
@@ -153,8 +153,8 @@ function deriveTitle(
       compactText(
         update?.workflowName ??
           update?.title ??
-          readInputString(toolInput, ['description', 'task', 'name']) ??
-          readInputString(toolInput, ['prompt']),
+          readInputString(toolInput, ['description', 'task', 'name', 'Role', 'TypeName', 'Name', 'toolSummary', 'Task']) ??
+          readInputString(toolInput, ['prompt', 'Prompt']),
         TITLE_MAX,
       ) ?? ''
     );
@@ -163,8 +163,8 @@ function deriveTitle(
     return (
       compactText(
         update?.title ??
-          readInputString(toolInput, ['description']) ??
-          readInputString(toolInput, ['command']),
+          readInputString(toolInput, ['description', 'toolSummary']) ??
+          readInputString(toolInput, ['command', 'CommandLine']),
         TITLE_MAX,
       ) ?? ''
     );
@@ -172,8 +172,8 @@ function deriveTitle(
   return (
     compactText(
       update?.title ??
-        readInputString(toolInput, ['description', 'task', 'name']) ??
-        readInputString(toolInput, ['prompt']),
+        readInputString(toolInput, ['description', 'task', 'name', 'Role', 'TypeName', 'Name', 'toolSummary', 'Task']) ??
+        readInputString(toolInput, ['prompt', 'Prompt']),
       TITLE_MAX,
     ) ?? ''
   );
@@ -304,7 +304,10 @@ export function listSessionTasks(input: {
     const isTaskTool = isAgentTaskToolName(toolName);
     const isWorkflowTool = toolName === 'Workflow';
     const isBackgroundBash =
-      toolName === 'Bash' && isRecord(toolInput) && toolInput.run_in_background === true;
+      (toolName === 'Bash' && isRecord(toolInput) && toolInput.run_in_background === true) ||
+      (isAntigravityRunCommandToolName(toolName) &&
+        isRecord(toolInput) &&
+        (toolInput.IsDaemon === true || toolInput.is_daemon === true));
     // 其余工具(含前台 Bash)不是后台任务,不进列表。
     if (!isTaskTool && !isWorkflowTool && !isBackgroundBash) continue;
 
@@ -380,7 +383,14 @@ export function listSessionTasks(input: {
               })
             : (persistedStatus ?? (isSessionStreaming ? 'running' : 'stopped')));
     const provider: SessionTaskItem['provider'] =
-      update?.provider ?? (toolName.startsWith('collab:') ? 'codex' : 'claude-code');
+      update?.provider ??
+      (toolName.startsWith('collab:')
+        ? 'codex'
+        : toolName === PI_SUBAGENT_TOOL_NAME
+          ? 'pi'
+          : isAntigravitySubagentToolName(toolName) || isAntigravityRunCommandToolName(toolName)
+            ? 'antigravity'
+            : 'claude-code');
 
     const taskId = update?.taskId ?? derivedTaskId;
     const resultPreview = kind === 'workflow' ? clipResultText(resultContent) : undefined;

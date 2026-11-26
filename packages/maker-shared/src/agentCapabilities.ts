@@ -384,7 +384,7 @@ function normalizeModelOption(value: unknown): MobileModelOption | null {
   const newSessionDefault = Array.isArray(value.newSessionDefault)
     ? [...new Set(value.newSessionDefault.filter(
       (item): item is 'claude-code' | 'codex' | 'pi' | 'antigravity' =>
-        item === 'claude-code' || item === 'codex' || item === 'pi',
+        item === 'claude-code' || item === 'codex' || item === 'pi' || item === 'antigravity',
     ))]
     : [];
   return {

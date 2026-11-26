@@ -5830,13 +5830,18 @@ function normalizeAgentTaskUpdate(
       ? rawStatus
       : 'running';
   const provider =
-    raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi'
+    raw.provider === 'codex' ||
+    raw.provider === 'claude-code' ||
+    raw.provider === 'pi' ||
+    raw.provider === 'antigravity'
       ? raw.provider
       : source === 'codex'
         ? 'codex'
         : source === 'pi'
           ? 'pi'
-          : 'claude-code';
+          : source === 'antigravity'
+            ? 'antigravity'
+            : 'claude-code';
   const usageRaw =
     raw.usage && typeof raw.usage === 'object' ? (raw.usage as Record<string, unknown>) : null;
   const usage = usageRaw
@@ -5904,6 +5909,7 @@ function mergeAgentTaskUpdate(
     summary: next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
+    backgroundCommandKind: next.backgroundCommandKind ?? prev.backgroundCommandKind,
     // CLI 节流帧不带 workflowProgress(undefined = 沿用旧树),必须保留上一帧。
     workflowProgress: next.workflowProgress ?? prev.workflowProgress,
     createdAt: prev.createdAt ?? next.createdAt,
@@ -6044,7 +6050,7 @@ function reconcileStaleRunningTasks(
   for (const [key, task] of tasks) {
     const stale =
       task.status === 'running' &&
-      task.provider === 'claude-code' &&
+      (task.provider === 'claude-code' || task.provider === 'antigravity') &&
       candidates.has(task.taskId) &&
       !alive.has(task.taskId) &&
       !(task.parentToolUseId && alive.has(task.parentToolUseId));
@@ -19451,7 +19457,12 @@ export const makerChatStore = {
     const out = new Set<string>();
     if (!tasks) return out;
     for (const task of tasks.values()) {
-      if (task.status === 'running' && task.provider === 'claude-code') out.add(task.taskId);
+      if (
+        task.status === 'running' &&
+        (task.provider === 'claude-code' || task.provider === 'antigravity')
+      ) {
+        out.add(task.taskId);
+      }
     }
     return out;
   },
@@ -19510,7 +19521,8 @@ export const makerChatStore = {
       taskType?: string;
       toolUseId?: string;
       title?: string;
-      provider?: 'pi' | 'claude-code';
+      outputFile?: string;
+      provider?: 'pi' | 'claude-code' | 'antigravity';
       backgroundCommandKind?: 'work' | 'service';
     }>,
     opts?: {
@@ -19530,7 +19542,8 @@ export const makerChatStore = {
           next.taskUpdates?.has(t.taskId) ||
           (t.toolUseId ? next.taskUpdates?.has(t.toolUseId) : false);
         if (seen) continue;
-        const provider = t.provider === 'pi' ? 'pi' : 'claude-code';
+        const provider =
+          t.provider === 'pi' || t.provider === 'antigravity' ? t.provider : 'claude-code';
         next = handleStreamEvent(next, {
           sessionId,
           type: 'agent_task_update',
@@ -19542,6 +19555,7 @@ export const makerChatStore = {
             ...(t.taskType ? { taskType: t.taskType } : {}),
             ...(t.toolUseId ? { parentToolUseId: t.toolUseId } : {}),
             ...(t.title ? { title: t.title } : {}),
+            ...(t.outputFile ? { outputFile: t.outputFile } : {}),
             ...(t.backgroundCommandKind ? { backgroundCommandKind: t.backgroundCommandKind } : {}),
           },
         } as CCAgentStreamEvent);

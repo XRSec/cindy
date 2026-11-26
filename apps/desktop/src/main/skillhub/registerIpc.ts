@@ -153,6 +153,10 @@ async function validateRequestedProjects(
   for (const project of projects) {
     const key = projectRootKey(project.projectRoot);
     if (!key || !allowedKeys.has(key)) {
+      log.warn('[skillhub:scan] rejected unowned projectRoot', {
+        projectRoot: project.projectRoot,
+        allowedCount: allowedKeys.size,
+      });
       throw new Error('projectRoot is not owned by an active local project session');
     }
     validated.push(project);

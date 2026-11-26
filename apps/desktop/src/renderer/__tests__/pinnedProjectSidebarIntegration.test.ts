@@ -26,7 +26,7 @@ const filterHookSource = readFileSync(
 
 describe('pinned project sidebar integration', () => {
   it('keeps all-pinned projects available while omitting their pinned child rows', () => {
-    expect(sidebarSource).toContain('const groupsWithPinnedProjects = useProjectGroups(');
+    expect(sidebarSource).toContain('const groupedWithPinnedProjects = useProjectGroups(');
     expect(sidebarSource).toContain('const notHidden = visibleSidebarProjects(');
     expect(sidebarSource).toContain('if (filter.projectsAsSet === null) return notHidden;');
     expect(sidebarSource).toContain(

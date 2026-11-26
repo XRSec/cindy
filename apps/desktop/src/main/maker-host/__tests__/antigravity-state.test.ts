@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import * as appSessionState from '../../appSessionState';
 import { buildAntigravityAgent, getAntigravityAccounts } from '../antigravity-host';
 import { createMakerLogger } from '../logger-adapter';
-import { createAntigravityUsageReader, parseAntigravityQuota } from '../antigravity-usage';
+import { createAntigravityCliUsageReader, createAntigravityUsageReader, parseAntigravityCliUsage, parseAntigravityQuota, windowMinutesOf } from '../antigravity-usage';
 import { getActiveCatalog } from '../active-catalog';
 import { antigravityProvider, setAntigravityState } from '../antigravity-state';
 import { ANTIGRAVITY_ACCOUNT_BUSY } from '../../../shared/antigravityAccounts';
@@ -117,6 +117,74 @@ describe('Google quota projection', () => {
         secondary: { usedPercent: 100, windowMinutes: 10_080 } },
       { limitName: 'Claude and GPT models', primary: null, secondary: { usedPercent: 80 } },
     ]);
+  });
+
+  it('parses generalized period units and CLI /usage JSON reports for default profile', async () => {
+    expect(windowMinutesOf('hourly')).toBe(60);
+    expect(windowMinutesOf('daily')).toBe(1_440);
+    expect(windowMinutesOf('weekly')).toBe(10_080);
+    expect(windowMinutesOf('30m')).toBe(30);
+    expect(windowMinutesOf('15 min')).toBe(15);
+    expect(windowMinutesOf('5h')).toBe(300);
+    expect(windowMinutesOf('2 hr')).toBe(120);
+    expect(windowMinutesOf('2d')).toBe(2_880);
+    expect(windowMinutesOf('1 day')).toBe(1_440);
+    expect(windowMinutesOf('1w')).toBe(10_080);
+    expect(windowMinutesOf('2 wk')).toBe(20_160);
+    expect(windowMinutesOf('monthly')).toBeUndefined();
+    expect(windowMinutesOf('0h')).toBeUndefined();
+
+    const timestamp = '2026-11-26T12:00:00Z';
+    const report = {
+      status: 'SUCCESS',
+      num_turns: 0,
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                { window: '5h', remaining_fraction: 0.6, reset_time: timestamp },
+                { window: 'daily', remaining_fraction: 0.4, reset_time: timestamp },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    expect(parseAntigravityCliUsage(report, 99)).toMatchObject([
+      {
+        limitName: 'Gemini Models',
+        updatedAt: 99,
+        primary: { usedPercent: 40, windowMinutes: 300, resetsAt: Date.parse(timestamp) / 1000 },
+        secondary: { usedPercent: 60, windowMinutes: 1_440, resetsAt: Date.parse(timestamp) / 1000 },
+      },
+    ]);
+    expect(parseAntigravityCliUsage({ ...report, num_turns: 1 }, 99)).toEqual([]);
+
+    const { EventEmitter } = await import('node:events');
+    const spawner = vi.fn((_bin: string, args: readonly string[]) => {
+      expect(args).toEqual([
+        '--settings', JSON.stringify({ useG1Credits: false }), '--output-format', 'json', '--print', '/usage',
+      ]);
+      const child = Object.assign(new EventEmitter(), {
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdout: new EventEmitter(),
+        kill: vi.fn(),
+      });
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify(report), 'utf8'));
+        child.exitCode = 0;
+        child.emit('close', 0);
+      });
+      return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+    });
+    const readCli = createAntigravityCliUsageReader(spawner as unknown as typeof import('node:child_process').spawn);
+    const buckets = await readCli('/usr/local/bin/agy', 1, new AbortController().signal, undefined, () => undefined);
+    expect(buckets).toMatchObject([{ limitName: 'Gemini Models', primary: { usedPercent: 40, windowMinutes: 300 } }]);
+    expect(spawner).toHaveBeenCalledTimes(1);
   });
 
   // Unit: a missing project was observed with an otherwise current token.

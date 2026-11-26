@@ -1,13 +1,16 @@
+import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { validateProjectDirectories } from './projectDirectoryValidation.js';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { eq } from 'drizzle-orm';
 import type { Session } from '@cindy/maker-core';
 import { resolveProjectDirectories } from '@cindy/maker-shared/project-alias-sync';
 import { getDbClient } from './localDb/client/current.js';
 import { sessions } from './localDb/schema.js';
 import { readProjectDirectories } from './projectDirectoryStore.js';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from './appSessionState.js';
+import { botGroupCompanionMemoryPath } from './maker-ipc/botGroupWorkDir.js';
 import {
   libraryRootForRuntime,
   directoryGrantsForRuntime,
@@ -76,7 +79,28 @@ export async function applyProjectDirectoriesForTurn(session: Session): Promise<
         key,
       )
     : undefined;
-  if (!defaults && !inheritedSessions.has(session)) return;
+  // A teammate's own project tasks (including nightly teammate-memory-review) also maintain this
+  // teammate's per-group memory folders (`<ownerRoot>/bot-groups/<groupId>/memory/<botId>`).
+  const teammateGroupMemoryWrites: string[] = [];
+  if (!row.remoteHostId && directory) {
+    const botFolder = teammateFolderOfProjectPath(directory);
+    if (botFolder) {
+      let ownerRoot = '';
+      try { ownerRoot = ownerScopedUserDataPath(); } catch { ownerRoot = ''; }
+      const resolvedDir = path.resolve(directory);
+      if (ownerRoot && path.dirname(path.dirname(resolvedDir)) === path.join(path.resolve(ownerRoot), 'bots')) {
+        const groupsRoot = path.join(ownerRoot, 'bot-groups');
+        const entries = await fsp.readdir(groupsRoot, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+          if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+          const memDir = botGroupCompanionMemoryPath(ownerRoot, entry.name, botFolder);
+          await fsp.mkdir(memDir, { recursive: true }).catch(() => undefined);
+          teammateGroupMemoryWrites.push(memDir);
+        }
+      }
+    }
+  }
+  if (!defaults && teammateGroupMemoryWrites.length === 0 && !inheritedSessions.has(session)) return;
   // Never pass a stored path that now resolves elsewhere to an agent. A failed check stops this turn.
   const projectDefaults = await validateProjectDirectories(key, row.workspaceKind === 'project' ? (defaults ?? []) : []);
   const legacyRead = parseLegacy(row.extraDirs);
@@ -87,7 +111,10 @@ export async function applyProjectDirectoriesForTurn(session: Session): Promise<
       ...projectDefaults.filter((item) => item.access === 'read').map((item) => item.path),
     ]),
   ];
-  const projectWrites = new Set(projectDefaults.filter(item => item.access === 'write').map(item => item.path));
+  const projectWrites = new Set([
+    ...projectDefaults.filter(item => item.access === 'write').map(item => item.path),
+    ...teammateGroupMemoryWrites,
+  ]);
   // A pre-existing read-only task override is never silently promoted by project inheritance.
   const write = row.remoteHostId
     ? [...new Set([...legacyWrite, ...projectWrites])].filter(

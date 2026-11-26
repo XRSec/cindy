@@ -158,11 +158,16 @@ describe('createPiIdleReleaseWatcher', () => {
       )`);
       const insert = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
       insert.run('idle', 'pi', 'active', 'desktop', null, null, null, null, 0, 10, 0);
+      insert.run('idle-agy', 'antigravity', 'active', 'bot', null, null, null, null, 0, 20, 0);
       insert.run('recent', 'pi', 'active', 'desktop', null, null, null, null, 0, 90_000, 0);
       insert.run('codex', 'codex', 'active', 'desktop', null, null, null, null, 0, 0, 0);
       const queries = createPiIdleReleaseCandidateQueries(() => ({ drizzle: drizzle(sqlite) }));
-      await expect(queries.listCandidates(60_000)).resolves.toEqual([{ id: 'idle', idleSinceMs: 10 }]);
+      await expect(queries.listCandidates(60_000)).resolves.toEqual([
+        { id: 'idle', idleSinceMs: 10 },
+        { id: 'idle-agy', idleSinceMs: 20 },
+      ]);
       await expect(queries.readIdleSinceMs('idle')).resolves.toBe(10);
+      await expect(queries.readIdleSinceMs('idle-agy')).resolves.toBe(20);
       await expect(queries.readIdleSinceMs('codex')).resolves.toBeNull();
     } finally {
       sqlite.close();

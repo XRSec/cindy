@@ -36,6 +36,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { clearQuickSwitcherFocus, useQuickSwitcherFocus } from '@/state/quickSwitcherFocus';
 import {
   ChevronDown,
   ChevronRight,
@@ -353,6 +354,7 @@ export function ProjectsSection({
   const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
   // 主列表显示形态(B 期):text 紧凑行 / list 满宽两行卡。独立于置顶段的三态设置。
   const { mode: taskListMode } = useTaskListMode();
+  const quickFocus = useQuickSwitcherFocus();
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   // SortableList 只在自定义项目顺序且按项目分组时挂载。
@@ -688,12 +690,12 @@ export function ProjectsSection({
         entries,
         minVisibleCount: getProjectCollapseLimit(),
         showAll,
-        disableCollapse: false,
+        disableCollapse: quickFocus !== null,
         isFiltering: false,
         isActiveEntry: (entry) => entrySessions(entry).some((s) => s.id === viewedIdForSort),
         hasAttentionEntry: (entry) => entrySessions(entry).some((s) => lampFoldExemptIds.has(s.id)),
       }),
-    [viewedIdForSort, entrySessions, lampFoldExemptIds],
+    [viewedIdForSort, entrySessions, lampFoldExemptIds, quickFocus],
   );
   const {
     visibleEntries: visibleMixedEntries,
@@ -793,10 +795,11 @@ export function ProjectsSection({
       return nextSet;
     });
   }, []);
-  const toggleDeviceSection = useCallback((key: string) => {
+  const toggleDeviceSection = useCallback((key: string, wasCollapsed: boolean) => {
+    clearQuickSwitcherFocus();
     setCollapsedDevices((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
+      if (wasCollapsed) next.delete(key);
       else next.add(key);
       return next;
     });
@@ -1028,7 +1031,9 @@ export function ProjectsSection({
     }
     if (entry.kind === 'automations-group') {
       const groupKey = `${AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
-      const isCollapsed = collapsedDialogueGroups.has(groupKey);
+      const isCollapsed =
+        collapsedDialogueGroups.has(groupKey) &&
+        !entry.sessions.some((s) => s.id === quickFocus?.session?.id);
       return (
         <SessionGroupNode
           key={`${entry.kind}:${dialogueGroupKey}`}
@@ -1038,7 +1043,10 @@ export function ProjectsSection({
           groupTitle={t('ccAgent.layout.automations')}
           groupIcon={<Timer size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
           collapsed={isCollapsed}
-          onToggle={() => setDialogueCollapsed([groupKey], !isCollapsed)}
+          onToggle={() => {
+            setDialogueCollapsed([groupKey], !isCollapsed);
+            clearQuickSwitcherFocus();
+          }}
           isCreateDisabled={false}
           parentSectionCollapsed={false}
           disableSessionCollapse={disableSessionCollapse}
@@ -1062,7 +1070,9 @@ export function ProjectsSection({
     if (entry.kind === 'dialogue-group' || entry.kind === 'cindy-make-group') {
       const isMake = entry.kind === 'cindy-make-group';
       const groupKey = isMake ? `${CINDY_MAKE_GROUP_KEY}:${dialogueGroupKey}` : dialogueGroupKey;
-      const isCollapsed = collapsedDialogueGroups.has(groupKey);
+      const isCollapsed =
+        collapsedDialogueGroups.has(groupKey) &&
+        !entry.sessions.some((s) => s.id === quickFocus?.session?.id);
       // 目标设备离线时不能在它上面新建(被控端才是真正的创建方)——与远程项目行的
       // 新建同款保护(isDeviceLinkWriteBlocked / actionsUnavailable 文案)。
       const targetDeviceOffline = Boolean(
@@ -1107,7 +1117,10 @@ export function ProjectsSection({
             ) : undefined
           }
           collapsed={isCollapsed}
-          onToggle={() => setDialogueCollapsed([groupKey], !isCollapsed)}
+          onToggle={() => {
+            setDialogueCollapsed([groupKey], !isCollapsed);
+            clearQuickSwitcherFocus();
+          }}
           onCreateDialogue={
             isMake
               ? canCreateMake
@@ -1142,6 +1155,8 @@ export function ProjectsSection({
     return null;
   };
 
+  const visibleListMode = quickFocus ? 'tasks' : taskListMode;
+
   return (
     <div className="flex flex-col gap-0.5 w-full">
       {makeCreateOpen && (
@@ -1156,7 +1171,7 @@ export function ProjectsSection({
         dialogueCount={dialogueCount}
         hasRemoteDevices={deviceGroupingAvailable}
         fold={
-          taskListMode === 'tasks' && hasMainListContent && foldState !== null
+          visibleListMode === 'tasks' && hasMainListContent && foldState !== null
             ? {
                 label: foldLabel,
                 Icon: FoldIcon,
@@ -1166,7 +1181,7 @@ export function ProjectsSection({
             : null
         }
       />
-      {taskListMode === 'tasks' && hasMainListContent ? (
+      {visibleListMode === 'tasks' && hasMainListContent ? (
         <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
           {!deviceGroupingActive &&
             visibleMixedEntries
@@ -1226,7 +1241,12 @@ export function ProjectsSection({
                   ? deviceDisplayName(section.deviceId, device?.name ?? cachedDeviceNames.get(section.deviceId), deviceNameSources)
                   : t('ccAgent.sidebar.deviceGroup.local');
                 const online = section.deviceId ? (device?.online ?? false) : true;
-                const sectionCollapsed = collapsedDevices.has(key);
+                const sectionCollapsed =
+                  collapsedDevices.has(key) &&
+                  key !==
+                    (quickFocus?.session?.deviceLinkDeviceId ??
+                      quickFocus?.project?.deviceLinkDeviceId ??
+                      (quickFocus ? 'local' : undefined));
                 // 设备层聚合灯:聚合本段全部条目的会话(与段内渲染一致)。
                 // 仅收起时显示运行态与未读点,展开后由下层内容提示。
                 const sectionLamp = lampAgg(section.entries.flatMap(entrySessions));
@@ -1251,7 +1271,7 @@ export function ProjectsSection({
                     >
                       <button
                         type="button"
-                        onClick={() => toggleDeviceSection(key)}
+                        onClick={() => toggleDeviceSection(key, sectionCollapsed)}
                         aria-expanded={!sectionCollapsed}
                         aria-label={
                           sectionCollapsed
@@ -1418,7 +1438,7 @@ export function ProjectsSection({
           )}
         </div>
       ) : null}
-      {taskListMode === 'inbox' && inboxSessions && (
+      {visibleListMode === 'inbox' && inboxSessions && (
         <TaskInbox
           now={inboxNow}
           teammates={inboxTeammates}

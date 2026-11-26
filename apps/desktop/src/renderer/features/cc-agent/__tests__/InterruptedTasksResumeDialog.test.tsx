@@ -8,12 +8,18 @@
  * 否则会对已恢复的任务重复续跑一轮。
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../../shared/interruptedTurn';
+import {
+  recordAutoResumedSessionIds,
+  writeAutoResumeInterruptedTasks,
+} from '@/hooks/useAutoResumeInterruptedPreference';
 import { InterruptedTasksResumeDialog } from '../InterruptedTasksResumeDialog';
 
 const sendUiTrigger = vi.hoisted(() => vi.fn(async () => {}));
+const toastInfo = vi.hoisted(() => vi.fn());
+const toastError = vi.hoisted(() => vi.fn());
 // 弹窗按数据所有者缓存加载结果并记「已处理」,每个用例用独立所有者。
 const auth = vi.hoisted(() => ({ dataOwnerId: 'owner-1' }));
 
@@ -23,7 +29,14 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: () => {} }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { sendUiTrigger } }));
-vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { info: toastInfo, error: toastError } }));
+
+beforeEach(() => {
+  localStorage.clear();
+  sendUiTrigger.mockClear();
+  toastInfo.mockClear();
+  toastError.mockClear();
+});
 
 afterEach(cleanup);
 
@@ -120,5 +133,73 @@ describe('InterruptedTasksResumeDialog', () => {
     await screen.findByRole('alertdialog');
     expect(screen.getByText('伙伴主任务')).toBeTruthy();
     expect(screen.getByText(/workdir-name/)).toBeTruthy();
+  });
+
+  // Unit: auto-resume preference enabled skips dialog, respects suspended prop, and falls back on loop cap;
+  // gap: auto-resume on restart had no dialog-level integration tests;
+  // minimal failing input: enabled=true still opens alertdialog, dispatches while suspended=true, or auto-resumes a session past the 3-attempt cap.
+  it('auto-resumes silently when enabled, waits while suspended, and falls back to dialog for loop-blocked sessions', async () => {
+    const now = Date.now();
+    const makeSession = (id: string, title: string) => ({
+      id,
+      title,
+      source: 'desktop',
+      agentKind: 'cc',
+      workingDir: `/code/${id}`,
+      workspaceKind: 'project',
+      createdAt: new Date(now).toISOString(),
+    });
+    const setupWindow = (ids: string[]) => {
+      const candidates = ids.map((id, idx) => ({
+        sessionId: id,
+        interruptedAt: now - (idx + 1) * 10_000,
+        activity: null,
+      }));
+      Object.assign(window, {
+        electronAPI: {
+          localDb: {
+            sessions: {
+              interruptedResumeCandidates: vi.fn(async () => candidates),
+              getMany: vi.fn(async () => ids.map((id) => makeSession(id, `Task ${id}`))),
+            },
+          },
+        },
+      });
+    };
+
+    // Case 1: enabled=true skips dialog, waits while suspended=true, then dispatches once suspended=false.
+    writeAutoResumeInterruptedTasks(true);
+    auth.dataOwnerId = 'owner-auto-resume-1';
+    setupWindow(['auto-1', 'auto-2']);
+    const onPendingChange = vi.fn();
+    const view = render(<InterruptedTasksResumeDialog suspended onPendingChange={onPendingChange} />);
+    await waitFor(() => expect(window.electronAPI.localDb.sessions.getMany).toHaveBeenCalled());
+    expect(sendUiTrigger).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    view.rerender(<InterruptedTasksResumeDialog suspended={false} onPendingChange={onPendingChange} />);
+    await waitFor(() => expect(sendUiTrigger).toHaveBeenCalledTimes(2));
+    expect(sendUiTrigger).toHaveBeenCalledWith('auto-1', CONTINUE_AFTER_APP_EXIT_PROMPT);
+    expect(sendUiTrigger).toHaveBeenCalledWith('auto-2', CONTINUE_AFTER_APP_EXIT_PROMPT);
+    expect(toastInfo).toHaveBeenCalledWith('chat.interruptedResumeDialog.autoResumed');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+    cleanup();
+
+    // Case 2: session hitting 3-attempt loop cap falls back to manual dialog for that session only.
+    sendUiTrigger.mockClear();
+    toastInfo.mockClear();
+    recordAutoResumedSessionIds(['capped-1'], now - 60_000);
+    recordAutoResumedSessionIds(['capped-1'], now - 30_000);
+    recordAutoResumedSessionIds(['capped-1'], now - 10_000);
+    auth.dataOwnerId = 'owner-auto-resume-2';
+    setupWindow(['fresh-1', 'capped-1']);
+    render(<InterruptedTasksResumeDialog />);
+
+    await screen.findByRole('alertdialog');
+    expect(sendUiTrigger).toHaveBeenCalledTimes(1);
+    expect(sendUiTrigger).toHaveBeenCalledWith('fresh-1', CONTINUE_AFTER_APP_EXIT_PROMPT);
+    expect(screen.getByText('Task capped-1')).toBeTruthy();
+    expect(screen.queryByText('Task fresh-1')).toBeNull();
   });
 });

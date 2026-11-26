@@ -476,5 +476,12 @@ describe('resolveNewMakerDefaultTuple', () => {
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: 'gpt-6-astra' })).toBe(true);
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash' })).toBe(true);
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xd', model: 'auto' })).toBe(true);
+    // Retired server group-Auto IDs (e.g. auto/gemini-3.8-flash) on xd / Cindy pool / null must also be recognized
+    // as product default tuples so sanitize() never locks them as manual selection overrides.
+    for (const providerId of ['xd', null, '', 'org-pool', 'byok-enterprise']) {
+      expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId, model: 'auto/gemini-3.8-flash' })).toBe(true);
+    }
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'cc', providerId: 'xd', model: 'auto/gemini-3.8-flash' })).toBe(true);
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'custom-litellm', model: 'auto/gemini-3.8-flash' })).toBe(false);
   });
 });

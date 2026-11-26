@@ -31,7 +31,7 @@ import { cn } from '@/lib/utils';
  * 与普通任务的整区拖入一致；消息上的图片与文件复用普通聊天用户气泡的图片视图与附件 chip。
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent } from 'react';
-import { ArrowLeft, CircleAlert, RefreshCcw, Settings2 } from 'lucide-react';
+import { ArrowLeft, CircleAlert, ClipboardList, RefreshCcw, Settings2 } from 'lucide-react';
 import { useBotGroupWorkTargets } from './useBotGroupWorkTargets';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useTranslation } from 'react-i18next';
@@ -137,6 +137,8 @@ import {
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
   noteBotGroupTimeline, projectBotGroupOutbox, useBotGroupOutbox,
 } from './botGroupOutbox';
+import { useGroupTaskOrchestrator } from './group-tasks/useGroupTaskOrchestrator';
+import { GroupTaskBlackboardDrawer } from './group-tasks/GroupTaskBlackboardDrawer';
 
 type GroupViewState =
   | { kind: 'loading' }
@@ -861,6 +863,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [focused, group?.serverBacked, threadRootId, closeThread, shareScope]);
 
   const settingsLabel = t('bots.groupChat.settings.open');
+  const blackboardLabel = t('bots.groupTasks.blackboard.title');
+  const orchestrator = useGroupTaskOrchestrator({
+    groupId,
+    projectDir: (group ?? headerGroup)?.projectDir ?? null,
+    openThreadRootId: threadRootId,
+  });
   const mainHeaderSpeakers = headerGroup?.round?.speakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
   const headerStatus = headerGroup ? botGroupHeaderStatus(mainHeaderSpeakers ? { ...headerGroup,
     speakingBotIds: mainHeaderSpeakers.map(speaker => speaker.botId),
@@ -900,6 +908,30 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           {/* One 邀请 entry for every member; what each can use inside follows the server. */}
           {headerGroup.serverBacked && !direct && !headerGroup.dissolvedAt && !headerGroup.archived &&
             <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }} variant="icon" />}
+          {!direct && orchestrator.available && (
+            <Tip text={blackboardLabel}>
+              <button
+                type="button"
+                data-testid="bot-group-blackboard-toggle"
+                onClick={orchestrator.toggleBlackboard}
+                aria-label={blackboardLabel}
+                aria-pressed={orchestrator.isBlackboardOpen}
+                className={cn(
+                  'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
+                  orchestrator.isBlackboardOpen && 'bg-[var(--surface-chip)] text-[var(--text-primary)]',
+                )}
+                style={WINDOW_NO_DRAG_STYLE}
+              >
+                <ClipboardList size={15} />
+                {orchestrator.hasActiveSignal && !orchestrator.isBlackboardOpen ? (
+                  <span
+                    aria-hidden
+                    className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--status-bar-accent)]"
+                  />
+                ) : null}
+              </button>
+            </Tip>
+          )}
           {!direct && <Tip text={settingsLabel}>
             <button
               type="button"
@@ -914,7 +946,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>
       </div>
     );
-  }, [direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.dissolvedAt, headerGroup?.archived, members, headerStatus, openSettings, separator, settingsLabel, t]);
+  }, [direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.dissolvedAt, headerGroup?.archived, members, headerStatus, openSettings, separator, settingsLabel, blackboardLabel, orchestrator.available, orchestrator.isBlackboardOpen, orchestrator.hasActiveSignal, orchestrator.toggleBlackboard, t]);
   useRegisterContentHeader(header);
 
   // Group-level stopping remains available even when all visible work belongs to topics.
@@ -1419,6 +1451,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         dropAttachments(event);
       }}
     >
+      {!direct && orchestrator.available ? (
+        <GroupTaskBlackboardDrawer
+          open={orchestrator.isBlackboardOpen}
+          blackboard={orchestrator.blackboard}
+          busy={orchestrator.busy}
+          onClose={orchestrator.closeBlackboard}
+          onResetSession={() => void orchestrator.resetSession()}
+          onShareToChat={() => void orchestrator.shareBlackboard()}
+          onUpdateBlackboard={(patch) => void orchestrator.updateBlackboard(patch)}
+        />
+      ) : null}
       <div
         ref={scrollRef}
         data-testid="bot-group-timeline"

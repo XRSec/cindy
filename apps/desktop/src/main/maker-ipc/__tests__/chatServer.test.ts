@@ -2865,6 +2865,87 @@ describe('Chat Server result delivery and refresh', () => {
       expect(await service.settleLaneTurn({ ...terminal, sessionId: secondInput.targetSessionId, activeInputClientId: secondInput.clientId, resultText: 'Mihomo restarted' })).toBe(true);
     });
 
+    // Unit: manage(update, replyWithMaskCompanion: true) + sendMessage(unaddressed) + getGroup();
+    // gap: selecting AI reply buddy previously left responseMode='all' with mentions=[], so Chat Server queued group Cindy (even when moAdmin lived on another device);
+    // minimal failing input: replyWithMaskCompanion=true with an unaddressed send posts mentions=[] instead of [moAdminActorId].
+    it('routes unaddressed messages directly to the bound AI reply buddy when replyWithMaskCompanion is enabled', async () => {
+      const moAdminActorId = '99999999-9999-4999-8999-999999999998';
+      const moAdminMember = {
+        id: moAdminActorId, kind: 'bot', name: 'moAdmin', displayName: 'moAdmin', avatar: null, nickname: null,
+        state: 'joined', role: 'member', ownerActorId: selfId, ownerName: 'Chris', guestAccess: 'none', accessRevision: 1,
+      };
+      members = [...cindyMembers, moAdminMember];
+      const patchBodies: Array<Record<string, unknown>> = [];
+      const postBodies: Array<Record<string, unknown>> = [];
+      const original = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') {
+          return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1, personalMask: 1 }, groupAssistantActorId: cindyId } };
+        }
+        if (route === '/actors' && method === 'GET') {
+          return {
+            body: [
+              // Homed on another computer (e.g. VPS): must still receive the group execution directly!
+              { id: moAdminActorId, kind: 'bot', externalId: 'mo-admin', name: 'moAdmin', homeDeviceId: 'remote-vps', disabled: false },
+            ],
+          };
+        }
+        if (route === `/conversations/${roomId}/mask`) {
+          return {
+            body: {
+              self: { id: selfId, name: 'Chris', avatarUrl: null },
+              companions: [{ id: moAdminActorId, name: 'moAdmin', avatarUrl: null }],
+              defaultCompanionId: moAdminActorId,
+              revision: 1,
+              status: 'off',
+              manualRunning: false,
+              settings: {
+                companionId: moAdminActorId, enabled: false, trigger: 'manual', start: '09:00', end: '18:00',
+                timeZone: 'UTC', resumeMinutes: 30, collectTodos: false, digest: 'manual',
+              },
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}` && method === 'PATCH') {
+          patchBodies.push(body as Record<string, unknown>);
+          return { body: { revision: 2 } };
+        }
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          postBodies.push(body as Record<string, unknown>);
+          return { body: { id: '50000000-0000-4000-8000-000000000099' } };
+        }
+        return original(route, method, body);
+      });
+
+      const updated = await service.chatServer!.manage({
+        groupId: roomId,
+        action: {
+          type: 'update', name: 'Room', topic: '', description: '', expectedRevision: 1,
+          responseMode: 'mentioned', replyWithMaskCompanion: true,
+        },
+      });
+      expect(updated.ok).toBe(true);
+      expect(patchBodies).toHaveLength(1);
+      expect(patchBodies[0]).toMatchObject({ responseMode: 'mentioned', expectedRevision: 1 });
+      expect(patchBodies[0]).not.toHaveProperty('replyWithMaskCompanion');
+
+      const detailResult = await service.getGroup(roomId);
+      expect(detailResult.ok && detailResult.group.replyWithMaskCompanion).toBe(true);
+
+      const sent = await service.sendMessage({
+        groupId: roomId,
+        text: '沉淀一下群记忆',
+        clientId: 'unaddressed-mask-buddy-send',
+        mentions: { all: false, botIds: [] },
+      });
+      expect(sent).toEqual({ ok: true, messageId: '50000000-0000-4000-8000-000000000099' });
+      expect(postBodies).toHaveLength(1);
+      expect(postBodies[0]).toMatchObject({
+        content: [{ type: 'text', text: '沉淀一下群记忆' }],
+        mentions: [moAdminActorId],
+      });
+    });
+
     // #10163 review (Greptile): a teammate's reply that names Cindy keeps the human who started the chain
     // as requester, but its words are the teammate's. Only the owner's own message carries the owner's
     // verified words; this one is labeled as the teammate and carries no owner stamp.

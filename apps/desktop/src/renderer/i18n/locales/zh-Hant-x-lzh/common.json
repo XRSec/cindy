@@ -2521,6 +2521,10 @@
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
         "saveFailed": "無法儲存隱私畫面設定。"
+      },
+      "autoResumeInterrupted": {
+        "label": "重啟時自動續前斷之務",
+        "hint": "應用重啟而察前務未竟者，自動續行，不復彈窗詢問。同一務五分內連復三次則退歸手決。預設關閉。"
       }
     },
     "agentIsland": {
@@ -7866,6 +7870,10 @@
           "label": "截圖",
           "description": "於任一應用程式中截圖，可加標註、釘於螢幕，或交 {{appName}} 處置"
         },
+        "open-quick-switcher": {
+          "label": "速切",
+          "description": "尋並啟案或差事"
+        },
         "toggle-sidebar": {
           "label": "顯隱側欄",
           "description": "收或展左側差事錄"
@@ -12439,6 +12447,9 @@
           "assistantHint": "誰 @ 之，即於其人之電腦行事。",
           "replyModeAssistant": "Cindy 答之",
           "replyModeAssistantNote": "群中 Cindy 答之。",
+          "replyModeMaskCompanion": "AI 代答同伴",
+          "replyModeMaskCompanionNote": "以君於「AI 代答之式」所擇同伴答之。",
+          "replyModeMaskCompanionNamedNote": "由 AI 代答同伴（{{name}}）答之。",
           "work": "分職",
           "ownFolder": "自動擇取",
           "projectDirHint": "唯此機有效。",
@@ -13234,6 +13245,71 @@
       "toggle": "啟「{{name}}」",
       "manage": "於自運之頁管理",
       "create": "往自運之頁新建"
+    },
+    "groupTasks": {
+      "lobby": "群大廳",
+      "newTask": "新建任務",
+      "newTaskMenu": "新建獨立任務 (/new)",
+      "newTaskPlaceholder": "輸入任務目標…",
+      "createSubmit": "建立",
+      "archivedTasks": "已封存",
+      "actions": {
+        "digest": "沉澱",
+        "archive": "封存"
+      },
+      "status": {
+        "clarifying": "釐清中",
+        "ready_for_dev": "待開發",
+        "in_progress": "進行中",
+        "in_review": "待評審",
+        "blocked": "已阻塞",
+        "done": "已完成",
+        "archived": "已封存"
+      },
+      "blackboard": {
+        "title": "任務黑板",
+        "toggle": "黑板",
+        "close": "收起黑板",
+        "share": "分享到群話題",
+        "reset": "重設工作階段",
+        "resetSuccess": "已重設任務工作階段",
+        "goal": "目標",
+        "constraints": "已確認約束",
+        "openItems": "待確認問題與猜測",
+        "resolveItem": "標為已解決",
+        "todos": "待辦事項",
+        "artifacts": "產物",
+        "relayLog": "接力記錄",
+        "empty": "暫無",
+        "loopGuard": "防迴圈 {{stall}}/{{max}}"
+      },
+      "errors": {
+        "createFailed": "建立任務失敗",
+        "actionFailed": "操作失敗"
+      },
+      "topology": {
+        "title": "多夥伴任務編排",
+        "caption": "為每個獨立任務建立隔離話題與共享專案黑板，並依角色隔離工作區權限。",
+        "requiresProjectDir": "請先在上方選擇專案資料夾，再啟用多夥伴任務編排。",
+        "enable": "啟用任務編排",
+        "enableHint": "透過 /new 建立獨立任務話題，並啟用共享任務黑板。",
+        "autoHandoff": "自動接力",
+        "autoHandoffHint": "當夥伴輸出指定 nextHandoffBotId 時自動 @ 下一位夥伴。",
+        "autoConsolidate": "完成後自動沉澱",
+        "autoConsolidateHint": "任務完成時自動將摘要沉澱到專案記憶。",
+        "maxStallCount": "防迴圈閾值",
+        "maxStallCountHint": "連續無進展達到此次數後自動暫停接力。",
+        "memberRoleHint": "該夥伴在任務編排中的分工角色",
+        "roleLabel": "角色",
+        "saveFailed": "儲存編排設定失敗",
+        "roles": {
+          "primary": "主執行夥伴（完整工作區）",
+          "clarifier": "需求釐清（唯讀）",
+          "reviewer": "程式碼評審（唯讀）",
+          "specialist": "專項顧問（唯讀）",
+          "docMaintainer": "文件維護（僅文件）"
+        }
+      }
     }
   },
   "common": {
@@ -15786,7 +15862,9 @@
       "continueNone": "續差事",
       "later": "暫不續",
       "continueFailed_one": "有 {{count}} 件差事未能續，可開差事再試。",
-      "continueFailed_other": "有 {{count}} 件差事未能續，可開差事再試。"
+      "continueFailed_other": "有 {{count}} 件差事未能續，可開差事再試。",
+      "autoResumed_one": "已自動續行 {{count}} 項前斷之務",
+      "autoResumed_other": "已自動續行 {{count}} 項前斷之務"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "模型清單暫未能核實。已保留所選模型，可刷新清單後重試。",
@@ -16807,6 +16885,24 @@
       "shrinkWarning": "今已用 {{used}}，易至更小之檔，將先觸壓縮或換窗。",
       "saveFailed": "上下文視窗檔位存之未成"
     },
+    "quickSwitcher": {
+      "title": "更易案與差事",
+      "placeholder": "尋案名、差事題或訊文…",
+      "hint": "書案名、差事題或訊文以擇之",
+      "loading": "方閱差事題…",
+      "noResults": "無所得，試易他名",
+      "incomplete": "部分目錄未全或未通，連或新其源機，復啟以尋",
+      "unavailable": "所擇已不可用，請復尋並核機與目錄之權柄",
+      "refine": "先列二十四項，續書以收其圍",
+      "keys": "↑ ↓ 擇 · Enter 啟 · Esc 闔",
+      "project": "案",
+      "session": "差事",
+      "cancel": "罷",
+      "offline": "此機離線或方連",
+      "missing": "此差事或目錄已無存",
+      "changed": "此案已移易，請復尋而擇之",
+      "access": "無權柄以入此機或差事"
+    },
     "agentStatus": {
       "waitingRemoteResponse": "正候遠端回應…",
       "readingMemory": "方讀記憶…",
@@ -17085,7 +17181,8 @@
         "all": "全",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "antigravity": "Antigravity"
       },
       "filterGroupBy": {
         "project": "案",

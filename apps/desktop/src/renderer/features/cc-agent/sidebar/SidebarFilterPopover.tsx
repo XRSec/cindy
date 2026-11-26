@@ -124,6 +124,7 @@ const VENDOR_OPTIONS: ReadonlyArray<Option<FilterVendor>> = [
   { value: 'cc', labelKey: 'ccAgent.sidebar.filterVendor.cc', Icon: SquareTerminal },
   { value: 'codex', labelKey: 'ccAgent.sidebar.filterVendor.codex', Icon: SquareTerminal },
   { value: 'pi', labelKey: 'ccAgent.sidebar.filterVendor.pi', Icon: SquareTerminal },
+  { value: 'antigravity', labelKey: 'ccAgent.sidebar.filterVendor.antigravity', Icon: SquareTerminal },
 ];
 
 const LAST_ACTIVITY_OPTIONS: ReadonlyArray<Option<FilterLastActivity>> = [

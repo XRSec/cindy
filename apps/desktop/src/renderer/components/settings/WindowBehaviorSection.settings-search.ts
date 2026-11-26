@@ -58,6 +58,17 @@ export const windowBehaviorSettings = defineSettings({
     descriptionKey: 'settings.windowBehavior.swallowActivationClickHint',
     isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
   },
+  autoResumeInterruptedLabel: {
+    id: 'settings.windowBehavior.autoResumeInterrupted.label',
+    fallbackTargetId: 'settings-window-behavior',
+    tab: 'general',
+    targetId: 'settings-search-auto-resume-interrupted',
+    titleKey: 'settings.windowBehavior.autoResumeInterrupted.label',
+    aliases: ['自动继续', '自动恢复', '重启恢复', '中断恢复', 'auto resume', 'restart recovery'],
+    sectionKey: 'settings.sections.windowBehavior',
+    descriptionKey: 'settings.windowBehavior.autoResumeInterrupted.hint',
+    isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
+  },
 });
 
 export default {

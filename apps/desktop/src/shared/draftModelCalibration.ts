@@ -355,7 +355,17 @@ export function calibrateDraftModel({
   providersLoading,
   isModelEnabled,
 }: DraftModelCalibrationInput): DraftModelCalibrationResult {
-  if (chosenByUser || providersLoading) return { model, providerId: null };
+  if (providersLoading) return { model, providerId: null };
+  const preferredProvider = preferredProviderId
+    ? providers.find((provider) => provider.id === preferredProviderId)
+    : undefined;
+  const isRetiredCindyGroupAuto =
+    model !== 'auto' &&
+    isCindyAutoModelId(model) &&
+    (!preferredProvider || isCindyDistributedProvider(preferredProvider)) &&
+    connectedProvidersForAgent([...providers], agent).length > 0 &&
+    !effectiveSourceIdForModel([...providers], preferredProviderId ?? null, model, agent);
+  if (chosenByUser && !isRetiredCindyGroupAuto) return { model, providerId: null };
   const connectedPreferred = preferredProviderId
     ? connectedProvidersForAgent([...providers], agent).find(
         (provider) => provider.id === preferredProviderId,

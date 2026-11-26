@@ -1847,7 +1847,15 @@ export function ChatInput({
   // (localStorage,按 agent 分槽、sanitize 恒有种子值)。默认模型/档位偏好已全量本地化,
   // 不再依赖服务端 UserPreferences(登录态失效/离线时模型与档位选择必须照常工作)。
   const localVendorDefaults =
-    getDraft().lastByVendor[vendorKey === 'pi' ? 'pi' : vendorKey === 'codex' ? 'codex' : 'cc'];
+    getDraft().lastByVendor[
+      vendorKey === 'antigravity'
+        ? 'antigravity'
+        : vendorKey === 'pi'
+          ? 'pi'
+          : vendorKey === 'codex'
+            ? 'codex'
+            : 'cc'
+    ];
   // session-agent-switch 意图制:意图期内 chip / 选择器显示用户选择的目标
   // (model/effort/provider/fast),props(镜像 DB)仍是旧引擎值——真切换在下一条
   // 消息发送时刻 apply,patched 回流后意图清除、显示交回 props。意图存放在
@@ -1979,12 +1987,15 @@ export function ChatInput({
   const ccCaps = useAgentCapabilities('claude-code', catalogDeviceId);
   const codexCaps = useAgentCapabilities('codex', catalogDeviceId);
   const piCaps = useAgentCapabilities('pi', catalogDeviceId);
+  const antigravityCaps = useAgentCapabilities('antigravity', catalogDeviceId);
   const activeAgentCapabilities =
     agentKind === 'codex'
       ? codexCaps.capabilities
       : agentKind === 'pi'
         ? piCaps.capabilities
-        : ccCaps.capabilities;
+        : agentKind === 'antigravity'
+          ? antigravityCaps.capabilities
+          : ccCaps.capabilities;
 
   // session-agent-switch 入口门控。device-link 远程会话读**被控端**的值；除了基础
   // supportsSessionAgentSwitch，还必须有 v2 CAS 能力。同引擎 no-op 的安全收尾依赖 host
@@ -2141,8 +2152,11 @@ export function ChatInput({
     if ((piCaps.capabilities?.availableModels ?? []).some((m) => m.id === activeModel)) {
       return 'pi';
     }
+    if ((antigravityCaps.capabilities?.availableModels ?? []).some((m) => m.id === activeModel)) {
+      return 'antigravity';
+    }
     return null;
-  }, [pluginEngineActive, agentSwitchIntent, activeModel, agentKind, runtimeEffective, composerSelection.pending, composerSelection.display.agentKind, ccCaps.capabilities, codexCaps.capabilities, piCaps.capabilities]);
+  }, [pluginEngineActive, agentSwitchIntent, activeModel, agentKind, runtimeEffective, composerSelection.pending, composerSelection.display.agentKind, ccCaps.capabilities, codexCaps.capabilities, piCaps.capabilities, antigravityCaps.capabilities]);
   // 供应商连接态。effectiveSourceId / sendProviderId / dispatchSend 预检用它。device-link 远程会话 /
   // 草稿用**被控端**供应商目录(隧道),否则用本机(两 hook 都无条件调用,按 deviceLinkDeviceId 取)。
   // SSH 项目:Codex 只走远端主机的原生连接,模型清单读远端;Claude Code / Pi 仍用本机目录。
@@ -2221,6 +2235,7 @@ export function ChatInput({
     cc: ccCaps,
     codex: codexCaps,
     pi: piCaps,
+    antigravity: antigravityCaps,
     providers: remoteProviders,
   });
   const providersLoading = catalogDeviceId
@@ -7003,7 +7018,9 @@ export function ChatInput({
             ? codexCaps.capabilities
             : currentModelAgentKind === 'pi'
               ? piCaps.capabilities
-              : ccCaps.capabilities,
+              : currentModelAgentKind === 'antigravity'
+                ? antigravityCaps.capabilities
+                : ccCaps.capabilities,
         providerId,
         modelId: targetModelId,
         agentKind: currentModelAgentKind,
@@ -7017,6 +7034,7 @@ export function ChatInput({
       ccCaps.capabilities,
       codexCaps.capabilities,
       piCaps.capabilities,
+      antigravityCaps.capabilities,
     ],
   );
 
@@ -7099,19 +7117,24 @@ export function ChatInput({
                 chosenByUser: getDraft().modelChosenByVendor[vendor] === true,
                 isModelEnabled,
               }),
+            { selectVendor: true },
           );
         } else if (!sourceUnknown) {
           // 来源不明时与远程分支一致：整次不写新建默认(连思考档也不写，payload 没有 model 时它会被
           // 当成草稿已存模型的档位)。
-          const persistPrefs = markModelChoice
+          const persistPrefs: typeof patchVendorPrefs = markModelChoice
             ? patchVendorPrefs
             : patchVendorPrefsPreservingModelChoice;
-          persistPrefs(vendor, {
-            // 换模才带配对并打标记。本机只改思考档 / Fast 不写回活动模型,
-            // 避免未打标用户把区域默认改成当前任务模型。
-            ...(markModelChoice ? { model: modelId, providerId: activeProviderId ?? null } : {}),
-            ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
-          });
+          persistPrefs(
+            vendor,
+            {
+              // 换模才带配对并打标记。本机只改思考档 / Fast 不写回活动模型,
+              // 避免未打标用户把区域默认改成当前任务模型。
+              ...(markModelChoice ? { model: modelId, providerId: activeProviderId ?? null } : {}),
+              ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
+            },
+            ...(markModelChoice ? [{ selectVendor: true }] : []),
+          );
         }
         if (memoryProviderId) {
           if (patch.effort !== undefined) {

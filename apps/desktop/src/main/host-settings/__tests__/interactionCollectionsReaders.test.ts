@@ -62,7 +62,7 @@ describe('actual interaction preference readers', () => {
     expect(value(result, 'computer.enabled')).toBe(false);
     expect(result.fields['im.wecom.notificationsEnabled']).toEqual({ status: 'private' });
     expect(value(result, 'im.official.slackEnabled')).toBe(false);
-    expect(Object.keys(result.fields).filter(k => k.startsWith('shortcuts.'))).toHaveLength(30);
+    expect(Object.keys(result.fields).filter(k => k.startsWith('shortcuts.'))).toHaveLength(31);
     for (const [key, item] of Object.entries(result.fields)) {
       expect(key in SETTINGS_READ_CATALOG, key).toBe(true);
       if (item.status === 'value' && !key.match(/^im\.(global|feishu|slack|discord|wechat|telegram|dingtalk|wecom|imessage)\.agents\..*\.(model|providerId)$/)) expect(z.safeParse(SETTINGS_READ_CATALOG[key as keyof typeof SETTINGS_READ_CATALOG].valueSchema, item.value).success, key).toBe(true);
@@ -90,7 +90,7 @@ describe('actual interaction preference readers', () => {
     expect(value(windows, 'shortcuts.zoom-in')).toHaveLength(3);
     const linux = inspectInteractionSettings({ ...context(), platform: 'linux' });
     expect(value(linux, 'voice.shortcutConfigured')).toBe(false);
-    expect(SETTINGS_READ_SHORTCUT_IDS).toHaveLength(30);
+    expect(SETTINGS_READ_SHORTCUT_IDS).toHaveLength(31);
   });
   it('reads saved owner preferences, not live model eligibility, and drops sensitive payloads', () => {
     write('voice-input-data.v1.json', { settings: { language: 'ja', microphoneDeviceId: 'private-mic', refinementInstructions: 'private-prompt', dictionaryEntries: [{ text: 'private-dictionary' }], dictionarySyncEnabledOverride: false }, history: [{ transcript: 'private-history' }] });

@@ -10,7 +10,7 @@ import type { AgentDeps } from '@cindy/maker-core';
 import { antigravitySubscriptionArgs, assertAntigravityGenerationAllowed, assertAntigravitySubscriptionSettings } from './antigravity-policy.js';
 import { ANTIGRAVITY_ACCOUNT_BUSY, type AntigravityAccountsView } from '../../shared/antigravityAccounts.js';
 import type { SubscriptionCodexUsageBucket } from '../../shared/subscriptionAccounts.js';
-import { readAntigravityToken, createAntigravityUsageReader } from './antigravity-usage.js';
+import { readAntigravityToken, createAntigravityCliUsageReader, createAntigravityUsageReader } from './antigravity-usage.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
@@ -192,6 +192,7 @@ function createAntigravityAgent(
   let version = 0;
   let changingAccount = false;
   let lastUsage: { id: string; version: number; buckets: SubscriptionCodexUsageBucket[] } | null = null;
+  const quotaReads = new Set<AbortController>();
   const assertAccountIdle = () => {
     if (changingAccount) throw new Error(ANTIGRAVITY_ACCOUNT_BUSY);
   };
@@ -343,8 +344,37 @@ function createAntigravityAgent(
       assertAccountIdle();
       const { config, id } = getBinding();
       writeConnection(setDisconnected(config, id, true));
+      for (const request of quotaReads) request.abort();
+      lastUsage = null;
+      version += 1;
       clearState();
       onProviderChanged?.();
+    },
+    readProbeSessionId() {
+      try {
+        const { config, id } = getBinding();
+        const map = config.probeSessionIds;
+        if (!map || typeof map !== 'object' || Array.isArray(map)) return undefined;
+        const saved = (map as Record<string, unknown>)[id];
+        return typeof saved === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(saved) ? saved : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    writeProbeSessionId(sessionId) {
+      try {
+        if (changingAccount) return;
+        const { config, id } = getBinding();
+        const existing = config.probeSessionIds && typeof config.probeSessionIds === 'object' && !Array.isArray(config.probeSessionIds)
+          ? { ...(config.probeSessionIds as Record<string, unknown>) }
+          : {};
+        if (existing[id] === sessionId) return;
+        if (sessionId) existing[id] = sessionId;
+        else delete existing[id];
+        writeConnection({ ...config, probeSessionIds: existing });
+      } catch {
+        // Best-effort persistence: only avoids creating an extra probe session on next restart.
+      }
     },
     modelsChanged(models, tier, capabilities) {
       assertOwner();
@@ -385,7 +415,6 @@ function createAntigravityAgent(
       ...(cachedUsage !== undefined ? { usage: cachedUsage } : {}),
     };
   };
-  const quotaReads = new Set<AbortController>();
   const changeBinding = (next: Connection) => {
     writeConnection(next);
     for (const request of quotaReads) request.abort();
@@ -489,6 +518,7 @@ function createAntigravityAgent(
     });
   };
   const readUsage = createAntigravityUsageReader(outboundFetch);
+  const readCliUsage = createAntigravityCliUsageReader();
   currentAccounts = {
     read, assertOwner,
     assertActiveAccount(id) {
@@ -586,6 +616,11 @@ function createAntigravityAgent(
           delete identities[id];
           next.profileIdentities = identities;
         }
+        if (next.probeSessionIds && typeof next.probeSessionIds === 'object' && !Array.isArray(next.probeSessionIds)) {
+          const probeIds = { ...next.probeSessionIds } as Record<string, unknown>;
+          delete probeIds[id];
+          next.probeSessionIds = probeIds;
+        }
         await removeProfileDirectory(id, config, () => {
           if (wasActive) changeBinding(next);
           else {
@@ -600,23 +635,36 @@ function createAntigravityAgent(
       if (!activeId(readConnection())) return { ...read(), usage: [] };
       const binding = getBinding();
       const { id, config } = binding;
-      // The legacy CLI reads its own OS Keychain entry. Quota requests use only
-      // the CLI-owned file belonging to the selected owner-local profile.
-      const token = privateTokenPath(id);
-      if (!token || id === LEGACY_PROFILE || disconnected(config, id)) {
+      if (disconnected(config, id)) {
+        lastUsage = null;
+        return { ...read(), usage: [] };
+      }
+      const token = id === LEGACY_PROFILE ? null : privateTokenPath(id);
+      if (id !== LEGACY_PROFILE && !token) {
         lastUsage = null;
         return { ...read(), usage: [] };
       }
       const request = new AbortController();
       quotaReads.add(request);
       const release = onAppSessionInvalidated(() => request.abort());
+      const assertStillCurrent = () => {
+        assertCurrentBinding(binding);
+        const current = readConnection();
+        if (disconnected(current, id)) throw new Error('ANTIGRAVITY_CONNECTION_CHANGED');
+        assertProfileIdentity(current, id);
+      };
       try {
-        const usage = await readUsage(token, binding.version, request.signal, () => {
-          assertCurrentBinding(binding);
-          const current = readConnection();
-          if (disconnected(current, id)) throw new Error('ANTIGRAVITY_CONNECTION_CHANGED');
-          assertProfileIdentity(current, id);
-        });
+        let usage: SubscriptionCodexUsageBucket[];
+        if (token) {
+          usage = await readUsage(token, binding.version, request.signal, assertStillCurrent);
+        } else {
+          assertVerifiedAntigravityBinary(binding.binary);
+          checkPolicy(binding);
+          const httpsProxy = await resolveAntigravityHttpsProxy();
+          assertStillCurrent();
+          assertVerifiedAntigravityBinary(binding.binary);
+          usage = await readCliUsage(binding.binary, binding.version, request.signal, httpsProxy, assertStillCurrent);
+        }
         const previous = lastUsage && lastUsage.id === id && lastUsage.version === binding.version ? lastUsage.buckets : null;
         lastUsage = { id, version: binding.version, buckets: usage };
         if (JSON.stringify(previous) !== JSON.stringify(usage)) notifyAntigravityQuotaChanged();

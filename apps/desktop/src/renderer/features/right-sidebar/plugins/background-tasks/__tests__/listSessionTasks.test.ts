@@ -676,3 +676,119 @@ describe('listSessionTasks 未知 taskType', () => {
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Antigravity 子代理与后台 run_command(AC-06 / AC-07)
+// ---------------------------------------------------------------------------
+
+describe('listSessionTasks Antigravity 支持', () => {
+  const childUuid = '22222222-3333-4444-8555-666666666666';
+  const asyncSubagentReceipt = [
+    'Created the following subagent:',
+    `Conversation ID: ${childUuid}`,
+    'The subagent will send you a message when it has completed.',
+  ].join('\n');
+
+  it('invoke_subagent 与历史 Run invoke_subagent 识别为 antigravity 子代理,启动回执不提前收口 running', () => {
+    const liveUpdate: AgentTaskUpdate = {
+      provider: 'antigravity',
+      taskId: childUuid,
+      parentToolUseId: 'agy-sub-1',
+      status: 'running',
+      taskType: 'local_agent',
+    };
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('c-sub-1', 'agy-sub-1', 'invoke_subagent', {
+          Role: 'moCode',
+          Prompt: 'Implement background tasks',
+        }),
+        toolResult('r-sub-1', 'agy-sub-1', asyncSubagentReceipt),
+        toolUse('c-sub-2', 'agy-sub-2', 'Run invoke_subagent', {
+          TypeName: 'Reviewer',
+          Task: 'Check types',
+        }),
+        toolResult('r-sub-2', 'agy-sub-2', 'Direct synchronous review done.'),
+      ],
+      taskUpdates: aliasedMap(liveUpdate),
+      isSessionStreaming: false,
+    });
+
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({
+      key: childUuid,
+      taskId: childUuid,
+      kind: 'agent',
+      title: 'moCode',
+      status: 'running',
+      provider: 'antigravity',
+    });
+
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({
+      kind: 'agent',
+      title: 'Reviewer',
+      status: 'completed',
+      provider: 'antigravity',
+    });
+  });
+
+  it('IsDaemon=true 的 run_command 在 Pass 1 识别为后台命令,普通晋升的 run_command 从 Pass 2 列出', () => {
+    const daemonUpdate: AgentTaskUpdate = {
+      provider: 'antigravity',
+      taskId: `${childUuid}/task-1`,
+      parentToolUseId: 'agy-cmd-daemon',
+      status: 'running',
+      taskType: 'local_bash',
+      backgroundCommandKind: 'service',
+    };
+    const promotedUpdate: AgentTaskUpdate = {
+      provider: 'antigravity',
+      taskId: `${childUuid}/task-2`,
+      parentToolUseId: 'agy-cmd-slow',
+      status: 'running',
+      taskType: 'local_bash',
+      backgroundCommandKind: 'work',
+      title: 'Run vitest suite',
+    };
+    const { running } = listSessionTasks({
+      messages: [
+        toolUse('c-d', 'agy-cmd-daemon', 'run_command', {
+          CommandLine: 'pnpm dev',
+          IsDaemon: true,
+          toolSummary: 'Start dev server',
+        }),
+        toolResult(
+          'r-d',
+          'agy-cmd-daemon',
+          `Tool is running as a background task with task id: ${childUuid}/task-1`,
+        ),
+        toolUse('c-s', 'agy-cmd-slow', 'run_command', {
+          CommandLine: 'npx vitest run',
+          WaitMsBeforeAsync: 10000,
+        }),
+      ],
+      taskUpdates: new Map([
+        ...aliasedMap(daemonUpdate),
+        ...aliasedMap(promotedUpdate),
+      ]),
+      isSessionStreaming: false,
+    });
+
+    expect(running).toHaveLength(2);
+    expect(running[0]).toMatchObject({
+      taskId: `${childUuid}/task-1`,
+      kind: 'bash',
+      title: 'Start dev server',
+      status: 'running',
+      provider: 'antigravity',
+    });
+    expect(running[1]).toMatchObject({
+      taskId: `${childUuid}/task-2`,
+      kind: 'bash',
+      title: 'Run vitest suite',
+      status: 'running',
+      provider: 'antigravity',
+    });
+  });
+});

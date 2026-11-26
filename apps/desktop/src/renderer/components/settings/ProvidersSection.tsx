@@ -1690,8 +1690,8 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
       },
     } : undefined}>
     {api && <section className="flex flex-col gap-3 border-t border-[var(--border-default)] px-4 py-3">
-      {accounts && !accounts.configured && <div className="flex flex-wrap items-center gap-2">
-        <Button variant="secondary" size="sm" disabled={pending !== null}
+      {accounts && !active && <div className="flex flex-wrap items-center gap-2">
+        <Button data-settings-search-action="Configure custom Antigravity CLI path" variant="secondary" size="sm" disabled={pending !== null}
           onClick={() => void run({ action: 'configure' })}>{text('configure')}</Button>
       </div>}
       {accounts && active ? <>
@@ -1704,10 +1704,12 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
           <Button data-settings-search-action="Add a Google subscription account" variant="secondary" size="sm" disabled={pending !== null || !accounts.configured} onClick={() => void run({ action: 'add' })}>
             <Plus size={14} />{t('subscriptionAccounts.add')}
           </Button>
+          <Button data-settings-search-action="Configure custom Antigravity CLI path" variant="secondary" size="sm" disabled={pending !== null}
+            onClick={() => void run({ action: 'configure' })}>{text('configure')}</Button>
           <Button data-settings-search-action="Remove a Google subscription account" variant="secondary" size="sm" disabled={pending !== null} onClick={() => void run({ action: 'remove', id: active.id })}>
             <Trash2 size={14} />{text('removeAccount')}
           </Button>
-          {connected && active.id !== 'default' && <Button data-settings-search-action="Refresh the active Google account quota" variant="secondary" size="sm" disabled={pending !== null}
+          {connected && <Button data-settings-search-action="Refresh the active Google account quota" variant="secondary" size="sm" disabled={pending !== null}
             onClick={() => void run({ action: 'usage' })}>{text('refreshQuota')}</Button>}
         </div>
         {connected && (accounts.usage?.length ? accounts.usage.map(bucket => (
@@ -1722,9 +1724,7 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
               }];
             }),
           }} />
-        )) : active.id === 'default' ? <p className="text-12 text-[var(--text-secondary)]">
-          {text('legacyQuota')}
-        </p> : usageLoaded ? <p className="text-12 text-[var(--text-secondary)]">
+        )) : usageLoaded ? <p className="text-12 text-[var(--text-secondary)]">
           {text('noQuota')}
         </p> : null)}
       </> : accounts && <p className="text-13 text-[var(--text-secondary)]">{text('setupHint')}</p>}
@@ -3280,7 +3280,10 @@ export function ProvidersSection() {
     const model = searchParams.get('model')?.trim() || null;
     const agentParam = searchParams.get('agent');
     const agent =
-      agentParam === 'claude-code' || agentParam === 'codex' || agentParam === 'pi'
+      agentParam === 'claude-code' ||
+      agentParam === 'codex' ||
+      agentParam === 'pi' ||
+      agentParam === 'antigravity'
         ? agentParam
         : undefined;
     const importId = searchParams.get('import');

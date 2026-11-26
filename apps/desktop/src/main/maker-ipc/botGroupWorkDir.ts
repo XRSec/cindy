@@ -56,13 +56,38 @@ async function isExistingDirectory(dir: string): Promise<boolean> {
   }
 }
 
+/** Root resource directory for a bot group under `ownerRoot/bot-groups/<groupId>/`. */
+export function botGroupRootPath(ownerRoot: string, groupId: string): string {
+  return path.join(ownerRoot, 'bot-groups', groupId);
+}
+
 export function botGroupFolderPath(ownerRoot: string, groupId: string): string {
-  return path.join(ownerRoot, 'bot-groups', groupId, 'files');
+  return path.join(botGroupRootPath(ownerRoot, groupId), 'files');
 }
 
 /** Files a phone attached to the group's messages; trashed with the group like `files`. */
 export function botGroupAttachmentsPath(ownerRoot: string, groupId: string): string {
-  return path.join(ownerRoot, 'bot-groups', groupId, 'attachments');
+  return path.join(botGroupRootPath(ownerRoot, groupId), 'attachments');
+}
+
+/** Durable group memory root directory (`ownerRoot/bot-groups/<groupId>/memory`). */
+export function botGroupMemoryPath(ownerRoot: string, groupId: string): string {
+  return path.join(botGroupRootPath(ownerRoot, groupId), 'memory');
+}
+
+/** Per-companion group memory directory (`ownerRoot/bot-groups/<groupId>/memory/<botId>`). */
+export function botGroupCompanionMemoryPath(ownerRoot: string, groupId: string, botId: string): string {
+  return path.join(botGroupMemoryPath(ownerRoot, groupId), botId);
+}
+
+/** Single shared group blackboard file (`ownerRoot/bot-groups/<groupId>/blackboard.json`). */
+export function botGroupBlackboardPath(ownerRoot: string, groupId: string): string {
+  return path.join(botGroupRootPath(ownerRoot, groupId), 'blackboard.json');
+}
+
+/** Legacy group task blackboard directory (`ownerRoot/bot-groups/<groupId>/tasks`) kept for migration. */
+export function botGroupTasksPath(ownerRoot: string, groupId: string): string {
+  return path.join(botGroupRootPath(ownerRoot, groupId), 'tasks');
 }
 
 /** Signature per relative path (POSIX separators): mtime + size; git trees also keep HEAD. */
@@ -221,7 +246,7 @@ export function createBotGroupWorkDir(deps: BotGroupWorkDirDeps) {
   };
 
   const trashGroupFolder = async (groupId: string): Promise<void> => {
-    const groupRoot = path.dirname(botGroupFolderPath(deps.ownerRoot(), groupId));
+    const groupRoot = botGroupRootPath(deps.ownerRoot(), groupId);
     if (await isDirectory(groupRoot)) await deps.trashItem(groupRoot);
   };
 

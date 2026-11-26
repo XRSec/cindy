@@ -116,11 +116,23 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
   // Leaving the edit page without saving drops its draft.
   useEffect(() => { if (page?.kind !== 'edit') setDraft(current => current && !current.saved ? null : current); }, [page?.kind]);
   // 接话方式 apply at once; the chosen value shows until the snapshot carrying it arrives.
-  const [rules, setRules] = useState<{ replyMode: BotGroupSummary['replyMode']; speakingMode: BotGroupSummary['speakingMode']; revision: number } | null>(null);
-  const rulesPending = !!rules && group.revision! <= rules.revision;
-  useEffect(() => { if (rules && group.revision! > rules.revision) setRules(current => current === rules ? null : current); }, [rules, group.revision]);
+  const [rules, setRules] = useState<{
+    replyMode: BotGroupSummary['replyMode'];
+    speakingMode: BotGroupSummary['speakingMode'];
+    replyWithMaskCompanion: boolean;
+    revision: number;
+  } | null>(null);
+  const rulesSettled = !!rules && (
+    group.revision! > rules.revision
+    || (group.replyMode === rules.replyMode
+      && group.speakingMode === rules.speakingMode
+      && Boolean(group.replyWithMaskCompanion) === rules.replyWithMaskCompanion)
+  );
+  const rulesPending = !!rules && !rulesSettled;
+  useEffect(() => { if (rules && rulesSettled) setRules(current => current === rules ? null : current); }, [rules, rulesSettled]);
   const replyMode = rulesPending ? rules.replyMode : group.replyMode;
   const speakingMode = rulesPending ? rules.speakingMode : group.speakingMode;
+  const replyWithMaskCompanion = rulesPending ? rules.replyWithMaskCompanion : group.replyWithMaskCompanion === true;
   const [nickname, setNickname] = useState(me?.nickname ?? '');
   const [editingProfile, setEditingProfile] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -165,12 +177,24 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
     if (await confirm({ title, description: note, confirmText,
       cancelText: t('bots.cancel'), confirmVariant: 'destructive' }) && mounted.current && isDataOwnerGenerationCurrent(owner)) await mutate(action, exit);
   }
-  async function saveRules(change: { replyMode?: BotGroupSummary['replyMode']; speakingMode?: BotGroupSummary['speakingMode'] }) {
+  async function saveRules(change: {
+    replyMode?: BotGroupSummary['replyMode'];
+    speakingMode?: BotGroupSummary['speakingMode'];
+    replyWithMaskCompanion?: boolean;
+  }) {
     if (busyRef.current || group.revision === undefined) return;
-    const next = { replyMode: change.replyMode ?? replyMode, speakingMode: change.speakingMode ?? speakingMode, revision: group.revision };
+    const next = {
+      replyMode: change.replyMode ?? replyMode,
+      speakingMode: change.speakingMode ?? speakingMode,
+      replyWithMaskCompanion: change.replyWithMaskCompanion ?? replyWithMaskCompanion,
+      revision: group.revision,
+    };
     setRules(next);
+    const includeMaskFlag = next.replyWithMaskCompanion || group.replyWithMaskCompanion === true;
     const ok = await mutate({ type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '',
-      responseMode: next.replyMode, speakingMode: next.speakingMode, expectedRevision: group.revision });
+      responseMode: next.replyMode, speakingMode: next.speakingMode,
+      ...(includeMaskFlag ? { replyWithMaskCompanion: next.replyWithMaskCompanion } : {}),
+      expectedRevision: group.revision });
     if (!ok && mounted.current) setRules(current => current === next ? null : current);
   }
   const profileOpenChange = useCallback((open: boolean) => setEditingProfile(open), []);
@@ -267,6 +291,23 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
     // The group's own Cindy (servers with groupAssistant) answers messages that @ nobody when anyone may
     // reply (bot-group-chat.md「群里的 Cindy」); turned off, or on older servers, the rows read as before.
     const assistantAnswers = group.supportsGroupAssistant === true && group.assistantEnabled === true;
+    const maskAvailable = Boolean(mask);
+    const maskCompanionName = mask && !mask.loading
+      ? mask.companions.find(c => c.id === mask.settings.companionId)?.name
+      : undefined;
+    const replyModeValue = maskAvailable && replyWithMaskCompanion ? 'mask' : replyMode;
+    const replyModeOptions = [
+      ...(['mentioned', 'all'] as const).map(value => ({
+        value,
+        label: t(value === 'all' && assistantAnswers ? key('replyModeAssistant') : REPLY_MODE_LABELS[value]),
+      })),
+      ...(maskAvailable ? [{ value: 'mask', label: t(key('replyModeMaskCompanion')) }] : []),
+    ];
+    const replyModeHint = replyModeValue === 'mask'
+      ? maskCompanionName
+        ? t(key('replyModeMaskCompanionNamedNote'), { name: maskCompanionName })
+        : t(key('replyModeMaskCompanionNote'))
+      : t(replyMode === 'mentioned' ? key('replyModeMentionedNote') : assistantAnswers ? key('replyModeAssistantNote') : shared('replyModeNote'));
     body = <>
       {group.archived && <SettingsNotice>{t(key('archived'))}</SettingsNotice>}
       {group.supportsMemberInvites && <SettingsSection title={t(key('inviteEntry'))}>
@@ -287,11 +328,19 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
                 if (group.revision !== undefined) void mutate({ type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '', expectedRevision: group.revision, assistant });
               }} />} />}
           <SettingsRow wrap title={t(shared('replyMode'))}
-            hint={t(replyMode === 'mentioned' ? key('replyModeMentionedNote') : assistantAnswers ? key('replyModeAssistantNote') : shared('replyModeNote'))}
-            trailing={<Select label={t(shared('replyMode'))} value={replyMode} disabled={busy} size="compact"
-              options={(['mentioned', 'all'] as const).map(value => ({ value,
-                label: t(value === 'all' && assistantAnswers ? key('replyModeAssistant') : REPLY_MODE_LABELS[value]) }))}
-              onValueChange={value => void saveRules({ replyMode: value as typeof replyMode })} />} />
+            hint={replyModeHint}
+            trailing={<Select label={t(shared('replyMode'))} value={replyModeValue} disabled={busy || Boolean(mask?.saving)} size="compact" truncateOptions
+              options={replyModeOptions}
+              onValueChange={value => {
+                if (value === 'mask') {
+                  if (mask && !mask.loading && !mask.settings.companionId && mask.companions[0]) {
+                    mask.update({ companionId: mask.companions[0].id });
+                  }
+                  void saveRules({ replyMode: 'mentioned', replyWithMaskCompanion: true });
+                } else if (value === 'mentioned' || value === 'all') {
+                  void saveRules({ replyMode: value, replyWithMaskCompanion: false });
+                }
+              }} />} />
           {group.supportsMentionAudiences && owner && <SettingsRow wrap title={t(shared('allowMentionAllBots'))} hint={t(shared('allowMentionAllBotsHint'))}
             trailing={<Switch aria-label={t(shared('allowMentionAllBots'))} checked={group.allowMentionAllBots === true}
               disabled={busy || group.revision === undefined} onCheckedChange={allowMentionAllBots => {

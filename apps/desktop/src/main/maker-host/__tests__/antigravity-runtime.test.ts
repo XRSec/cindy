@@ -76,6 +76,35 @@ it.runIf(supportsAntigravityRuntime())('discovers a verified agy binary while sk
 
     verify.mockReturnValue({ status: 1 } as ReturnType<typeof spawnSync>);
     expect(discoverInstalledAntigravityBinary({ PATH: missingDir }, homeDir)).toBeNull();
+
+    // Discovers from ~/.npmrc prefix and ~/.nvm/versions/node/*/bin (newest version first)
+    const npmPrefix = path.join(realRoot, 'custom-npm-prefix');
+    const npmBinDir = process.platform === 'win32' ? npmPrefix : path.join(npmPrefix, 'bin');
+    const nvmOldBinDir = path.join(homeDir, '.nvm', 'versions', 'node', 'v20.11.0', 'bin');
+    const nvmNewBinDir = path.join(homeDir, '.nvm', 'versions', 'node', 'v22.14.0', 'bin');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(npmBinDir, { recursive: true });
+    fs.writeFileSync(path.join(homeDir, '.npmrc'), `prefix=${npmPrefix}\n`);
+    const npmBin = path.join(npmBinDir, name);
+    fs.writeFileSync(npmBin, 'npm-agy', { mode: 0o700 });
+    verify.mockReset();
+    verify.mockReturnValueOnce({ status: 0 } as ReturnType<typeof spawnSync>);
+    expect(discoverInstalledAntigravityBinary({ PATH: missingDir }, homeDir)).toBe(npmBin);
+
+    fs.rmSync(npmBin, { force: true });
+    if (process.platform !== 'win32') {
+      fs.mkdirSync(nvmOldBinDir, { recursive: true });
+      fs.mkdirSync(nvmNewBinDir, { recursive: true });
+      const oldNvmBin = path.join(nvmOldBinDir, name);
+      const newNvmBin = path.join(nvmNewBinDir, name);
+      fs.writeFileSync(oldNvmBin, 'nvm-old', { mode: 0o700 });
+      fs.writeFileSync(newNvmBin, 'nvm-new', { mode: 0o700 });
+      verify.mockReset();
+      verify.mockImplementation((_cmd, args) => ({
+        status: Array.isArray(args) && args.includes(newNvmBin) ? 0 : 1,
+      }) as ReturnType<typeof spawnSync>);
+      expect(discoverInstalledAntigravityBinary({ PATH: missingDir }, homeDir)).toBe(newNvmBin);
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -37,6 +37,7 @@ import {
   type AcpToolCallFields,
   type AcpTurnUsage,
 } from './protocol.js';
+import { resolveAcpCanonicalToolName } from './antigravity-task-tracker.js';
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
 
@@ -118,9 +119,12 @@ export function renderAcpToolContent(content: readonly unknown[] | undefined, ra
   return clip(parts.join('\n'));
 }
 
-/** Display name for a tool card / permission prompt: the agent's human title first. */
+/**
+ * Display name for a tool card / permission prompt: unwraps Antigravity `"Run <tool>"`
+ * and `"default_api:<tool>"` native identities while keeping generic ACP titles intact.
+ */
 export function acpToolDisplayName(fields: Pick<AcpToolCallFields, 'title' | 'name' | 'kind'>): string {
-  return fields.title ?? fields.name ?? fields.kind ?? 'tool';
+  return resolveAcpCanonicalToolName(fields);
 }
 
 export class AcpUpdateTranslator {

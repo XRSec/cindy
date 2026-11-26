@@ -1,6 +1,7 @@
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 
 import { searchConversations } from '../conversationSearch.js';
+import { listQuickSwitcherCatalog } from '../quickSwitcher.js';
 import type {
   ConversationSearchAgentFilter,
   ConversationSearchFilters,
@@ -14,8 +15,19 @@ import { optionalEnum, requireObject, throwIpcError } from '../../utils/ipcValid
 const SORT_VALUES = ['relevance', 'activityDesc', 'activityAsc'] as const;
 const SEMANTIC_MODE_VALUES = ['hybrid', 'keyword'] as const;
 const STATUS_VALUES = ['active', 'archived', 'all'] as const;
-const AGENT_VALUES = ['all', 'cc', 'codex', 'pi'] as const;
+const AGENT_VALUES = ['all', 'cc', 'codex', 'pi', 'antigravity'] as const;
 const LAST_ACTIVITY_VALUES = ['all', '1d', '3d', '7d', '30d'] as const;
+
+export async function executeQuickSwitcherCatalog(cursor: unknown) {
+  if (cursor != null && (typeof cursor !== 'string' || !cursor || cursor.length > 256)) {
+    throwIpcError('INVALID_PARAMS', 'invalid catalogue cursor');
+  }
+  try {
+    return await listQuickSwitcherCatalog(typeof cursor === 'string' ? cursor : null);
+  } catch {
+    throwIpcError('INTERNAL', 'Title catalogue is unavailable');
+  }
+}
 
 export async function executeConversationSearch(payload: unknown) {
     const body = requireObject(payload, 'payload');

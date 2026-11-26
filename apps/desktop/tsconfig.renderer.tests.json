@@ -1,0 +1,14 @@
+// desktop typecheck 分片之四：渲染器测试文件。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/renderer/**/*.test.ts",
+    "src/renderer/**/*.test.tsx",
+    "src/renderer/**/__tests__/**/*",
+    "src/capture-renderer/**/*.test.ts",
+    "src/capture-renderer/**/*.test.tsx",
+    "src/capture-renderer/**/__tests__/**/*",
+    "src/renderer/vite-env.d.ts",
+    "*.d.ts"
+  ]
+}

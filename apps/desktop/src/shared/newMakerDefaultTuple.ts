@@ -1,4 +1,5 @@
 import {
+  isByokProviderId,
   isCindyAutoModelId,
   connectedProvidersForAgent,
   isCindyDistributedProvider,
@@ -85,9 +86,20 @@ function vendorForAgent(agent: AgentKind): NewMakerDefaultTuple['vendor'] {
  */
 export function isKnownProductDefaultTupleIdentity(args: {
   vendor: MakerVendor;
-  providerId: string;
+  providerId?: string | null;
   model: string;
 }): boolean {
+  const providerId = args.providerId?.trim() || null;
+  if (
+    isCindyAutoModelId(args.model) &&
+    (providerId === 'xd' ||
+      (args.vendor === 'pi' &&
+        (providerId === null ||
+          providerId.startsWith('org-') ||
+          isByokProviderId(providerId))))
+  ) {
+    return true;
+  }
   // Old automatic selections remain recognizable after the factory policy changes.
   const legacyPolicies: readonly ProviderDefaultPolicy[] = [
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6.1-sol', 'chatgpt/gpt-6.1-sol'] },

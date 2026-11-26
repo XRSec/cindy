@@ -209,6 +209,8 @@ function runForgeMake({ platform, arch, region, version, versionless, noSign, we
     // 只给最终会做 Developer ID 签名的 macOS bundle 烘焙 Team ID。ad-hoc、
     // dev 与其它平台显式置空，避免继承 shell 里的陈旧值后误启 Touch ID。
     CINDY_WEBAUTHN_APPLE_TEAM_ID: webAuthnAppleTeamId ?? '',
+    // finishDarwin 会在 make 后统一做签名与校验，跳过 postPackage 的重复本地签名。
+    CINDY_SKIP_LOCAL_MAC_SIGN: '1',
   };
   // Git Bash(agent 常用 shell)会导出 NoDefaultCurrentDirectoryInExePath=1,
   // 使 cmd.exe 不再搜索当前目录——node-pty rebuild 时 winpty.gyp 的

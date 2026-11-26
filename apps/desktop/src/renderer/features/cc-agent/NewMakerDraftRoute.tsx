@@ -146,7 +146,6 @@ import {
   fallbackUnavailableVendor,
   markDefaultTupleCustomized,
   clearDefaultTupleTuningCustomization,
-  resetDraftWorkspaceTargets,
   getFastModeForModel,
   setFastModeForModel,
   setEffortForModel,
@@ -769,12 +768,15 @@ function getCurrentRoutePath(): string {
 }
 
 /**
- * 发送 / 建目标成功后调用:把草稿 store 的工作区选择复位到默认(对话态、无额外目录)。
- * 具体清哪些字段、为什么只需两个,见 state/newMakerDraft 的 resetDraftWorkspaceTargets ——
- * 该语义已提到 store 侧共享,其它「另起一段干净对话」的入口也走同一个函数。
+ * 发送 / 建目标成功后调用:保留当前选中的项目 / 设备目标,仅清空单次草稿授权与协同本次勾选。
  */
 function resetDraftWorkspaceAfterSend(): void {
-  resetDraftWorkspaceTargets({ explicitNoProject: false });
+  const currentDraft = getDraft();
+  patchDraft({
+    extraDirs: [],
+    writableDirs: [],
+    collab: { ...currentDraft.collab, enabled: false },
+  });
 }
 
 /**
@@ -2137,9 +2139,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     // 中间那一档不能省:nativeDefaultSourceId 对 claude-code 无条件优先 XD 网关,校准好的
     // 「anthropic 订阅提供的 claude-opus-5」交出去只剩模型 id 时会被重新指回网关 ——
     // 计费落网关而不是用户已付费的订阅额度,「订阅优先」在最后一步被推翻(PR #1076 review)。
+    const preferredSourceId =
+      calibratedDraftModel !== chatPrefs.model && draftCalibration.providerId
+        ? draftCalibration.providerId
+        : (draftPreferredProviderId ?? draftCalibration.providerId ?? null);
     return effectiveSourceIdForModel(
       source,
-      draftPreferredProviderId ?? draftCalibration.providerId ?? null,
+      preferredSourceId,
       calibratedDraftModel,
       capabilityAgentKind,
     );
@@ -2148,6 +2154,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     providers,
     autoCalibrationProviders,
     capabilityAgentKind,
+    chatPrefs.model,
     draftPreferredProviderId,
     draftCalibration.providerId,
     calibratedDraftModel,
@@ -3515,6 +3522,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       dialogueTargetRequest.deviceId === null
         ? getDefaultNewTaskWorkingDir(dataOwnerId)
         : null;
+    const isExplicitDialoguePrompt =
+      (location.state as { workspacePrompt?: string } | null)?.workspacePrompt === 'dialogue';
     if (
       !dialogueTargetRequest.preserveWorkspaceIfSameDevice ||
       !sameDevice
@@ -3524,9 +3533,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         deviceId: dialogueTargetRequest.deviceId,
         deviceName: dialogueTargetRequest.deviceName,
         workingDir: defaultDir,
-        explicitNoProject:
-          (location.state as { workspacePrompt?: string } | null)?.workspacePrompt === 'dialogue',
+        explicitNoProject: isExplicitDialoguePrompt,
       });
+      if (isExplicitDialoguePrompt) {
+        rememberCreatedTaskWorkspace(dataOwnerId, {
+          deviceId: dialogueTargetRequest.deviceId,
+          deviceName: dialogueTargetRequest.deviceName,
+          remoteHostId: null,
+          workingDir: null,
+        });
+      }
     } else if (
       defaultDir && shouldPrefillDefaultNewTaskWorkingDir(location.state, currentDraft)
     ) {
@@ -3544,6 +3560,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     const token = `${dataOwnerId}:${location.key}`;
     if (handledGenericDefaultLocationRef.current === token) return;
     handledGenericDefaultLocationRef.current = token;
+    if (location.state?.workspacePrompt === 'dialogue') {
+      const currentDraft = getDraft();
+      if (currentDraft.workingDir) {
+        rememberCreatedTaskWorkspace(dataOwnerId, {
+          deviceId: currentDraft.deviceLinkDeviceId,
+          deviceName: currentDraft.deviceLinkDeviceName,
+          remoteHostId: currentDraft.remoteHostId,
+          workingDir: currentDraft.workingDir,
+        });
+      }
+      return;
+    }
     if (location.state?.workspacePrompt === 'generic' && alternateModel?.pageKey !== location.key) setAlternateModel(null);
     if (location.state?.restoreLastCreatedWorkspace === true) {
       const workspace = getLastCreatedTaskWorkspace(dataOwnerId);
@@ -3611,6 +3639,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             defaults: freshDefaults,
             providers: freshProviders,
           },
+        });
+        rememberCreatedTaskWorkspace(dataOwnerId, {
+          deviceId: target.deviceId,
+          deviceName: target.deviceName,
+          remoteHostId: null,
+          workingDir: target.path,
         });
         // prefetch 补回 hook 缓存:选的是**同一** deviceId 时 hook 的 effect 不会因 deps 变化重跑,
         // 只有 subscriber 通知路径能送达新数据。即使 prefetch 内部 swallow error,send / goal 的
@@ -3748,6 +3782,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     },
     [
       draft.vendor,
+      dataOwnerId,
       chatPrefs,
       chatInitialPermissionMode,
       chatInitialProviderId,
@@ -3801,17 +3836,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   );
   const patchActiveTuplePrefs = useCallback(
     (patch: Partial<Pick<VendorPrefs, 'model' | 'providerId' | 'effort'>>) => {
-      if (localAlternate) {
-        setAlternateModel({ ...localAlternate, prefs: { ...localAlternate.prefs, ...patch } });
-        return;
-      }
+      setAlternateModel(null);
       // draft.vendor 是用户触发控件时眼前的 Harness，必须作为这次操作的明确意图带进
       // store。另一个 renderer 可能已切换持久 tuple；先 rebase 并切回意图 Harness，
       // 再按显式槽写入，避免把 cc 控件的值静默落进 Pi。
       switchVendor(draft.vendor);
       patchVendorPrefs(draft.vendor, patch);
     },
-    [draft.vendor, localAlternate],
+    [draft.vendor, setAlternateModel],
   );
 
   const handleModelDidChange = useCallback(
@@ -3822,10 +3854,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (usesDeviceCatalog) {
+        setAlternateModel(null);
         dlRuntimeTouchedRef.current = true;
         // 换模型 = 明确选了模型(与本机草稿 modelChosenByVendor 同口径):来源随之钉住。
         dlExplicitChoiceRef.current = true;
-        if (localAlternate) patchActiveTuplePrefs({ model: newModelId });
         // 远程草稿:只改 dlSel,绝不写本地 newMakerDraft。capabilities 未就绪时退化为仅换 model。
         if (!capabilities) {
           setDlSel((prev) => (prev ? { ...prev, model: newModelId } : prev));
@@ -3859,7 +3891,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         return;
       }
-      if (!localAlternate) markDefaultTupleCustomized();
+      setAlternateModel(null);
+      markDefaultTupleCustomized();
       patchActiveTuplePrefs({ model: newModelId });
       // 本地草稿的 Fast 直接由「新 model + 全局预设 + 来源能力」派生,patch 后同步收敛,
       // 不再维护一份可能与其它对话更新脱节的本地 state。
@@ -3871,7 +3904,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       capabilities,
       deviceDraftDefaults,
       patchActiveTuplePrefs,
-      localAlternate,
+      setAlternateModel,
       capabilityAgentKind,
       pushActiveDraftPref, dlSel, deviceLinkInitial, effectiveDeviceLinkDeviceId, catalogDeviceId,
       agentCatalogProviders,
@@ -3884,19 +3917,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (usesDeviceCatalog) {
+        setAlternateModel(null);
         dlRuntimeTouchedRef.current = true;
         setDlSel((prev) => (prev ? { ...prev, fastMode: enabled } : prev));
-        if (localAlternate) setAlternateModel({ ...localAlternate, fast: enabled });
         pushActiveDraftPref({ fast: enabled }); // 选中模型 fast 写穿被控端
         return;
       }
       if (!supportsFastMode) {
         return;
       }
-      if (localAlternate) {
-        setAlternateModel({ ...localAlternate, fast: enabled });
-        return;
-      }
+      setAlternateModel(null);
       markDefaultTupleCustomized(false);
       // Fast 也是当前可见模型组合的显式意图；旧窗口必须先从持久化的新 Harness
       // 切回用户眼前的 Harness，再写该界面的 provider/model 记忆。
@@ -3919,7 +3949,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       draft.vendor,
       calibratedDraftModel,
       supportsFastMode,
-      localAlternate,
+      setAlternateModel,
       effectiveSourceId,
       capabilityAgentKind,
       pushActiveDraftPref,
@@ -3932,16 +3962,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (usesDeviceCatalog) {
+        setAlternateModel(null);
         dlRuntimeTouchedRef.current = true;
         setDlSel((prev) => (prev ? { ...prev, effort: newEffort } : prev));
-        if (localAlternate) patchActiveTuplePrefs({ effort: newEffort });
         pushActiveDraftPref({ effort: newEffort }); // 选中模型 effort 写穿被控端
         return;
       }
-      if (!localAlternate) markDefaultTupleCustomized(false);
+      setAlternateModel(null);
+      markDefaultTupleCustomized(false);
       patchActiveTuplePrefs({ effort: newEffort });
     },
-    [sshCodexDraftHostId, patchSshDraftSelection, usesDeviceCatalog, localAlternate, patchActiveTuplePrefs, pushActiveDraftPref],
+    [sshCodexDraftHostId, patchSshDraftSelection, usesDeviceCatalog, setAlternateModel, patchActiveTuplePrefs, pushActiveDraftPref],
   );
   // ChatInput 内部决策完 newEffort 时回写这里, 让"每个 modelId 上次的 effort"
   // 跨 ChatInput 实例 / 跨重启保留 (修复: New Maker 先选 Haiku 发完, 再 New Maker
@@ -4002,17 +4033,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     (newProviderId: string | null) => {
       if (sshCodexDraftHostId) return; // SSH Codex has only the host's native source.
       if (usesDeviceCatalog) {
+        setAlternateModel(null);
         dlRuntimeTouchedRef.current = true;
         // 换来源 = 明确选了来源:他选的那家即便清单发现失败也不静默换成别家计费路径。
         dlExplicitChoiceRef.current = true;
         setDlSel((prev) => (prev ? { ...prev, providerId: newProviderId } : prev));
-        if (localAlternate) patchActiveTuplePrefs({ providerId: newProviderId });
         return;
       }
-      if (!localAlternate) markDefaultTupleCustomized();
+      setAlternateModel(null);
+      markDefaultTupleCustomized();
       patchActiveTuplePrefs({ providerId: newProviderId });
     },
-    [sshCodexDraftHostId, usesDeviceCatalog, localAlternate, patchActiveTuplePrefs],
+    [sshCodexDraftHostId, usesDeviceCatalog, setAlternateModel, patchActiveTuplePrefs],
   );
 
   // ─── 统一模型选择器:一次选中 = 一次完整写入 ─────────────────────────────
@@ -4065,39 +4097,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(taskComputerPermission ? { permissionMode: taskComputerPermission } : {}),
         });
       };
-      if ((localAlternate || (!usesDeviceCatalog && localModelIssue)) && !effectiveRemoteHostId) {
-        if (selection.agentDevice) {
-          seedSwitchedCatalog(
-            modelCatalogKey(selection.agentDevice.deviceId, controlledModelRoute.catalogHostDeviceId)!,
-          );
-          rememberAgentDeviceSelection(selection.agentDevice.deviceId,
-            dbToMakerAgentKind(normalizeDbAgentKind(selection.vendor)), {
-              model: selection.modelId, providerId: selection.providerId,
-              effort: selection.effort ?? savedDraft.lastByVendor[selection.vendor].effort,
-              fastMode: selection.fast,
-            });
-        } else if (localAlternate?.agentDevice) {
-          setDlSel(null);
-          dlSeedKeyRef.current = null;
-          dlSeedCapabilitiesRef.current = null;
-          dlRuntimeTouchedRef.current = false;
-          dlExplicitChoiceRef.current = false;
-        }
-        setAlternateModel({
-          ownerGeneration: dataOwnerGeneration,
-          pageKey: location.key,
-          agentDevice: selection.agentDevice ?? null,
-          vendor: selection.vendor,
-          prefs: {
-            model: selection.modelId,
-            providerId: selection.providerId,
-            effort: selection.effort ?? savedDraft.lastByVendor[selection.vendor].effort,
-          },
-          fast: selection.fast,
-          favoriteUid: selection.favoriteUid,
-        });
-        return;
-      }
       setAlternateModel(null);
       setRemoteDraftPluginEngine(null);
       // 收藏锚点写进**目标引擎的槽**(Chris 2026-08-19 起持久化,见 draftFavoriteAnchor 的
@@ -4133,6 +4132,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (switchesAgentDevice && targetAgentDevice) {
         seedSwitchedCatalog(
           modelCatalogKey(targetAgentDevice.deviceId, controlledModelRoute.catalogHostDeviceId)!,
+        );
+        rememberAgentDeviceSelection(
+          targetAgentDevice.deviceId,
+          dbToMakerAgentKind(normalizeDbAgentKind(selection.vendor)),
+          {
+            model: selection.modelId,
+            providerId: selection.providerId,
+            effort: selection.effort ?? savedDraft.lastByVendor[selection.vendor].effort,
+            fastMode: selection.fast,
+          },
+          true,
         );
         patchDraft({
           agentDeviceId: targetAgentDevice.deviceId,
@@ -4191,6 +4201,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           dlSeedKeyRef.current = `${catalogDeviceId}:${dbToMakerAgentKind(
             normalizeDbAgentKind(selection.vendor),
           )}`;
+        }
+        if (effectiveAgentDeviceId) {
+          rememberAgentDeviceSelection(
+            effectiveAgentDeviceId,
+            dbToMakerAgentKind(normalizeDbAgentKind(selection.vendor)),
+            {
+              model: selection.modelId,
+              providerId: selection.providerId,
+              effort: selection.effort ?? savedDraft.lastByVendor[selection.vendor].effort,
+              fastMode: selection.fast,
+            },
+            !selection.resetToRecommended,
+          );
         }
         setDlSel((prev) => {
           const previous = prev ?? deviceLinkInitial;
@@ -4285,11 +4308,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     },
     [
       draft.vendor,
-      localAlternate,
-      localModelIssue,
-      dataOwnerGeneration,
+      setAlternateModel,
       savedDraft.lastByVendor,
-      location.key,
       usesDeviceCatalog,
       catalogDeviceId,
       controlledModelRoute.catalogHostDeviceId,
@@ -4362,8 +4382,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         workingDir: dir,
         explicitNoProject: dir === null,
       });
+      rememberCreatedTaskWorkspace(dataOwnerId, {
+        deviceId: draft.deviceLinkDeviceId,
+        deviceName: draft.deviceLinkDeviceName,
+        remoteHostId: null,
+        workingDir: dir,
+      });
     },
-    [applyDraftTarget, draft.deviceLinkDeviceId, draft.deviceLinkDeviceName],
+    [applyDraftTarget, dataOwnerId, draft.deviceLinkDeviceId, draft.deviceLinkDeviceName],
   );
 
   // ─── 新草稿入场:引用目录清零 ──────────────────────────────────────────
@@ -4542,8 +4568,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // remoteDraftState.status 三重 gate 兜住。也因此不必 prefetch:上面已把「重选同一设备」
       // 早返回掉,deviceId 必然变化 → hook effect 必然重跑 → evict 后必然 cache miss 并自行 fetch。
       applyDraftTarget({ deviceId, deviceName, workingDir: null, explicitNoProject: true });
+      rememberCreatedTaskWorkspace(dataOwnerId, {
+        deviceId,
+        deviceName,
+        remoteHostId: null,
+        workingDir: null,
+      });
     },
-    [effectiveDeviceLinkDeviceId, applyDraftTarget],
+    [effectiveDeviceLinkDeviceId, applyDraftTarget, dataOwnerId],
   );
   const handleOpenRemoteProject = useCallback((deviceId?: string) => {
     setAddRemoteProjectDeviceId(deviceId ?? null);

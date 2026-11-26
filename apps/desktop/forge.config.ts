@@ -10,6 +10,21 @@ import { MakerZIP } from '@electron-forge/maker-zip';
 import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
+import { CachingVitePlugin } from './forge-vite-cache';
+import {
+  BASE_ASAR_UNPACK_GLOB,
+  VITE_BUILD_TARGETS,
+  VITE_RENDERER_TARGETS,
+} from './vite-targets.mjs';
+import { stepOk } from './scripts/local-log.mjs';
+import {
+  computeNativeCacheKey,
+  getMacToolchainFingerprint,
+  resolveNativeCacheRoot,
+  runCommandAsync,
+  runWithConcurrency,
+  withCachedNativeOutputs,
+} from './forge-native-cache';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
 import { stageLinuxBuildInfo } from './forge-linux';
 import {
@@ -41,6 +56,7 @@ import {
 } from './src/main/windowsUpdaterPrerequisites';
 
 const _require = createRequire(__filename);
+const NATIVE_CACHE_ROOT = resolveNativeCacheRoot(__dirname);
 installPackagerZipExtractorPatch();
 const BUNDLED_ELECTRON_DOWNLOAD = resolveBundledElectronDownloadOptions();
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
@@ -82,9 +98,11 @@ function stageCindySourceMetadata(): void {
     `${JSON.stringify({ sourceCommit, builtAt }, null, 2)}\n`,
     'utf8',
   );
-  console.log(
-    `[forge:prePackage] staged Cindy source metadata (${sourceCommit || 'unknown commit'})`,
-  );
+  if (process.env.CINDY_LOCAL_FORMATTED !== '1') {
+    console.log(
+      `[forge:prePackage] staged Cindy source metadata (${sourceCommit || 'unknown commit'})`,
+    );
+  }
 }
 
 function removeCindySourceMetadata(): void {
@@ -379,8 +397,8 @@ function bundleNativeDeps(buildPath: string, targetPlatform: string, targetArch:
     // (.node 与 onnxruntime 动态库同目录,整目录 asar.unpack)。
     ...sherpaOnnxRuntimePackages(targetPlatform, targetArch),
   ];
-  // node-addon-api 必须解析成 node-pty 实际依赖的那一版 (7.x, 有 `.targets`),
-  // 不能让它退化到 root 可能 hoist 的 1.7.2。以 node-pty 目录为解析起点。
+  const t0 = Date.now();
+  const formatted = process.env.CINDY_LOCAL_FORMATTED === '1';
   const nodePtyDir = resolvePackageDir('node-pty');
   for (const dep of deps) {
     const src =
@@ -391,10 +409,18 @@ function bundleNativeDeps(buildPath: string, targetPlatform: string, targetArch:
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     fs.rmSync(dst, { recursive: true, force: true });
     fs.cpSync(src, dst, { recursive: true, dereference: true });
-    console.log(`[forge:afterCopy] bundled native dep: ${dep} <- ${src}`);
+    if (!formatted) {
+      console.log(`[forge:afterCopy] bundled native dep: ${dep} <- ${src}`);
+    }
   }
   copyDiscordRuntimeDeps(destModules);
   copyRuntimeDependencyTrees(READ_SHEET_RUNTIME_PACKAGES, destModules);
+  if (formatted) {
+    stepOk(`[forge:afterCopy] Bundled ${deps.length} runtime dependencies`, {
+      indent: 6,
+      ms: Date.now() - t0,
+    });
+  }
 }
 
 // better-sqlite3 仍按 Electron ABI 重编。node-pty 在 macOS/Windows 使用 npm 包内
@@ -408,16 +434,6 @@ async function rebuildNativeDepsInPackage(
   const nodePty = preparePackagedNodePty(buildPath, platform, arch);
   const modules = ['better-sqlite3'];
   if (nodePty.rebuild) modules.push('node-pty');
-  console.log(
-    `[forge:afterCopy] rebuilding native modules (${modules.join(', ')}) for Electron ${electronVersion} (${arch})...`,
-  );
-  await electronRebuild({
-    buildPath,
-    electronVersion,
-    arch,
-    force: true,
-    onlyModules: modules,
-  });
   const sqliteNative = path.join(
     buildPath,
     'node_modules',
@@ -426,6 +442,57 @@ async function rebuildNativeDepsInPackage(
     'Release',
     'better_sqlite3.node',
   );
+  const tRebuild = Date.now();
+  const formatted = process.env.CINDY_LOCAL_FORMATTED === '1';
+  let sqliteCacheHit = false;
+  if (!nodePty.rebuild) {
+    const sqlitePkgDir = path.join(buildPath, 'node_modules', 'better-sqlite3');
+    const sqliteKey = computeNativeCacheKey({
+      name: 'better-sqlite3',
+      params: { electronVersion, platform, arch },
+      fileBaseDir: sqlitePkgDir,
+      files: [
+        path.join(sqlitePkgDir, 'package.json'),
+        path.join(sqlitePkgDir, 'binding.gyp'),
+        path.join(sqlitePkgDir, 'src'),
+        path.join(sqlitePkgDir, 'deps'),
+      ].filter((p) => fs.existsSync(p)),
+    });
+    const res = await withCachedNativeOutputs({
+      cacheRoot: NATIVE_CACHE_ROOT,
+      name: 'better-sqlite3',
+      key: sqliteKey,
+      outputs: [{ path: sqliteNative }],
+      build: async () => {
+        if (!formatted) {
+          console.log(
+            `[forge:afterCopy] rebuilding native modules (${modules.join(', ')}) for Electron ${electronVersion} (${arch})...`,
+          );
+        }
+        await electronRebuild({
+          buildPath,
+          electronVersion,
+          arch,
+          force: true,
+          onlyModules: modules,
+        });
+      },
+    });
+    sqliteCacheHit = res.hit;
+  } else {
+    if (!formatted) {
+      console.log(
+        `[forge:afterCopy] rebuilding native modules (${modules.join(', ')}) for Electron ${electronVersion} (${arch})...`,
+      );
+    }
+    await electronRebuild({
+      buildPath,
+      electronVersion,
+      arch,
+      force: true,
+      onlyModules: modules,
+    });
+  }
   if (!fs.existsSync(sqliteNative)) {
     throw new Error(`[forge:afterCopy] rebuild reported success but ${sqliteNative} is missing`);
   }
@@ -434,13 +501,6 @@ async function rebuildNativeDepsInPackage(
     throw new Error(`[forge:afterCopy] node-pty native module missing: ${ptyNative}`);
   }
 
-  // node-pty 被整目录纳入 asar.unpack（为放出 spawn-helper / winpty 等运行时二进制），
-  // 但 node-gyp 重编会在 build/Release/obj.target/ 留下 .o 编译中间产物（也是 Mach-O）。
-  // 若随目录一起解包进 app.asar.unpacked，macOS 发版/公证签名脚本（release-macos.mjs /
-  // publish-macos.mjs 的"凡 Mach-O 就签"）会去 codesign/notarize 这些不可签名的
-  // relocatable object，弄崩整条签名。打 asar 前先删掉这些中间产物，只留运行时真正需要的
-  // pty.node / spawn-helper / winpty 等（#443 review P1）。better-sqlite3 不受影响：它只有
-  // .node 被 AutoUnpackNativesPlugin 解包，整目录仍在 asar 内，obj.target 不会被签。
   const ptyObjTarget = path.join(
     buildPath,
     'node_modules',
@@ -451,10 +511,19 @@ async function rebuildNativeDepsInPackage(
   );
   if (fs.existsSync(ptyObjTarget)) {
     fs.rmSync(ptyObjTarget, { recursive: true, force: true });
-    console.log(`[forge:afterCopy] pruned node-gyp intermediates: ${ptyObjTarget}`);
+    if (!formatted) {
+      console.log(`[forge:afterCopy] pruned node-gyp intermediates: ${ptyObjTarget}`);
+    }
   }
 
-  console.log(`[forge:afterCopy] rebuild ok: ${sqliteNative}, ${ptyNative}`);
+  if (formatted) {
+    stepOk(
+      `[forge:afterCopy] Native modules ready (better-sqlite3 ${sqliteCacheHit ? 'cache hit' : 'rebuilt'})`,
+      { indent: 6, ms: Date.now() - tRebuild },
+    );
+  } else {
+    console.log(`[forge:afterCopy] rebuild ok: ${sqliteNative}, ${ptyNative}`);
+  }
   prunePackagedRuntime(buildPath);
 }
 
@@ -729,7 +798,9 @@ function applyMacPackagedDisplayName(buildPath: string, platform: string): void 
         throw new Error(`[forge:postPackage] PlistBuddy failed to set ${key} in ${plistPath}`);
       }
     }
-    console.log(`[forge:postPackage] mac display name → Cindy (${appDir}/Contents/Info.plist)`);
+    if (process.env.CINDY_LOCAL_FORMATTED !== '1') {
+      console.log(`[forge:postPackage] mac display name → Cindy (${appDir}/Contents/Info.plist)`);
+    }
   }
 }
 
@@ -737,11 +808,33 @@ function signMacLocalApp(buildPath: string, platform: string): void {
   if (platform !== 'darwin') return;
   if (process.env.APPLE_APP_PASSWORD || process.env.CINDY_SKIP_LOCAL_MAC_SIGN === '1') return;
 
-  const preferred = process.env.CINDY_LOCAL_SIGN_IDENTITY || 'XRSec Local Developer';
+  const explicit = process.env.CINDY_LOCAL_SIGN_IDENTITY?.trim() || '';
   const lookup = spawnSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], {
     encoding: 'utf8',
   });
-  if (lookup.status !== 0 || !lookup.stdout?.includes(`"${preferred}"`)) return;
+  if (lookup.status !== 0 || !lookup.stdout) return;
+  let preferred = '';
+  if (explicit) {
+    if (lookup.stdout.includes(`"${explicit}"`)) preferred = explicit;
+  } else {
+    const pinnedIdentity = 'Apple Development: xr_sec@icloud.com (P5969U4RZX)';
+    if (lookup.stdout.includes(`"${pinnedIdentity}"`)) {
+      preferred = pinnedIdentity;
+    }
+    if (!preferred) {
+      for (const prefix of ['Apple Development:', 'Mac Developer:', 'Developer ID Application:']) {
+        const match = lookup.stdout.match(new RegExp(`"(${prefix}[^"]+)"`));
+        if (match?.[1]) {
+          preferred = match[1];
+          break;
+        }
+      }
+    }
+    if (!preferred && lookup.stdout.includes('"XRSec Local Developer"')) {
+      preferred = 'XRSec Local Developer';
+    }
+  }
+  if (!preferred) return;
 
   const helperEntitlements = path.join(__dirname, 'release', 'build-helper.entitlements');
   const mainEntitlements = path.join(__dirname, 'release', 'build-main.entitlements');
@@ -806,8 +899,20 @@ function runAgentActivityBuild(args: string[]): void {
   if (result.error || result.status !== 0) throw new Error('macOS Live Activity build failed');
 }
 
+function shouldSkipMacLiveActivityForSdk(): boolean {
+  if (process.env.CINDY_LIVE_ACTIVITY === '0') return true;
+  if (process.env.CINDY_LIVE_ACTIVITY === '1') return false;
+  const fp = getMacToolchainFingerprint();
+  const match = fp.match(/sdk=([0-9]+)\.([0-9]+)/);
+  if (!match) return false;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  return major < 27 || (major === 27 && minor < 3);
+}
+
 function installMacAgentActivityExtension(buildPath: string, platform: string, arch: string): void {
   if (platform !== 'darwin' || process.platform !== 'darwin') return;
+  if (shouldSkipMacLiveActivityForSdk()) return;
   for (const appDir of fs.readdirSync(buildPath).filter((n) => n.endsWith('.app'))) {
     runAgentActivityBuild(['extension', path.join(buildPath, appDir), arch]);
   }
@@ -866,33 +971,45 @@ function stageRipgrep(targetPlatform: string, targetArch: string): void {
   const src = path.join(__dirname, '..', 'ripgrep-bin', key, file);
   const destDir = path.join(__dirname, 'resources', 'tools', 'ripgrep');
   const dest = path.join(destDir, file);
+  const formatted = process.env.CINDY_LOCAL_FORMATTED === '1';
 
-  // ripgrep 不再进 git/LFS 且 apps/ripgrep-bin/ 现在被 gitignore、会跨 pin 升级残留在本地——
-  // 因此无条件经 ensure 脚本保证目标平台是 tools/ripgrep/latest.json 的 pin 版本：标记命中则快速跳过，
-  // 缺失/不匹配/仍是旧二进制或 LFS pointer 则刷新。只判 fs.existsSync 会把陈旧 rg 直接打进包。
-  const ensureScript = path.join(__dirname, '..', '..', 'scripts', 'ensure-agent-binaries.mjs');
-  console.log(`[forge:prePackage] ensuring pinned ripgrep ${key} via ${ensureScript}...`);
-  const r = spawnSync(process.execPath, [ensureScript, '--kinds=ripgrep', `--platform=${key}`], {
-    stdio: 'inherit',
-  });
-  if (r.status !== 0) {
-    throw new Error(
-      `[forge] failed to ensure pinned ripgrep ${key}; run "pnpm update:ripgrep" before packaging`,
-    );
+  if (process.env.CINDY_RIPGREP_ALREADY_ENSURED !== key || !fs.existsSync(src)) {
+    const ensureScript = path.join(__dirname, '..', '..', 'scripts', 'ensure-agent-binaries.mjs');
+    if (!formatted) {
+      console.log(`[forge:prePackage] ensuring pinned ripgrep ${key} via ${ensureScript}...`);
+    }
+    const r = spawnSync(process.execPath, [ensureScript, '--kinds=ripgrep', `--platform=${key}`], {
+      stdio: formatted ? 'pipe' : 'inherit',
+      encoding: 'utf8',
+    });
+    if (r.status !== 0) {
+      if (formatted && r.stderr) process.stderr.write(r.stderr);
+      throw new Error(
+        `[forge] failed to ensure pinned ripgrep ${key}; run "pnpm update:ripgrep" before packaging`,
+      );
+    }
   }
   if (!fs.existsSync(src)) {
     throw new Error(`[forge] ripgrep still missing at ${src} after ensure`);
   }
 
-  fs.rmSync(destDir, { recursive: true, force: true });
-  fs.mkdirSync(destDir, { recursive: true });
-  fs.copyFileSync(src, dest);
+  const unchanged =
+    fs.existsSync(dest) &&
+    fs.statSync(dest).size === fs.statSync(src).size &&
+    fs.readFileSync(dest).equals(fs.readFileSync(src));
+  if (!unchanged) {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(src, dest);
+  }
   if (targetPlatform !== 'win32') {
     fs.chmodSync(dest, 0o755);
   }
 
-  const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
-  console.log(`[forge:prePackage] ripgrep ${key} -> ${dest} (${sizeMb} MB)`);
+  if (!formatted) {
+    const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
+    console.log(`[forge:prePackage] ripgrep ${key} -> ${dest} (${sizeMb} MB)`);
+  }
 }
 
 function extraResourcesForTarget(targetPlatform: string): string[] {
@@ -1052,6 +1169,813 @@ function swiftArchLabel(arch: ForgeArch, deploymentTarget: string): string {
   return swiftTargetTriplesForForgeArch(arch, deploymentTarget)
     .map((target) => target.split('-')[0])
     .join('+');
+}
+
+async function compileCObjectForTargetAsync(
+  src: string,
+  dest: string,
+  target: string,
+  extraArgs: string[],
+  label: string,
+): Promise<void> {
+  await runCommandAsync('clang', ['-c', src, '-target', target, ...extraArgs, '-o', dest], {
+    label: `clang (${label}, ${target})`,
+  });
+}
+
+async function runSwiftcForTargetAsync(
+  src: string,
+  dest: string,
+  target: string,
+  extraArgs: string[],
+  label: string,
+): Promise<void> {
+  await runCommandAsync('swiftc', ['-target', target, src, ...extraArgs, '-o', dest], {
+    label: `swiftc (${label}, ${target})`,
+  });
+}
+
+async function buildSwiftHelperForForgeArchAsync(
+  src: string,
+  dest: string,
+  arch: ForgeArch,
+  deploymentTarget: string,
+  extraArgs: string[],
+  label: string,
+): Promise<void> {
+  const targets = swiftTargetTriplesForForgeArch(arch, deploymentTarget);
+  if (targets.length === 1) {
+    await runSwiftcForTargetAsync(src, dest, targets[0], extraArgs, label);
+    return;
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-swift-helper-'));
+  const outputs = targets.map((target) =>
+    path.join(tempDir, `${path.basename(dest)}-${target.split('-')[0]}`),
+  );
+  try {
+    await Promise.all(
+      targets.map((target, index) =>
+        runSwiftcForTargetAsync(src, outputs[index], target, extraArgs, label),
+      ),
+    );
+    await runCommandAsync('lipo', ['-create', ...outputs, '-output', dest], {
+      label: `lipo (${label})`,
+    });
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+async function buildMacNativePrePackageTasks(
+  platform: ForgePlatform,
+  arch: ForgeArch,
+): Promise<void> {
+  if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
+
+  let cacheHits = 0;
+  let cacheBuilt = 0;
+  const cachedNative = async (
+    options: Parameters<typeof withCachedNativeOutputs>[0],
+  ): Promise<{ hit: boolean }> => {
+    const res = await withCachedNativeOutputs(options);
+    if (res.hit) cacheHits++;
+    else cacheBuilt++;
+    return res;
+  };
+
+  const macTasks: Array<() => Promise<void>> = [
+    // 1. Voice input text insertion helper
+    async () => {
+      const src = path.join(__dirname, 'native', 'voice-input', 'macos-text-insertion-helper.swift');
+      const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
+      const dest = path.join(destDir, 'xdt-macos-text-insertion-helper');
+      if (!fs.existsSync(src)) {
+        throw new Error(`[forge] macOS voice input text insertion helper source missing at ${src}`);
+      }
+      const key = computeNativeCacheKey({
+        name: 'voice-input-text-insertion',
+        params: { arch, deploymentTarget: MACOS_VOICE_HELPER_DEPLOYMENT_TARGET },
+        files: [src],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'voice-input-text-insertion',
+        key,
+        outputs: [{ path: dest, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          await buildSwiftHelperForForgeArchAsync(
+            src,
+            dest,
+            arch,
+            MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
+            [],
+            'voice input text insertion helper',
+          );
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 2. Voice input modifier shortcut listener
+    async () => {
+      const src = path.join(
+        __dirname,
+        'native',
+        'voice-input',
+        'macos-modifier-shortcut-listener.swift',
+      );
+      const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
+      const dest = path.join(destDir, 'xdt-macos-modifier-shortcut-listener');
+      if (!fs.existsSync(src)) {
+        throw new Error(
+          `[forge] macOS voice input modifier shortcut listener source missing at ${src}`,
+        );
+      }
+      const key = computeNativeCacheKey({
+        name: 'voice-input-modifier-shortcut',
+        params: { arch, deploymentTarget: MACOS_VOICE_HELPER_DEPLOYMENT_TARGET },
+        files: [src],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'voice-input-modifier-shortcut',
+        key,
+        outputs: [{ path: dest, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          await buildSwiftHelperForForgeArchAsync(
+            src,
+            dest,
+            arch,
+            MACOS_VOICE_HELPER_DEPLOYMENT_TARGET,
+            [],
+            'voice input modifier shortcut listener',
+          );
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 3. Xbox gamepad helper
+    async () => {
+      const src = path.join(__dirname, 'native', 'xbox-gamepad', 'macos-xbox-gamepad-helper.swift');
+      const switch2UsbC = path.join(__dirname, 'native', 'xbox-gamepad', 'switch2_usb.c');
+      const switch2UsbH = path.join(__dirname, 'native', 'xbox-gamepad', 'switch2_usb.h');
+      const destDir = path.join(__dirname, 'resources', 'tools', 'xbox-gamepad');
+      const dest = path.join(destDir, 'cindy-macos-xbox-gamepad-helper');
+      if (!fs.existsSync(src)) {
+        throw new Error(`[forge] Xbox gamepad helper source missing at ${src}`);
+      }
+      if (!fs.existsSync(switch2UsbC) || !fs.existsSync(switch2UsbH)) {
+        throw new Error(`[forge] Switch 2 USB helper source missing at ${switch2UsbC}`);
+      }
+      const key = computeNativeCacheKey({
+        name: 'xbox-gamepad',
+        params: { arch, deploymentTarget: MACOS_XBOX_GAMEPAD_HELPER_DEPLOYMENT_TARGET },
+        files: [src, switch2UsbC, switch2UsbH],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'xbox-gamepad',
+        key,
+        outputs: [{ path: dest, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          const targets = swiftTargetTriplesForForgeArch(
+            arch,
+            MACOS_XBOX_GAMEPAD_HELPER_DEPLOYMENT_TARGET,
+          );
+          const compileOne = async (
+            output: string,
+            target: string,
+            objectDir: string,
+          ): Promise<void> => {
+            const object = path.join(objectDir, `switch2_usb-${target.split('-')[0]}.o`);
+            await compileCObjectForTargetAsync(
+              switch2UsbC,
+              object,
+              target,
+              [],
+              'Xbox gamepad helper C',
+            );
+            await runSwiftcForTargetAsync(
+              src,
+              output,
+              target,
+              [
+                object,
+                '-import-objc-header',
+                switch2UsbH,
+                '-framework',
+                'GameController',
+                '-framework',
+                'IOKit',
+              ],
+              'Xbox gamepad helper',
+            );
+          };
+          const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-xbox-gamepad-helper-'));
+          try {
+            if (targets.length === 1) {
+              await compileOne(dest, targets[0], tempDir);
+            } else {
+              const outputs = targets.map((target) =>
+                path.join(tempDir, `${path.basename(dest)}-${target.split('-')[0]}`),
+              );
+              await Promise.all(
+                targets.map((target, index) => compileOne(outputs[index], target, tempDir)),
+              );
+              await runCommandAsync('lipo', ['-create', ...outputs, '-output', dest], {
+                label: 'lipo (Xbox gamepad helper)',
+              });
+            }
+          } finally {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+          }
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 4. Native desktop-blur addon
+    async () => {
+      if (platform !== 'darwin') return;
+      const dest = path.join(__dirname, 'resources/tools/desktop-blur/cindy-desktop-blur.node');
+      const key = computeNativeCacheKey({
+        name: 'desktop-blur-addon',
+        params: { arch, nodeVersion: process.versions.node },
+        files: [
+          path.join(__dirname, 'native/desktop-blur'),
+          path.join(__dirname, 'native/build-mac-addon.mjs'),
+        ],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'desktop-blur-addon',
+        key,
+        outputs: [{ path: dest }],
+        build: async () => {
+          await runCommandAsync(
+            process.execPath,
+            [path.join(__dirname, 'native/desktop-blur/build.mjs'), dest, arch],
+            { label: 'Native desktop blur build' },
+          );
+        },
+      });
+    },
+
+    // 5. Native login-item addon
+    async () => {
+      if (platform !== 'darwin') return;
+      const dest = path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node');
+      const key = computeNativeCacheKey({
+        name: 'login-item-addon',
+        params: { arch, nodeVersion: process.versions.node },
+        files: [
+          path.join(__dirname, 'native/login-item'),
+          path.join(__dirname, 'native/build-mac-addon.mjs'),
+        ],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'login-item-addon',
+        key,
+        outputs: [{ path: dest }],
+        build: async () => {
+          await runCommandAsync(
+            process.execPath,
+            [path.join(__dirname, 'native/login-item/build.mjs'), dest, arch],
+            { label: 'Native login item build' },
+          );
+        },
+      });
+    },
+
+    // 6. Native trackpad addon
+    async () => {
+      if (platform !== 'darwin') return;
+      const dest = path.join(__dirname, 'resources/tools/trackpad/cindy-trackpad.node');
+      const key = computeNativeCacheKey({
+        name: 'trackpad-addon',
+        params: { arch, nodeVersion: process.versions.node },
+        files: [
+          path.join(__dirname, 'native/trackpad'),
+          path.join(__dirname, 'native/build-mac-addon.mjs'),
+        ],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'trackpad-addon',
+        key,
+        outputs: [{ path: dest }],
+        build: async () => {
+          await runCommandAsync(
+            process.execPath,
+            [path.join(__dirname, 'native/trackpad/build.mjs'), dest, arch],
+            { label: 'Native trackpad build' },
+          );
+        },
+      });
+    },
+
+    // 7. Agent activity addon (fast-skips when SDK < 27.3)
+    async () => {
+      if (platform !== 'darwin') return;
+      const dest = path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node');
+      if (shouldSkipMacLiveActivityForSdk()) {
+        fs.rmSync(dest, { force: true });
+        return;
+      }
+      await runCommandAsync(
+        process.execPath,
+        [
+          path.join(__dirname, 'native/agent-island/live-activity/build.mjs'),
+          'addon',
+          dest,
+          arch,
+        ],
+        { label: 'macOS Live Activity addon build' },
+      );
+    },
+
+    // 8. Desktop widgets addon
+    async () => {
+      if (platform !== 'darwin') return;
+      const dest = path.join(
+        __dirname,
+        'resources/tools/desktop-widgets/cindy-desktop-widgets.node',
+      );
+      if (process.env.CINDY_DESKTOP_WIDGETS === '0') {
+        await runCommandAsync(
+          process.execPath,
+          [path.join(__dirname, 'native/desktop-widgets/build.mjs'), 'addon', dest, arch],
+          { label: 'macOS desktop widgets addon build' },
+        );
+        return;
+      }
+      const key = computeNativeCacheKey({
+        name: 'desktop-widgets-addon',
+        params: { arch, nodeVersion: process.versions.node },
+        files: [
+          path.join(__dirname, 'native/desktop-widgets/build.mjs'),
+          path.join(__dirname, 'native/desktop-widgets/addon.mm'),
+          path.join(__dirname, 'native/desktop-widgets/DesktopWidgetsController.swift'),
+        ],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'desktop-widgets-addon',
+        key,
+        outputs: [{ path: dest }],
+        build: async () => {
+          await runCommandAsync(
+            process.execPath,
+            [path.join(__dirname, 'native/desktop-widgets/build.mjs'), 'addon', dest, arch],
+            { label: 'macOS desktop widgets addon build' },
+          );
+        },
+      });
+    },
+
+    // 9. Agent island helper
+    async () => {
+      const src = path.join(__dirname, 'native', 'agent-island', 'macos-agent-island-helper.swift');
+      const gifSrc = path.join(__dirname, 'native', 'agent-island', 'running-agent.gif');
+      const soundsSrc = path.join(__dirname, 'native', 'agent-island', 'sounds');
+      const mascotsSrc = path.join(__dirname, 'native', 'agent-island', 'mascots');
+      const destDir = path.join(__dirname, 'resources', 'tools', 'agent-island');
+      const dest = path.join(destDir, 'xdt-macos-agent-island-helper');
+      const gifDest = path.join(destDir, 'running-agent.gif');
+      const soundsDest = path.join(destDir, 'sounds');
+      const mascotsDest = path.join(destDir, 'mascots');
+      if (!fs.existsSync(src)) {
+        throw new Error(`[forge] macOS agent island helper source missing at ${src}`);
+      }
+      if (!fs.existsSync(gifSrc)) {
+        throw new Error(`[forge] macOS agent island running GIF missing at ${gifSrc}`);
+      }
+      if (!fs.existsSync(soundsSrc)) {
+        throw new Error(`[forge] macOS agent island sounds missing at ${soundsSrc}`);
+      }
+      if (!fs.existsSync(mascotsSrc)) {
+        throw new Error(`[forge] macOS agent island mascots missing at ${mascotsSrc}`);
+      }
+      const key = computeNativeCacheKey({
+        name: 'agent-island-helper',
+        params: { arch, deploymentTarget: MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET },
+        files: [src, gifSrc, soundsSrc, mascotsSrc],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'agent-island-helper',
+        key,
+        outputs: [
+          { path: dest, executable: true },
+          { path: gifDest },
+          { path: soundsDest, isDir: true },
+          { path: mascotsDest, isDir: true },
+        ],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          await buildSwiftHelperForForgeArchAsync(
+            src,
+            dest,
+            arch,
+            MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET,
+            ['-O'],
+            'agent island helper',
+          );
+          fs.copyFileSync(gifSrc, gifDest);
+          fs.rmSync(soundsDest, { recursive: true, force: true });
+          fs.cpSync(soundsSrc, soundsDest, { recursive: true });
+          fs.rmSync(mascotsDest, { recursive: true, force: true });
+          fs.cpSync(mascotsSrc, mascotsDest, { recursive: true });
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 10. Computer permission guide helper
+    async () => {
+      const src = path.join(
+        __dirname,
+        'native',
+        'computer-permission-guide',
+        'macos-computer-permission-guide-helper.swift',
+      );
+      const destDir = path.join(__dirname, 'resources', 'tools', 'computer-permission-guide');
+      const dest = path.join(destDir, 'xdt-macos-computer-permission-guide-helper');
+      if (!fs.existsSync(src)) {
+        throw new Error(`[forge] macOS computer permission guide helper source missing at ${src}`);
+      }
+      const key = computeNativeCacheKey({
+        name: 'computer-permission-guide',
+        params: {
+          arch,
+          deploymentTarget: MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET,
+        },
+        files: [src],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'computer-permission-guide',
+        key,
+        outputs: [{ path: dest, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          await buildSwiftHelperForForgeArchAsync(
+            src,
+            dest,
+            arch,
+            MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET,
+            ['-O'],
+            'computer permission guide helper',
+          );
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 11. Session drag release helper
+    async () => {
+      const src = path.join(
+        __dirname,
+        'native',
+        'session-drag-release',
+        'macos-session-drag-release-helper.swift',
+      );
+      const destDir = path.join(__dirname, 'resources', 'tools', 'session-drag-release');
+      const dest = path.join(destDir, 'xdt-macos-session-drag-release-helper');
+      if (!fs.existsSync(src)) {
+        throw new Error(`[forge] macOS session drag release helper source missing at ${src}`);
+      }
+      const key = computeNativeCacheKey({
+        name: 'session-drag-release',
+        params: { arch, deploymentTarget: MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET },
+        files: [src],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'session-drag-release',
+        key,
+        outputs: [{ path: dest, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          await buildSwiftHelperForForgeArchAsync(
+            src,
+            dest,
+            arch,
+            MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET,
+            ['-O'],
+            'session drag release helper',
+          );
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 12. Menubar helper (embedded Info.plist varies by CINDY_APP_ID / region)
+    async () => {
+      const srcDir = path.join(__dirname, 'native', 'menubar');
+      const src = path.join(srcDir, 'macos-menubar-helper.swift');
+      const destDir = path.join(__dirname, 'resources', 'tools', 'menubar');
+      const dest = path.join(destDir, 'xdt-macos-menubar-helper');
+      const infoPlistPath = `${dest}.Info.plist`;
+      const assets = [
+        'wordmark-light.png',
+        'wordmark-dark.png',
+        'BarlowCondensed-Light.ttf',
+        'BarlowCondensed-Medium.ttf',
+        'BarlowCondensed-SemiBold.ttf',
+      ];
+      if (!fs.existsSync(src)) {
+        throw new Error(`[forge] macOS menu bar helper source missing at ${src}`);
+      }
+      for (const asset of assets) {
+        if (!fs.existsSync(path.join(srcDir, asset))) {
+          throw new Error(`[forge] macOS menu bar helper asset missing: ${asset}`);
+        }
+      }
+      const infoPlist = fs
+        .readFileSync(path.join(srcDir, 'Info.plist'), 'utf8')
+        .replace('$(PRODUCT_BUNDLE_IDENTIFIER)', `${CINDY_APP_ID}.menubar`);
+      const key = computeNativeCacheKey({
+        name: 'menubar-helper',
+        params: {
+          arch,
+          deploymentTarget: MACOS_MENUBAR_HELPER_DEPLOYMENT_TARGET,
+          bundleId: `${CINDY_APP_ID}.menubar`,
+        },
+        files: [src, ...assets.map((a) => path.join(srcDir, a))],
+        inlineStrings: { infoPlist },
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'menubar-helper',
+        key,
+        outputs: [
+          { path: dest, executable: true },
+          { path: infoPlistPath },
+          ...assets.map((a) => ({ path: path.join(destDir, a) })),
+        ],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          fs.writeFileSync(infoPlistPath, infoPlist, 'utf8');
+          await buildSwiftHelperForForgeArchAsync(
+            src,
+            dest,
+            arch,
+            MACOS_MENUBAR_HELPER_DEPLOYMENT_TARGET,
+            [
+              '-O',
+              '-parse-as-library',
+              '-Xlinker',
+              '-sectcreate',
+              '-Xlinker',
+              '__TEXT',
+              '-Xlinker',
+              '__info_plist',
+              '-Xlinker',
+              infoPlistPath,
+            ],
+            'menu bar helper',
+          );
+          for (const asset of assets) {
+            fs.copyFileSync(path.join(srcDir, asset), path.join(destDir, asset));
+          }
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 13. Remote desktop input
+    async () => {
+      const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+      const dest = path.join(destDir, 'cindy-macos-desktop-input');
+      const callerSrc = path.resolve(
+        __dirname,
+        '../../packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift',
+      );
+      const inputSrc = path.join(__dirname, 'native', 'remote-desktop', 'macos-input.swift');
+      const plistSrc = path.join(__dirname, 'native', 'remote-desktop', 'macos-input-Info.plist');
+      const key = computeNativeCacheKey({
+        name: 'remote-desktop-input',
+        params: { arch, deploymentTarget: MACOS_REMOTE_DESKTOP_INPUT_DEPLOYMENT_TARGET },
+        files: [callerSrc, inputSrc, plistSrc],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'remote-desktop-input',
+        key,
+        outputs: [{ path: dest, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-input-build-'));
+          try {
+            const main = path.join(inputBuild, 'main.swift');
+            fs.writeFileSync(
+              main,
+              fs.readFileSync(callerSrc, 'utf8') + '\n' + fs.readFileSync(inputSrc, 'utf8'),
+            );
+            await buildSwiftHelperForForgeArchAsync(
+              main,
+              dest,
+              arch,
+              MACOS_REMOTE_DESKTOP_INPUT_DEPLOYMENT_TARGET,
+              [
+                '-Xlinker',
+                '-sectcreate',
+                '-Xlinker',
+                '__TEXT',
+                '-Xlinker',
+                '__info_plist',
+                '-Xlinker',
+                plistSrc,
+              ],
+              'remote desktop input',
+            );
+          } finally {
+            fs.rmSync(inputBuild, { recursive: true, force: true });
+          }
+          fs.chmodSync(dest, 0o755);
+        },
+      });
+    },
+
+    // 14. Remote desktop credentials (SwiftPM release build — slowest native task ~16s cold)
+    async () => {
+      const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+      const root = path.resolve(__dirname, '../../packages/remote-credentials-native');
+      const credential = path.join(destDir, 'cindy-macos-remote-credentials');
+      const bundle = path.join(destDir, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle');
+      const key = computeNativeCacheKey({
+        name: 'remote-desktop-credentials',
+        params: { arch, deploymentTarget: 'macos12.0' },
+        files: [root],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'remote-desktop-credentials',
+        key,
+        outputs: [
+          { path: credential, executable: true },
+          { path: bundle, isDir: true },
+        ],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          const credentialBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-credential-build-'));
+          try {
+            const outputs: string[] = [];
+            for (const target of swiftTargetTriplesForForgeArch(arch, 'macos12.0')) {
+              const args = [
+                'build',
+                '--package-path',
+                root,
+                '-c',
+                'release',
+                '--product',
+                'cindy-macos-remote-credentials',
+                '--triple',
+                target,
+                '--scratch-path',
+                path.join(credentialBuild, target),
+              ];
+              await runCommandAsync('swift', args, { label: 'Remote credentials native build' });
+              const loc = await runCommandAsync('swift', [...args, '--show-bin-path'], {
+                label: 'Remote credentials bin path',
+              });
+              const binDir = loc.stdout.trim();
+              outputs.push(path.join(binDir, 'cindy-macos-remote-credentials'));
+              fs.rmSync(bundle, { recursive: true, force: true });
+              fs.cpSync(
+                path.join(binDir, 'CindyRemoteCredentials_CindyRemoteCredentials.bundle'),
+                bundle,
+                { recursive: true },
+              );
+            }
+            if (outputs.length === 1) {
+              fs.copyFileSync(outputs[0], credential);
+            } else {
+              await runCommandAsync('lipo', ['-create', ...outputs, '-output', credential], {
+                label: 'Remote credentials universal lipo',
+              });
+            }
+            fs.chmodSync(credential, 0o755);
+          } finally {
+            fs.rmSync(credentialBuild, { recursive: true, force: true });
+          }
+        },
+      });
+    },
+
+    // 15. Remote desktop capture
+    async () => {
+      const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
+      const src = path.join(__dirname, 'native', 'remote-desktop', 'macos-capture.m');
+      const capture = path.join(destDir, 'cindy-macos-desktop-capture');
+      const key = computeNativeCacheKey({
+        name: 'remote-desktop-capture',
+        params: { arch, deploymentTarget: '10.15' },
+        files: [src],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'remote-desktop-capture',
+        key,
+        outputs: [{ path: capture, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          const captureArch =
+            arch === 'universal'
+              ? ['-arch', 'arm64', '-arch', 'x86_64']
+              : ['-arch', arch === 'arm64' ? 'arm64' : 'x86_64'];
+          await runCommandAsync(
+            'xcrun',
+            [
+              'clang',
+              src,
+              ...captureArch,
+              '-mmacosx-version-min=10.15',
+              '-fobjc-arc',
+              '-fblocks',
+              '-O2',
+              '-framework',
+              'Foundation',
+              '-framework',
+              'AppKit',
+              '-framework',
+              'CoreGraphics',
+              '-framework',
+              'CoreImage',
+              '-framework',
+              'IOSurface',
+              '-framework',
+              'ImageIO',
+              '-framework',
+              'IOKit',
+              '-weak_framework',
+              'ScreenCaptureKit',
+              '-framework',
+              'CoreMedia',
+              '-framework',
+              'CoreVideo',
+              '-o',
+              capture,
+            ],
+            { label: 'Remote desktop capture build' },
+          );
+          fs.chmodSync(capture, 0o755);
+        },
+      });
+    },
+
+    // 16. Region screenshot snapshot helper
+    async () => {
+      const destDir = path.join(__dirname, 'resources', 'tools', 'region-screenshot');
+      const src = path.join(__dirname, 'native', 'region-screenshot', 'macos-snapshot.swift');
+      const output = path.join(destDir, 'cindy-macos-screenshot-snapshot');
+      const key = computeNativeCacheKey({
+        name: 'region-screenshot',
+        params: { arch, deploymentTarget: MACOS_REGION_SCREENSHOT_HELPER_DEPLOYMENT_TARGET },
+        files: [src],
+      });
+      await cachedNative({
+        cacheRoot: NATIVE_CACHE_ROOT,
+        name: 'region-screenshot',
+        key,
+        outputs: [{ path: output, executable: true }],
+        build: async () => {
+          fs.mkdirSync(destDir, { recursive: true });
+          await buildSwiftHelperForForgeArchAsync(
+            src,
+            output,
+            arch,
+            MACOS_REGION_SCREENSHOT_HELPER_DEPLOYMENT_TARGET,
+            ['-O'],
+            'region screenshot snapshot helper',
+          );
+          fs.chmodSync(output, 0o755);
+        },
+      });
+    },
+  ];
+
+  const concurrency = Math.min(os.cpus().length, 6);
+  const t0 = Date.now();
+  await runWithConcurrency(macTasks, concurrency);
+  const elapsedMs = Date.now() - t0;
+  if (process.env.CINDY_LOCAL_FORMATTED === '1') {
+    stepOk(
+      `[forge:prePackage] macOS native helpers (${cacheHits}/${cacheHits + cacheBuilt} cached, ${cacheBuilt} rebuilt)`,
+      { indent: 6, ms: elapsedMs },
+    );
+  } else {
+    console.log(
+      `[forge:prePackage] macOS native helpers ready (${macTasks.length} targets, concurrency=${concurrency}, ${(elapsedMs / 1000).toFixed(1)}s)`,
+    );
+  }
 }
 
 function compileCObjectForTarget(
@@ -1990,8 +2914,7 @@ const config: ForgeConfig = {
     // 所以这里显式覆盖 loudness / node-pty 整个目录。sherpa-onnx 平台子包同理:
     // .node 依赖同目录的 onnxruntime 动态库,只解包 .node 会加载失败。
     asar: {
-      unpack:
-        '**/{@img/{sharp-libvips-*,sharp-win32-*},loudness,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
+      unpack: BASE_ASAR_UNPACK_GLOB,
     },
     // 打包名(out 目录 / mac .app 包名 / Helper 目录名 / 主 plist CFBundleName)
     // 按区域派生:cn/global 'Cindy'(2026-07-26 显示名统一,.app 撞名双装
@@ -2151,6 +3074,33 @@ const config: ForgeConfig = {
             bundleNativeDeps(buildPath, platform, arch);
             await rebuildNativeDepsInPackage(buildPath, electronVersion, platform, arch);
             copySqliteVecBinary(buildPath, platform, arch);
+            const asarBaseDir = process.env.CINDY_LOCAL_ASAR_BASE_DIR?.trim();
+            if (asarBaseDir) {
+              const parent = path.dirname(asarBaseDir);
+              fs.mkdirSync(parent, { recursive: true });
+              const tempBase = path.join(parent, `.tmp-asar-base-${process.pid}-${Date.now()}`);
+              fs.mkdirSync(tempBase, { recursive: true });
+              try {
+                for (const item of ['package.json', 'node_modules', 'native']) {
+                  const srcItem = path.join(buildPath, item);
+                  if (!fs.existsSync(srcItem)) continue;
+                  const dstItem = path.join(tempBase, item);
+                  if (process.platform === 'darwin') {
+                    const cpRes = spawnSync('/bin/cp', ['-cRp', srcItem, dstItem]);
+                    if (cpRes.status !== 0) {
+                      fs.cpSync(srcItem, dstItem, { recursive: true, dereference: true });
+                    }
+                  } else {
+                    fs.cpSync(srcItem, dstItem, { recursive: true, dereference: true });
+                  }
+                }
+                fs.rmSync(asarBaseDir, { recursive: true, force: true });
+                fs.renameSync(tempBase, asarBaseDir);
+              } catch (err) {
+                fs.rmSync(tempBase, { recursive: true, force: true });
+                throw err;
+              }
+            }
             callback();
           } catch (err) {
             callback(err as Error);
@@ -2195,55 +3145,22 @@ const config: ForgeConfig = {
       stageRipgrep(targetPlatform, targetArch);
       stageAndroidPlatformTools(targetPlatform, targetArch);
       buildWindowsVoiceInputFunctionKeyListener(targetPlatform);
-      buildMacVoiceInputTextInsertionHelper(platform, arch);
-      buildMacXboxGamepadHelper(platform, arch);
-      buildWindowsGamepadHelper(platform, arch);
-      buildWindowsAtomicRenameHelper(platform, arch);
-      buildWindowsTaskbarAddon(platform, arch);
-      if (platform === 'darwin') {
-        const desktopBlurBuild = spawnSync(
-          process.execPath,
-          [path.join(__dirname, 'native/desktop-blur/build.mjs'),
-            path.join(__dirname, 'resources/tools/desktop-blur/cindy-desktop-blur.node'), arch],
-          { stdio: 'inherit' },
-        );
-        if (desktopBlurBuild.error || desktopBlurBuild.status !== 0)
-          throw new Error('Native desktop blur build failed');
-        const loginItemBuild = spawnSync(process.execPath, [
-          path.join(__dirname, 'native/login-item/build.mjs'),
-          path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node'), arch,
-        ], { stdio: 'inherit' });
-        if (loginItemBuild.error || loginItemBuild.status !== 0)
-          throw new Error('Native login item build failed');
-        const trackpadBuild = spawnSync(
-          process.execPath,
-          [
-            path.join(__dirname, 'native/trackpad/build.mjs'),
-            path.join(__dirname, 'resources/tools/trackpad/cindy-trackpad.node'),
-            arch,
-          ],
-          { stdio: 'inherit' },
-        );
-        if (trackpadBuild.error || trackpadBuild.status !== 0)
-          throw new Error('Native trackpad build failed');
-        runAgentActivityBuild([
-          'addon',
-          path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node'),
-          arch,
-        ]);
-        runDesktopWidgetsBuild([
-          'addon',
-          path.join(__dirname, 'resources/tools/desktop-widgets/cindy-desktop-widgets.node'),
-          arch,
-        ]);
+      if (process.platform === 'darwin' && isMacForgePlatform(platform)) {
+        await buildMacNativePrePackageTasks(platform, arch);
+      } else {
+        buildMacVoiceInputTextInsertionHelper(platform, arch);
+        buildMacXboxGamepadHelper(platform, arch);
+        buildWindowsGamepadHelper(platform, arch);
+        buildWindowsAtomicRenameHelper(platform, arch);
+        buildWindowsTaskbarAddon(platform, arch);
+        buildMacVoiceInputModifierShortcutListener(platform, arch);
+        buildMacAgentIslandHelper(platform, arch);
+        buildMacComputerPermissionGuideHelper(platform, arch);
+        buildMacSessionDragReleaseHelper(platform, arch);
+        buildMacMenubarHelper(platform, arch);
+        buildRemoteDesktopInput(platform, arch);
+        buildRegionScreenshotHelper(platform, arch);
       }
-      buildMacVoiceInputModifierShortcutListener(platform, arch);
-      buildMacAgentIslandHelper(platform, arch);
-      buildMacComputerPermissionGuideHelper(platform, arch);
-      buildMacSessionDragReleaseHelper(platform, arch);
-      buildMacMenubarHelper(platform, arch);
-      buildRemoteDesktopInput(platform, arch);
-      buildRegionScreenshotHelper(platform, arch);
     },
     // packaged dir 产出后、makers 跑之前签内部 .exe。这样 NSIS 包出来的
     // Setup.exe 内嵌的、和 publish 阶段从同一 packagedDir 打的热更 ZIP 内嵌的，
@@ -2259,7 +3176,9 @@ const config: ForgeConfig = {
             CINDY_REGION,
           );
           const noticeName = stagePackagedThirdPartyNotices(buildPath, opts.platform);
-          console.log(`[forge:postPackage] staged ${noticeName} + restricted component disclosure`);
+          if (process.env.CINDY_LOCAL_FORMATTED !== '1') {
+            console.log(`[forge:postPackage] staged ${noticeName} + restricted component disclosure`);
+          }
           signPackagedExes(buildPath);
           applyMacPackagedDisplayName(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
@@ -2276,238 +3195,15 @@ const config: ForgeConfig = {
     // chat-data-localization F1：自动 unpack 任何 *.node 原生模块（better-sqlite3）
     // 使其在 packaged 应用中可以被 require()——asar 会阻止原生模块的 dlopen 调用。
     new PersonalNativeLaunchPlugin({}),
-    ...(usePrebuiltPersonalInterface ? [] : [new VitePlugin({
+    ...(usePrebuiltPersonalInterface
+      ? []
+      : [new (!isDev && process.env.CINDY_VITE_CACHE === '1' ? CachingVitePlugin : VitePlugin)({
       // Dev keeps all watcher targets in one process. Build them serially at
       // startup so the initial graph does not multiply the same high baseline;
       // packaged builds retain Forge's normal concurrency.
       concurrent: isDev ? false : true,
-      build: [
-        {
-          entry: 'src/main/index.ts',
-          config: 'vite.main.config.ts',
-          target: 'main',
-        },
-        {
-          entry: 'src/main/localDb/worker/dbWorker.ts',
-          config: 'vite.db-worker.config.ts',
-          // 借用 preload target 的 CJS 单文件输出；这里运行时是 Node worker_threads，
-          // 不是 Electron preload。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/localDb/dbSlimmingMaintenanceProcess.ts',
-          config: 'vite.db-slimming-worker.config.ts',
-          // DELETE / VACUUM can run for minutes on a large database. An OS-killable
-          // utility process keeps Main responsive and lets users cancel before swap.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/libraryDbWorker.ts',
-          config: 'vite.library-db-worker.config.ts',
-          // 插件 Library SQLite 隔离在 per-plugin worker：恶意慢查询只饿死
-          // 自己的线程，宿主可 terminate（WAL 保证不损坏库）。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/im/wechat/silkWorker.ts',
-          config: 'vite.silk-worker.config.ts',
-          // SILK/WASM 解码隔离在线程中，避免阻塞 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/voice-input/speaker/speakerGateWorker.ts',
-          config: 'vite.speaker-gate-worker.config.ts',
-          // 声纹过滤的 ONNX 推理是同步 CPU 计算，隔离在线程中，避免阻塞 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/im/imessage/archiveWorker.ts',
-          config: 'vite.node-worker.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/bot-import/openclawCronWorker.ts',
-          config: 'vite.node-worker.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/maker-host/claudeCliStatusWorker.ts',
-          config: 'vite.node-worker.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/performance-trace/traceRedactionWorker.ts',
-          config: 'vite.node-worker.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/worktree/recoveryArchiveWorker.ts',
-          config: 'vite.recovery-archive-worker.config.ts',
-          // Physical ASAR bytes belong in recovery archives; isolate noAsar from main.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/process-monitor/windowsProcessScanWorker.ts',
-          config: 'vite.process-scan-worker.config.ts',
-          // Windows PowerShell 的进程管道偶发 ENOTCONN；一次性 worker 隔离后
-          // 只降级资源用量快照，不能再变成 Electron main 的 uncaughtException。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/mcp-integrations/forgeIconConversionProcess.ts',
-          config: 'vite.forge-icon-conversion-process.config.ts',
-          // Sharp/libvips 转换在一次性 utility process 中执行；超时可 kill，
-          // 不把不可取消的 native 任务留在 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts',
-          config: 'vite.review-pdf-process.config.ts',
-          // 正式包关闭 RunAsNode；PDF.js 在一次性 utility process 中执行，
-          // 超时直接 kill，不阻塞 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/doc-tools/docsOutputWriterUtilityProcess.ts',
-          config: 'vite.preload.config.ts',
-          // 最终文档落盘绑定到已验证父目录的 cwd capability，避免 main 侧
-          // realpath 与 write/rename 之间被 symlink 替换。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/skillhub/customizationScanProcess.ts',
-          config: 'vite.node-worker.config.ts',
-          // File approvals can stall native scandir indefinitely. Keep discovery
-          // in a killable utility process so Main can time out and recover.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/watcher-host/watcherHostProcess.ts',
-          config: 'vite.watcher-host.config.ts',
-          // 同 dbWorker:借 preload target 出 CJS 单文件；运行时是 Electron
-          // utilityProcess（@parcel/watcher 的 native 崩溃隔离，见 watcher-host/）。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/worklouder-codex/workLouderCodexHostProcess.ts',
-          config: 'vite.preload.config.ts',
-          // 私有 Work Louder SDK + node-hid 只在独立 utilityProcess 内加载；
-          // SDK 缺失或原生崩溃都不能影响 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/piSubagentRunnerProcess.ts',
-          config: 'vite.preload.config.ts',
-          // 正式包关闭 RunAsNode；Pi Subagent 后台管理程序通过固定的
-          // utility-process 入口执行，开发版和正式包保持同一进程边界。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/nodeRuntimeWorkerProcess.desktop.ts',
-          config: 'vite.preload.config.ts',
-          // 正式包关闭 RunAsNode fuse；随包插件改由 Electron utilityProcess
-          // 承载。独立 CJS entry 与 main bundle 同目录，dev / packaged 同路径。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/forgeScaffoldWorkerProcess.ts',
-          config: 'vite.preload.config.ts',
-          // Stable-parent scaffold publish/cleanup runs in a utility process;
-          // the worker's cwd is the validated parent directory capability.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/ghostSnapshotWorkerProcess.ts',
-          config: 'vite.preload.config.ts',
-          // Approval snapshot mutation is cwd-relative inside a stable-parent worker.
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/preload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/desktopCapturePreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 全局框选截图浮层与贴图窗口: 各自只暴露截图的固定通道和只读外观快照。
-          entry: 'src/preload/regionScreenshotPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/regionScreenshotPinPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/regionScreenshotEditorPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/recordingPreviewPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 资源用量独立窗不加载主应用的通用 bridge 与模块级同步初始化。
-          entry: 'src/preload/resourceUsagePreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/quotaTrayPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/cloudLoginWindowPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/remoteDesktopViewerPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 右侧栏独立子窗口专用 preload:最小权限 bridge,不加载主 preload 完整桥。
-          entry: 'src/preload/sidebarWindowPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // RSB 内置浏览器 webview 的 guest 注入层(页面评论 overlay)。由
-          // main 的 webview hardener 在 will-attach-webview 时按
-          // `path.join(__dirname, 'browserCommentPreload.js')` 强制注入,
-          // renderer 端 `<webview preload>` 写什么都不认。
-          entry: 'src/preload/browserCommentPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/ghostPagePreload.ts',
-          config: 'vite.ghost-preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 意识电子脑管子桥，独立于插件可见页面的最小选模桥。
-          entry: 'src/preload/ghostPreload.ts',
-          config: 'vite.ghost-preload.config.ts',
-          target: 'preload',
-        },
-      ],
-      renderer: [
-        { name: 'desktop_capture', config: 'vite.capture.config.ts' },
-        {
-          name: 'main_window',
-          config: 'vite.renderer.config.ts',
-        },
-      ],
+      build: VITE_BUILD_TARGETS,
+      renderer: VITE_RENDERER_TARGETS,
     })]),
     // FusesPlugin conflicts with VitePlugin on `start` command — only load for package/make
     ...(isDev

@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 
 import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { useAutoResumeInterruptedPreference } from '@/hooks/useAutoResumeInterruptedPreference';
 import { useSwallowActivationClickSettings } from '@/hooks/useSwallowActivationClickSettings';
 import { BehaviorRow } from './BehaviorRow';
 import { useLoginItemSetting } from '@/hooks/useLoginItemSetting';
@@ -36,6 +37,7 @@ type DesktopCloseBehavior = LinuxCloseBehavior | WindowsCloseBehavior;
 
 export function WindowBehaviorSection() {
   const { enabled, setEnabled } = useSwallowActivationClickSettings();
+  const autoResumeInterrupted = useAutoResumeInterruptedPreference();
   const loginItem = useLoginItemSetting();
   const menubar = useMenubarSetting();
   const { t } = useTranslation();
@@ -189,6 +191,21 @@ export function WindowBehaviorSection() {
       ),
     });
   }
+
+  rows.push({
+    key: 'auto-resume-interrupted',
+    node: (
+      <BehaviorRow
+        id={windowBehaviorSettings.autoResumeInterruptedLabel.targetId}
+        data-setting-id={windowBehaviorSettings.autoResumeInterruptedLabel.id}
+        label={t(windowBehaviorSettings.autoResumeInterruptedLabel.titleKey)}
+        hint={t(windowBehaviorSettings.autoResumeInterruptedLabel.descriptionKey)}
+        checked={autoResumeInterrupted.enabled}
+        onCheckedChange={autoResumeInterrupted.setEnabled}
+        ariaLabel={t(windowBehaviorSettings.autoResumeInterruptedLabel.titleKey)}
+      />
+    ),
+  });
 
   return (
     <SettingsSection title={t('settings.windowBehavior.title')}>

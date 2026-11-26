@@ -1,0 +1,16 @@
+// desktop typecheck 分片之二：主进程 / preload / 共享层测试文件。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/main/**/*.test.ts",
+    "src/main/**/*.test.tsx",
+    "src/main/**/__tests__/**/*",
+    "src/preload/**/*.test.ts",
+    "src/preload/**/__tests__/**/*",
+    "src/shared/**/*.test.ts",
+    "src/shared/**/__tests__/**/*",
+    "src/test/**/*",
+    "src/renderer/vite-env.d.ts",
+    "*.d.ts"
+  ]
+}

@@ -135,7 +135,9 @@
     "./subscription-selection": "./src/subscriptionSelection.ts",
     "./host-platform-rpc": "./src/hostPlatformRpc.ts",
     "./settings-tabs": "./src/settingsTabs.ts",
-    "./settings-navigation": "./src/settingsNavigation.ts"
+    "./settings-navigation": "./src/settingsNavigation.ts",
+    "./group-task-orchestration": "./src/groupTaskOrchestration.ts",
+    "./groupTaskOrchestration": "./src/groupTaskOrchestration.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

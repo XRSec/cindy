@@ -1,7 +1,6 @@
-// desktop typecheck 分片之二：渲染器与离屏 capture 渲染器。
-// 与 tsconfig.main.json 合起来必须覆盖 tsconfig.json 原来的 `src/**/*`；
-// 漏掉的文件不会被任何一片检查到，scripts/check-typecheck-shards.mjs 负责拦这道。
-// 本片实测堆 8.0 GiB / RSS 8.3 GB / 2m39s（含 src/shared 与 vite-env.d.ts）。
+// desktop typecheck 分片之三：渲染器与离屏 capture 渲染器（生产源码）。
+// 排除测试文件以控制单次 tsc 峰值内存 <= 6 GiB。
+// 测试文件由 tsconfig.renderer.tests.json 覆盖。
 {
   "extends": "./tsconfig.json",
   "include": [
@@ -9,5 +8,15 @@
     "src/capture-renderer/**/*",
     "src/shared/**/*",
     "*.d.ts"
+  ],
+  "exclude": [
+    "src/renderer/**/*.test.ts",
+    "src/renderer/**/*.test.tsx",
+    "src/renderer/**/__tests__/**/*",
+    "src/capture-renderer/**/*.test.ts",
+    "src/capture-renderer/**/*.test.tsx",
+    "src/capture-renderer/**/__tests__/**/*",
+    "src/shared/**/*.test.ts",
+    "src/shared/**/__tests__/**/*"
   ]
 }

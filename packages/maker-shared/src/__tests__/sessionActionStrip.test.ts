@@ -58,6 +58,16 @@ describe('shared session action strip model', () => {
     });
 
     expect(overview.runtimeSubtitle).toBe('Pi · claude-sonnet-4-6 · ask');
+
+    const antigravityOverview = buildSessionActionStrip({
+      messageCount: 1,
+      pendingCount: 0,
+      queueAvailable: false,
+      queueCount: 0,
+      queuePaused: false,
+      session: session({ agentKind: 'antigravity' }),
+    });
+    expect(antigravityOverview.runtimeSubtitle).toBe('Antigravity · claude-sonnet-4-6 · ask');
   });
 
   it('promotes pending interactions and keeps normal queue count as icon attention only', () => {

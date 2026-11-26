@@ -2589,6 +2589,10 @@
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
         "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
+      },
+      "autoResumeInterrupted": {
+        "label": "Retomar automaticamente sessões interrompidas ao reiniciar",
+        "hint": "Retoma automaticamente sessões interrompidas inesperadamente quando o Cindy reinicia, ignorando o diálogo de confirmação. Volta à confirmação manual após 3 retomas automáticas consecutivas em 5 minutos. Desativado por predefinição."
       }
     },
     "agentIsland": {
@@ -7978,6 +7982,10 @@
           "label": "Captura de ecrã",
           "description": "Capturar o ecrã em qualquer aplicação e depois anotar a captura, fixá-la no ecrã ou enviá-la para {{appName}}"
         },
+        "open-quick-switcher": {
+          "label": "Mudança rápida",
+          "description": "Pesquisar e abrir um projeto ou tarefa."
+        },
         "toggle-sidebar": {
           "label": "Alternar barra lateral",
           "description": "Recolher ou expandir a barra lateral da lista de sessões"
@@ -12583,6 +12591,9 @@
           "assistantHint": "Trabalha no computador de quem a @menciona.",
           "replyModeAssistant": "A Cindy responde",
           "replyModeAssistantNote": "A Cindy do grupo responde.",
+          "replyModeMaskCompanion": "Amigo de resposta de IA",
+          "replyModeMaskCompanionNote": "O amigo escolhido no modo de resposta de IA responde.",
+          "replyModeMaskCompanionNamedNote": "O amigo de resposta de IA ({{name}}) responde.",
           "work": "Divisão do trabalho",
           "ownFolder": "Automático",
           "projectDirHint": "Aplica-se apenas neste computador.",
@@ -13384,6 +13395,71 @@
       "toggle": "Ativar «{{name}}»",
       "manage": "Gerir em Automatizações",
       "create": "Criar em Automatizações"
+    },
+    "groupTasks": {
+      "lobby": "Lobby",
+      "newTask": "New task",
+      "newTaskMenu": "New isolated task (/new)",
+      "newTaskPlaceholder": "Describe the task goal…",
+      "createSubmit": "Create",
+      "archivedTasks": "Archived",
+      "actions": {
+        "digest": "Digest",
+        "archive": "Archive"
+      },
+      "status": {
+        "clarifying": "Clarifying",
+        "ready_for_dev": "Ready",
+        "in_progress": "In progress",
+        "in_review": "In review",
+        "blocked": "Blocked",
+        "done": "Done",
+        "archived": "Archived"
+      },
+      "blackboard": {
+        "title": "Task blackboard",
+        "toggle": "Blackboard",
+        "close": "Close blackboard",
+        "share": "Share to topic",
+        "reset": "Reset session",
+        "resetSuccess": "Task session reset",
+        "goal": "Goal",
+        "constraints": "Confirmed constraints",
+        "openItems": "Open questions & guesses",
+        "resolveItem": "Mark resolved",
+        "todos": "To-dos",
+        "artifacts": "Artifacts",
+        "relayLog": "Relay log",
+        "empty": "None yet",
+        "loopGuard": "Loop guard {{stall}}/{{max}}"
+      },
+      "errors": {
+        "createFailed": "Failed to create task",
+        "actionFailed": "Action failed"
+      },
+      "topology": {
+        "title": "Multi-buddy task orchestration",
+        "caption": "Isolate each task in its own thread with a shared project blackboard and role boundaries.",
+        "requiresProjectDir": "Select a project folder above to enable multi-buddy task orchestration.",
+        "enable": "Enable task orchestration",
+        "enableHint": "Route /new tasks into isolated threads with a shared blackboard.",
+        "autoHandoff": "Auto handoff",
+        "autoHandoffHint": "Automatically mention the next buddy when a turn specifies nextHandoffBotId.",
+        "autoConsolidate": "Auto digest on completion",
+        "autoConsolidateHint": "Save task digest to project memory when a task finishes.",
+        "maxStallCount": "Stall limit",
+        "maxStallCountHint": "Pause automatic handoff after this many turns without progress.",
+        "memberRoleHint": "Assigned role in task orchestration",
+        "roleLabel": "role",
+        "saveFailed": "Failed to save orchestration settings",
+        "roles": {
+          "primary": "Primary (full workspace)",
+          "clarifier": "Clarifier (read-only)",
+          "reviewer": "Reviewer (read-only)",
+          "specialist": "Specialist (read-only)",
+          "docMaintainer": "Doc maintainer (docs only)"
+        }
+      }
     }
   },
   "common": {
@@ -15965,7 +16041,10 @@
       "continueFailed_other": "Não foi possível retomar {{count}} sessões. Abra-as para tentar novamente.",
       "description_many": "O {{appName}} encerrou inesperadamente e {{count}} sessões não foram concluídas. As sessões selecionadas irão verificar a conversa e retomar de onde ficaram.",
       "continueSelected_many": "Retomar {{count}} sessões",
-      "continueFailed_many": "Não foi possível retomar {{count}} sessões. Abra-as para tentar novamente."
+      "continueFailed_many": "Não foi possível retomar {{count}} sessões. Abra-as para tentar novamente.",
+      "autoResumed_one": "{{count}} sessão interrompida retomada automaticamente",
+      "autoResumed_many": "{{count}} sessões interrompidas retomadas automaticamente",
+      "autoResumed_other": "{{count}} sessões interrompidas retomadas automaticamente"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualiza a lista de modelos e tenta novamente.",
@@ -17036,6 +17115,24 @@
       "shrinkWarning": "{{used}} já em utilização — uma janela menor compacta ou inicia um novo contexto primeiro.",
       "saveFailed": "Falha ao guardar o escalão da janela de contexto"
     },
+    "quickSwitcher": {
+      "title": "Mudar de projeto ou tarefa",
+      "placeholder": "Pesquisar projetos, títulos de tarefas ou mensagens…",
+      "hint": "Introduza um nome de projeto, título de tarefa ou mensagem para mudar.",
+      "loading": "A ler títulos de tarefas…",
+      "noResults": "Sem correspondências. Tente outro nome.",
+      "incomplete": "Alguns diretórios estão indisponíveis ou incompletos. Volte a ligar ou atualize o dispositivo de origem e reabra a pesquisa.",
+      "unavailable": "Este destino já não está disponível. Atualize a pesquisa e verifique o acesso ao dispositivo ou diretório.",
+      "refine": "A mostrar 24 correspondências. Continue a escrever para restringir os resultados.",
+      "keys": "↑ ↓ Selecionar · Enter Abrir · Esc Fechar",
+      "project": "Projeto",
+      "session": "Tarefa",
+      "cancel": "Cancelar",
+      "offline": "Este dispositivo está offline ou ainda a ligar.",
+      "missing": "Esta tarefa ou diretório já não existe.",
+      "changed": "Este projeto foi alterado. Pesquise novamente para escolher a localização atual.",
+      "access": "O acesso a este dispositivo ou tarefa foi recusado."
+    },
     "agentStatus": {
       "waitingRemoteResponse": "A aguardar a resposta remota…",
       "readingMemory": "A ler a memória…",
@@ -17319,7 +17416,8 @@
         "all": "Todas",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "antigravity": "Antigravity"
       },
       "filterGroupBy": {
         "project": "Projeto",

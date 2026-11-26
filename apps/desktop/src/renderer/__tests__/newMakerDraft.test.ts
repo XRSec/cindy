@@ -94,6 +94,8 @@ describe('Google subscription draft permissions', () => {
     }));
     const m = await reloadModule();
     expect(m.getDraft().lastByVendor.antigravity).toMatchObject({ model: 'gemini-3.8-flash', providerId: 'google-antigravity-subscription', permissionMode: 'auto', planMode: true });
+    const { agentKindToVendor } = await import('@/components/sidebar/VendorIcon');
+    expect(agentKindToVendor('antigravity')).toBe('antigravity');
     const { readCreateSessionOpts } = await import('../../main/maker-ipc/sessionRequest');
     const google = m.getDraft().lastByVendor.antigravity;
     expect(readCreateSessionOpts({ agentKind: 'antigravity', model: google.model, providerId: google.providerId, permissionMode: google.permissionMode, planMode: google.planMode, workingDir: '/workspace' }))
@@ -515,6 +517,28 @@ describe('newMakerDraft store', () => {
     expect(getDraft().defaultTupleCustomized).toBe(false);
   });
 
+  it('旧 head 的 retired auto/<group> 加调档，不误锁成 selection override', async () => {
+    memStorage.setItem(
+      'xdt:newMakerDraft:v1',
+      JSON.stringify({
+        vendor: 'pi',
+        defaultTupleCustomized: true,
+        modelChosenByVendor: {},
+        effortByModel: { 'auto/gemini-3.8-flash': 'high' },
+        lastByVendor: {
+          cc: { model: 'claude-sonnet-4-6' },
+          codex: { model: 'gpt-5.5' },
+          pi: { model: 'auto/gemini-3.8-flash', providerId: 'xd', effort: 'high' },
+        },
+      }),
+    );
+    const { getDraft } = await reloadModule();
+    expect(getDraft()).toMatchObject({
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: false,
+    });
+  });
+
   it('旧 head 只换来源时，即使没有 modelChosen marker 也保护真实来源选择', async () => {
     memStorage.setItem(
       'xdt:newMakerDraft:v1',
@@ -926,22 +950,27 @@ describe('newMakerDraft store', () => {
     expect(reopened.modelChosenByVendor.codex).toBe(true);
   });
 
-  it('patchVendorPrefsFromTaskModelSwitch:新建默认在另一个来源上时,任务内只换模型不改写', async () => {
+  it('patchVendorPrefsFromTaskModelSwitch:跨来源显式换模也同步更新新建默认并可切换激活引擎', async () => {
     const m1 = await loadModule();
+    m1.switchVendor('pi');
     m1.patchVendorPrefs('cc', { model: 'claude-opus-5-5', providerId: 'anthropic', effort: 'high' });
 
     const written = m1.patchVendorPrefsFromTaskModelSwitch(
       'cc',
       { model: 'anthropic/claude-sonnet-5-5', providerId: 'xd', effort: 'medium' },
       'xd',
+      undefined,
+      { selectVendor: true },
     );
 
-    expect(written).toBe(false);
+    expect(written).toBe(true);
+    expect(m1.getDraft().vendor).toBe('cc');
     expect(m1.getDraft().lastByVendor.cc).toMatchObject({
-      model: 'claude-opus-5-5',
-      providerId: 'anthropic',
-      effort: 'high',
+      model: 'anthropic/claude-sonnet-5-5',
+      providerId: 'xd',
+      effort: 'medium',
     });
+    expect(m1.getDraft().modelChosenByVendor.cc).toBe(true);
   });
 
   it('patchVendorPrefsFromTaskModelSwitch:来源一致时照常写回并打标', async () => {
@@ -963,10 +992,9 @@ describe('newMakerDraft store', () => {
     expect(m1.getDraft().modelChosenByVendor).toEqual({ cc: true });
   });
 
-  it('patchVendorPrefsFromTaskModelSwitch:存着的来源已被搬走时按实际路由比较', async () => {
+  it('patchVendorPrefsFromTaskModelSwitch:存着的来源已失效或为空时写入本次任务来源', async () => {
     const m1 = await loadModule();
     m1.patchVendorPrefs('cc', { model: 'auto/pool', providerId: 'org-pool' });
-    // 服务端把该 Auto 搬到了 xd:实际来源是 xd，不是存着的 org-pool。
     const moved = () => 'xd';
 
     expect(
@@ -976,9 +1004,8 @@ describe('newMakerDraft store', () => {
         'org-pool',
         moved,
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(m1.getDraft().lastByVendor.cc.providerId).toBe('org-pool');
-    // 解析不出来时回退用存着的来源比较。
     expect(
       m1.patchVendorPrefsFromTaskModelSwitch(
         'cc',
@@ -1087,7 +1114,7 @@ describe('newMakerDraft store', () => {
     });
   });
 
-  it('patchVendorPrefsFromTaskModelSwitch:跟随默认路由的新建默认按解析出的来源比较', async () => {
+  it('patchVendorPrefsFromTaskModelSwitch:跟随默认路由的新建默认跨来源或无法解析时也恢复写回', async () => {
     const m1 = await loadModule();
     m1.patchVendorPrefs('cc', { model: 'claude-opus-5-5', providerId: null });
     const resolve = (prefs: { model: string }) =>
@@ -1100,31 +1127,37 @@ describe('newMakerDraft store', () => {
         'xd',
         resolve,
       ),
-    ).toBe(false);
-    expect(m1.getDraft().lastByVendor.cc).toMatchObject({ model: 'claude-opus-5-5', providerId: null });
+    ).toBe(true);
+    expect(m1.getDraft().lastByVendor.cc).toMatchObject({
+      model: 'anthropic/claude-opus-5-5',
+      providerId: 'xd',
+    });
 
-    // 新建默认的来源解析不出来(目录未就绪等)时不能放行，否则会绕过保护把默认搬到任务的来源。
+    // 草稿来源为 null 且旧模型已退役(resolve 返回 null)时,同样能用任务来源恢复新建默认。
+    m1.patchVendorPrefs('pi', { model: 'auto/gemini-3.8-flash', providerId: null });
     expect(
       m1.patchVendorPrefsFromTaskModelSwitch(
-        'cc',
-        { model: 'anthropic/claude-opus-5-5', providerId: 'xd' },
+        'pi',
+        { model: 'z-ai/glm-5.3-flash', providerId: 'xd' },
         'xd',
         () => null,
+        { selectVendor: true },
       ),
-    ).toBe(false);
-    expect(m1.patchVendorPrefsFromTaskModelSwitch('cc', { model: 'x', providerId: 'xd' }, 'xd')).toBe(
-      false,
-    );
-    expect(m1.getDraft().lastByVendor.cc).toMatchObject({ model: 'claude-opus-5-5', providerId: null });
+    ).toBe(true);
+    expect(m1.getDraft().vendor).toBe('pi');
+    expect(m1.getDraft().lastByVendor.pi).toMatchObject({
+      model: 'z-ai/glm-5.3-flash',
+      providerId: 'xd',
+    });
   });
 
-  it('patchVendorPrefsFromTaskModelSwitch:先吸收另一窗口刚保存的默认再比较来源', async () => {
+  it('patchVendorPrefsFromTaskModelSwitch:先吸收另一窗口刚保存的其它引擎默认再写入当前选择', async () => {
     const m1 = await loadModule();
     m1.patchVendorPrefs('cc', { model: 'claude-opus-5-5', providerId: 'xd' });
-    // 另一窗口把新建默认改成 anthropic，本窗口的 storage 事件还没送达。
+    // 另一窗口把 codex 默认改成 openai，本窗口的 storage 事件还没送达。
     const stored = JSON.parse(memStorage.getItem([...(memStorage as any).store.keys()][0]) as string);
-    stored.lastByVendor.cc = { ...stored.lastByVendor.cc, model: 'claude-opus-5-5', providerId: 'anthropic' };
-    stored.modelChosenByVendor = { cc: true };
+    stored.lastByVendor.codex = { ...stored.lastByVendor.codex, model: 'gpt-6.2-sol', providerId: 'openai' };
+    stored.modelChosenByVendor = { cc: true, codex: true };
     stored.defaultTupleCustomized = true;
     stored.defaultTupleSelectionCustomized = true;
     memStorage.setItem([...(memStorage as any).store.keys()][0], JSON.stringify(stored));
@@ -1135,8 +1168,15 @@ describe('newMakerDraft store', () => {
       'xd',
     );
 
-    expect(written).toBe(false);
-    expect(m1.getDraft().lastByVendor.cc.providerId).toBe('anthropic');
+    expect(written).toBe(true);
+    expect(m1.getDraft().lastByVendor.codex).toMatchObject({
+      model: 'gpt-6.2-sol',
+      providerId: 'openai',
+    });
+    expect(m1.getDraft().lastByVendor.cc).toMatchObject({
+      model: 'anthropic/claude-sonnet-5-5',
+      providerId: 'xd',
+    });
   });
 
   it('patchVendorPrefsPreservingModelChoice:只改思考档不打显式选择标记', async () => {

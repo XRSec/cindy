@@ -41,7 +41,14 @@ import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { setVoiceTaskDispatch, setVoiceCallMemoryReader } from '../voice-conversation/taskBridge.js';
-import { buildBotMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
+import {
+  buildBotMemoryScopeKey,
+  buildGroupMemoryScopeKey,
+  MemoryError,
+  memoryScopeDirName,
+  resolveMemoryScopeKey,
+  SessionCreationCleanupPendingError,
+} from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
@@ -364,7 +371,7 @@ import {
 import { touchRecentWorkdir } from '../localDb/ipc/recentWorkdirs.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from './remoteSessionCreation.js';
 import { projectForNewTask, registeredTaskProject, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
-import { teammateWorkspaceDir } from './botProjectMemory.js';
+import { groupMemoryStorageDir, teammateProjectMemoryStorageDir, teammateWorkspaceDir } from './botProjectMemory.js';
 import { resolveSessionProject, listProjects } from '../mcp-integrations/projectManagement.js';
 import { isRetainableProjectSession } from '../../shared/sessionSource.js';
 import { initializePluginOauthCards } from '../plugin-oauth/cards.js';
@@ -774,6 +781,12 @@ import { createBotGroupChatService, settleBotGroupLaneTerminal, type BotGroupCha
 import { formatTaskTopicTitle, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from './botGroupRuntimeFailure.js';
 import { isRetiredGroupWelcomeInput, withChatServer } from './chatServer.js';
+import { groupTaskBlackboardStore } from './group-orchestrator/blackboardStore.js';
+import { registerGroupOrchestratorIpc } from './group-orchestrator/ipcHandlers.js';
+import {
+  groupOrchestratorHook,
+  releaseGroupTaskThreadLanes,
+} from './group-orchestrator/chatServerHook.js';
 import { withBotGroupUiMock } from './botGroupUiMock.js';
 import { createSqliteChatHistoryStore } from './chatHistoryStore.js';
 import { showDesktopChatMessage, getDesktopNotificationsEnabled } from '../notificationService.js';
@@ -14437,6 +14450,60 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.BOT_GROUP_PLAN_START, async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
     return botGroupChatServiceHolder ? botGroupChatServiceHolder.startPlan(input) : botGroupNotReady;
+  });
+  const resolveGroupOwnerRoot = () => {
+    try {
+      return ownerScopedUserDataPath();
+    } catch {
+      return '';
+    }
+  };
+  groupTaskBlackboardStore.setOwnerRootResolver(resolveGroupOwnerRoot);
+  const releaseGroupLanes = async ({
+    groupId,
+    threadRootId,
+  }: {
+    groupId: string;
+    threadRootId?: string | null;
+  }) => {
+    const db = tryGetDbClient();
+    if (!db) return [];
+    const now = Date.now();
+    return releaseGroupTaskThreadLanes({
+      groupId,
+      threadRootId,
+      listGroupLinks: async () =>
+        db.drizzle
+          .select({
+            sessionId: botSessionLinks.sessionId,
+            routeKey: botSessionLinks.routeKey,
+          })
+          .from(botSessionLinks)
+          .where(and(eq(botSessionLinks.role, 'group'), isNull(botSessionLinks.archivedAt))),
+      archiveSessionIds: async (sessionIds) => {
+        if (sessionIds.length === 0) return;
+        await db.drizzle
+          .update(botSessionLinks)
+          .set({ archivedAt: now })
+          .where(and(inArray(botSessionLinks.sessionId, sessionIds), isNull(botSessionLinks.archivedAt)));
+        await db.drizzle
+          .update(sessions)
+          .set({ status: 'archived', updatedAt: now })
+          .where(and(inArray(sessions.id, sessionIds), eq(sessions.status, 'active')));
+        for (const sid of sessionIds) {
+          broadcastSessionPatched(sid, { status: 'archived' });
+        }
+      },
+      closeSession: (sessionId) => maker.closeSession(sessionId),
+    });
+  };
+  groupOrchestratorHook.setThreadLaneReleaser(releaseGroupLanes);
+  registerGroupOrchestratorIpc({
+    getChatService: () => botGroupChatServiceHolder,
+    broadcastChanged: (payload) => {
+      broadcastToAllWindows(MAKER_PUSH.GROUP_ORCHESTRATOR_CHANGED, payload);
+    },
+    releaseGroupLanes,
   });
   const currentCompanionHomes = () => { settleCompanionOwner(); return companionHomes; };
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_STATE, async (event) => {

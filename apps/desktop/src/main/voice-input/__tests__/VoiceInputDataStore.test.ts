@@ -77,6 +77,46 @@ describe('VoiceInputDataStore persistence', () => {
     expect(companionVoicePreference(reset, 'companion').sentencePlayback).toBe(true);
   });
 
+  it.each(['win32', 'darwin'] as const)(
+    'returns isolated live shortcut snapshots and reflects clearing the binding on %s',
+    (platform) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      const store = new VoiceInputDataStore();
+      const shortcut = {
+        trigger: 'keyboard' as const,
+        code: 'KeyK',
+        key: 'k',
+        modifiers: { meta: false, ctrl: true, alt: false, shift: false, fn: false },
+      };
+      store.updateSettings({ shortcut });
+      const snapshot = store.getShortcut();
+      expect(snapshot).toEqual(shortcut);
+      snapshot!.code = 'KeyJ';
+      snapshot!.modifiers.ctrl = false;
+      expect(store.getShortcut()).toEqual(shortcut);
+      store.updateSettings({ shortcut: null });
+      expect(store.getShortcut()).toBeNull();
+    },
+  );
+
+  it('keeps shortcuts disabled on Linux when a keyboard binding is supplied', () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    const store = new VoiceInputDataStore();
+    expect(store.getShortcut()).toBeNull();
+
+    const settings = store.updateSettings({
+      shortcut: {
+        trigger: 'keyboard',
+        code: 'KeyK',
+        key: 'k',
+        modifiers: { meta: false, ctrl: true, alt: false, shift: false, fn: false },
+      },
+    });
+    expect(settings.shortcut).toBeNull();
+    expect(store.getShortcut()).toBeNull();
+    expect(new VoiceInputDataStore().getShortcut()).toBeNull();
+  });
+
   it('关闭同步开关也会立刻广播,让在线手机清掉旧词典', () => {
     const store = new VoiceInputDataStore();
     const listener = vi.fn();

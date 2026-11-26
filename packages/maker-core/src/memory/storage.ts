@@ -151,9 +151,64 @@ export function parseBotMemoryScopeKey(scopeKey: string): string | null {
   }
 }
 
+/**
+ * Cindy Bot Group 的记忆作用域。
+ *
+ * 群聊记忆按 groupId 隔离，与绑定的工作目录（projectDir）解耦，避免多个群绑定同一项目时互相串扰，
+ * 也支持未绑定工作目录的群聊独立读写记忆。
+ */
+export function buildGroupMemoryScopeKey(groupId: string): string {
+  if (!groupId.trim()) throw new Error('buildGroupMemoryScopeKey: groupId required');
+  return `group:${encodeURIComponent(groupId.trim())}`;
+}
+
+/**
+ * Cindy Bot Group 内单个伙伴的专属记忆作用域（方案一：每人独立群记忆目录）。
+ */
+export function buildGroupBotMemoryScopeKey(groupId: string, botId: string): string {
+  if (!groupId.trim()) throw new Error('buildGroupBotMemoryScopeKey: groupId required');
+  if (!botId.trim()) throw new Error('buildGroupBotMemoryScopeKey: botId required');
+  return `group:${encodeURIComponent(groupId.trim())}:bot:${encodeURIComponent(botId.trim())}`;
+}
+
+/**
+ * 解析 `group:<groupId>:bot:<botId>`，不匹配时返回 null。
+ */
+export function parseGroupBotMemoryScopeKey(
+  scopeKey: string,
+): { groupId: string; botId: string } | null {
+  const match = /^group:([^:]+):bot:([^:]+)$/.exec(scopeKey);
+  if (!match) return null;
+  try {
+    const groupId = decodeURIComponent(match[1]!).trim();
+    const botId = decodeURIComponent(match[2]!).trim();
+    if (!groupId || !botId) return null;
+    return { groupId, botId };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reverse a Group memory scope without teaching the generic memory manager about
+ * Desktop's bot-groups layout. Invalid/non-Group keys (or per-bot keys) return null.
+ */
+export function parseGroupMemoryScopeKey(scopeKey: string): string | null {
+  if (!scopeKey.startsWith('group:')) return null;
+  const encoded = scopeKey.slice('group:'.length);
+  if (!encoded || encoded.includes(':')) return null;
+  try {
+    const groupId = decodeURIComponent(encoded).trim();
+    return groupId || null;
+  } catch {
+    return null;
+  }
+}
+
 /** buildMemoryScopeKey 的远端键前缀。本地键恒为绝对路径, 不会以它开头。 */
 export const SSH_SCOPE_KEY_PREFIX = 'ssh:';
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
+const GROUP_SCOPE_KEY_PREFIX = 'group:';
 
 /**
  * scope key → 落盘目录名。本地键沿用 sanitizeWorkdir(既有目录不迁移);远端
@@ -169,6 +224,11 @@ export function memoryScopeDirName(scopeKey: string): string {
     const botSegment = scopeKey.slice(BOT_SCOPE_KEY_PREFIX.length);
     const digest = createHash('sha256').update(scopeKey, 'utf8').digest('hex').slice(0, 16);
     return `bot-${sanitizeWorkdir(botSegment).slice(0, 24)}-${digest}`;
+  }
+  if (scopeKey.startsWith(GROUP_SCOPE_KEY_PREFIX)) {
+    const groupSegment = scopeKey.slice(GROUP_SCOPE_KEY_PREFIX.length);
+    const digest = createHash('sha256').update(scopeKey, 'utf8').digest('hex').slice(0, 16);
+    return `group-${sanitizeWorkdir(groupSegment).slice(0, 24)}-${digest}`;
   }
   if (!scopeKey.startsWith(SSH_SCOPE_KEY_PREFIX)) return sanitizeWorkdir(scopeKey);
   const hostSegment = scopeKey.slice(SSH_SCOPE_KEY_PREFIX.length).split(':', 1)[0] ?? '';

@@ -145,7 +145,9 @@ import {
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
 import { patchDraft as patchNewMakerDraft } from '@/state/newMakerDraft';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { consumePendingProjectFocus, usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { clearQuickSwitcherFocus, useQuickSwitcherFocus } from '@/state/quickSwitcherFocus';
 import {
   requestConversationSearch,
   useConversationSearchRequest,
@@ -157,6 +159,7 @@ import { emitRefresh, onPatch } from '@/lib/sessionsBus';
 import { useProjectGroups } from './hooks/useProjectGroups';
 import { useProjectAliases } from './hooks/useProjectAliases';
 import { useCollapsedProjects } from './hooks/useCollapsedProjects';
+import { useQuickSwitcherProjectReveal } from './hooks/useQuickSwitcherProjectReveal';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
@@ -452,10 +455,93 @@ export function CCAgentSidebarUpper() {
   const hiddenProjects = useHiddenProjects();
   const { hiddenProjectKeys, initialSnapshot: sidebarSettingsSnapshot } = hiddenProjects;
   const creatorOptions = useTaskCreatorOptions();
-  const filter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot, creatorOptions);
+  const savedFilter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot, creatorOptions);
+  const quickFocus = useQuickSwitcherFocus();
+  const filter = useMemo<ReturnType<typeof useSidebarFilter>>(
+    () =>
+      quickFocus
+        ? {
+            ...savedFilter,
+            status: 'all',
+            projects: 'all',
+            projectsAsSet: null,
+            vendor: 'all',
+            creators: 'all',
+            hideAutomations: false,
+            lastActivity: 'all',
+            groupBy: 'project',
+            isFilterActive: false,
+            isSessionContentFiltered: false,
+            // A temporary projection must not garbage-collect the saved filter universe.
+            gc: () => {},
+            setStatus: (value) => {
+              clearQuickSwitcherFocus();
+              savedFilter.setStatus(value);
+            },
+            toggleProject: (value) => {
+              clearQuickSwitcherFocus();
+              savedFilter.toggleProject(value);
+            },
+            setProjectsAll: () => {
+              clearQuickSwitcherFocus();
+              savedFilter.setProjectsAll();
+            },
+            setVendor: (value) => {
+              clearQuickSwitcherFocus();
+              savedFilter.setVendor(value);
+            },
+            setHideAutomations: (value) => {
+              clearQuickSwitcherFocus();
+              savedFilter.setHideAutomations(value);
+            },
+            toggleCreator: (value) => {
+              clearQuickSwitcherFocus();
+              savedFilter.toggleCreator(value);
+            },
+            setCreatorsAll: () => {
+              clearQuickSwitcherFocus();
+              savedFilter.setCreatorsAll();
+            },
+            setCreatorsNone: () => {
+              clearQuickSwitcherFocus();
+              savedFilter.setCreatorsNone();
+            },
+            setLastActivity: (value) => {
+              clearQuickSwitcherFocus();
+              savedFilter.setLastActivity(value);
+            },
+            setGroupBy: (value) => {
+              clearQuickSwitcherFocus();
+              savedFilter.setGroupBy(value);
+            },
+            resetContentFilters: () => {
+              clearQuickSwitcherFocus();
+              savedFilter.resetContentFilters();
+            },
+          }
+        : savedFilter,
+    [savedFilter, quickFocus],
+  );
   const { mode: taskListMode } = useTaskListMode();
   const includeArchived = filter.status;
-  const sessionsHook = useCCSessions({ includeArchived });
+  const storedSessionsHook = useCCSessions({ includeArchived });
+  const focusedSessions = useMemo(() => {
+    const target = quickFocus?.session;
+    if (
+      !target ||
+      target.deviceLinkDeviceId ||
+      storedSessionsHook.sessions.some((s) => s.id === target.id)
+    )
+      return storedSessionsHook.sessions;
+    return [...storedSessionsHook.sessions, target];
+  }, [storedSessionsHook.sessions, quickFocus]);
+  const sessionsHook = {
+    ...storedSessionsHook,
+    sessions: focusedSessions,
+    effectiveIncludeArchived: quickFocus
+      ? ('all' as const)
+      : storedSessionsHook.effectiveIncludeArchived,
+  };
   const allSessionsForAttentionRaw = useCCSessionsAllStatuses();
   const allSessionsForAttention = useMemo(
     () => CINDY_MAKE_ENABLED
@@ -943,6 +1029,7 @@ function ExpandedView({
   persistentLocalProjects,
 }: ExpandedProps) {
   const { t, i18n } = useTranslation();
+  const quickFocus = useQuickSwitcherFocus();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
   const sessions = useMemo(
@@ -1673,7 +1760,8 @@ function ExpandedView({
 
   /* ---- Grouping & collapse ---- */
   const { mode: taskListMode } = useTaskListMode();
-  const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
+  const pinnedSourceSessions =
+    !quickFocus && taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   const allGroups = useProjectGroups(
     pinnedSourceSessions,
     projectAliases.aliases,
@@ -1686,7 +1774,7 @@ function ExpandedView({
   // Project pinning is independent from conversation pinning. This catalogue
   // keeps pinned conversations inside their project solely for project identity
   // and project-level actions; the normal project tree above remains deduped.
-  const allProjectGroups = useProjectGroups(
+  const groupedAllProjectGroups = useProjectGroups(
     pinnedSourceSessions,
     projectAliases.aliases,
     true,
@@ -1709,7 +1797,7 @@ function ExpandedView({
   );
   // 普通项目目录也需要保留「所有会话都已单独置顶」的项目身份，供用户继续
   // 从 ProjectNode 菜单置顶整个项目；实际项目子行在渲染前仍会排除已置顶会话。
-  const groupsWithPinnedProjects = useProjectGroups(
+  const groupedWithPinnedProjects = useProjectGroups(
     activityFilteredSessions,
     projectAliases.aliases,
     true,
@@ -1717,10 +1805,25 @@ function ExpandedView({
     localPlatform,
     activityFilteredSessions === sidebarSessions &&
       activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects
-      ? allProjectGroups
+      ? groupedAllProjectGroups
       : undefined,
     projectAliasMembers,
   );
+  const groupsWithPinnedProjects = useMemo(() => {
+    const project = quickFocus?.project;
+    if (
+      !project ||
+      project.sessions.length > 0 ||
+      isProjectHidden(project.projectKey, hiddenProjectKeys, localPlatform) ||
+      groupedWithPinnedProjects.projects.some((p) => p.projectKey === project.projectKey)
+    )
+      return groupedWithPinnedProjects;
+    return {
+      ...groupedWithPinnedProjects,
+      projects: [...groupedWithPinnedProjects.projects, project],
+    };
+  }, [groupedWithPinnedProjects, quickFocus, hiddenProjectKeys, localPlatform]);
+  const allProjectGroups = quickFocus ? groupsWithPinnedProjects : groupedAllProjectGroups;
   const activeWorkingDirs = useMemo(
     () => allProjectGroups.projects.map((p) => p.projectKey),
     [allProjectGroups.projects],
@@ -1730,6 +1833,7 @@ function ExpandedView({
     sidebarSettingsSnapshot.dataOwnerId,
     localPlatform,
   );
+  const projectReveal = useQuickSwitcherProjectReveal(collapse, activeWorkingDirs);
 
   // 项目过滤 GC 的「宇宙」用**全量**(不按机器过滤)项目键 —— 否则在某机器作用域下 remount,
   // gcProjectsAgainstActive 会把其它机器的项目从已保存的项目过滤里误删(它们只是被切换栏隐藏、
@@ -1759,7 +1863,29 @@ function ExpandedView({
 
   // 内联会话搜索:输入行在 SidebarTopNav 末行,状态经 ConversationSearchProvider 共享;
   // query 非空时同一份顶部导航 sticky 钉住,结果替换下方列表,不再用 overlay 盖输入框。
-  const { search, openSignal } = useConversationSearchContext();
+  const { search: sidebarSearch, openSignal } = useConversationSearchContext();
+  const revealSearch = useRef({
+    nonce: quickFocus?.nonce,
+    query: sidebarSearch.query,
+    openSignal,
+  });
+  useEffect(() => {
+    const previous = revealSearch.current;
+    if (
+      quickFocus &&
+      previous.nonce === quickFocus.nonce &&
+      (previous.query !== sidebarSearch.query || previous.openSignal !== openSignal)
+    )
+      clearQuickSwitcherFocus();
+    revealSearch.current = {
+      nonce: quickFocus?.nonce,
+      query: sidebarSearch.query,
+      openSignal,
+    };
+  }, [quickFocus, sidebarSearch.query, openSignal]);
+  // Preserve the independent search query/lock; only its result overlay yields
+  // while a quick-switch destination is being revealed.
+  const search = quickFocus ? { ...sidebarSearch, trimmed: '' } : sidebarSearch;
   // 伙伴 / 群聊并入侧栏总搜索,命中排在会话结果之前。
   const teammateMatches = useTeammateSearchMatches(search.trimmed, search.lockedSessionGroupName);
   const gcProjectKeys = useMemo(
@@ -2152,6 +2278,7 @@ function ExpandedView({
         : project.sessions;
       if (
         matchingSessions.length === 0 &&
+        project.projectKey !== quickFocus?.project?.projectKey &&
         (!project.isPersistentLocal ||
           (vendorPredicate && !persistentProjectMatchesVendor(project, filter.vendor)))
       )
@@ -2176,6 +2303,7 @@ function ExpandedView({
     filter.vendor,
     hostProjectSort,
     projectPriorityContext,
+    quickFocus,
   ]);
 
   const inboxSessions = useMemo(() => {
@@ -2294,8 +2422,9 @@ function ExpandedView({
     visibleUnclassified.length > 0 ||
     visibleProjectsWithVendor.length > 0 ||
     visibleDialogues.length > 0;
-  const hasVisibleSidebarContent = visiblePinnedEntries.length > 0
-    || (taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
+  const hasVisibleSidebarContent =
+    visiblePinnedEntries.length > 0 ||
+    (!quickFocus && taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
 
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
   const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
@@ -2855,6 +2984,15 @@ function ExpandedView({
         deviceLinkDeviceId: project.deviceLinkDeviceId ?? null,
         deviceLinkDeviceName: project.deviceLinkDeviceName ?? null,
       });
+      rememberCreatedTaskWorkspace(
+        getDataOwnerGeneration().dataOwnerId ?? sidebarSettingsSnapshot.dataOwnerId,
+        {
+          deviceId: project.deviceLinkDeviceId ?? null,
+          deviceName: project.deviceLinkDeviceName ?? null,
+          remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
+          workingDir: project.workingDir,
+        },
+      );
       navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
     },
     [handleClearSelection, navigate, t],
@@ -3864,9 +4002,9 @@ function ExpandedView({
                       displaySessions={displaySessions}
                       sessionVariant={sessionVariant}
                       statusFilter={filter.status}
-                      isCollapsed={collapse.collapsed.has(project.projectKey)}
+                      isCollapsed={projectReveal.collapsed.has(project.projectKey)}
                       collapsedAttentionTone={
-                        collapse.collapsed.has(project.projectKey)
+                        projectReveal.collapsed.has(project.projectKey)
                           ? collapsedAttentionToneFor(displaySessions ?? project.sessions)
                           : null
                       }
@@ -3880,7 +4018,7 @@ function ExpandedView({
                       scheduleSessionIndex={automationGroupingIndex}
                       selectedSessionIds={selectedSessionIds}
                       disableSessionCollapse={false}
-                      onToggle={collapse.toggle}
+                      onToggle={projectReveal.toggle}
                       onSettings={setSettingsProject}
                       onRenameProject={handleProjectAliasChange}
                       onSessionClick={handleSessionClick}
@@ -3925,8 +4063,8 @@ function ExpandedView({
                   dialogueCount={dialogueFilterCount}
                   allProjectKeysForOrder={gcProjectKeys}
                   filter={filter}
-                  collapsed={collapse.collapsed}
-                  isAllCollapsed={collapse.isAllCollapsed}
+                  collapsed={projectReveal.collapsed}
+                  isAllCollapsed={projectReveal.isAllCollapsed}
                   activeSessionId={activeSessionId}
                   viewedSessionId={viewedSessionId}
                   priorityContext={projectPriorityContext}
@@ -3943,11 +4081,11 @@ function ExpandedView({
                   onMoveSession={handleMoveSession}
                   projectOptions={projectPickerOptions}
                   onScheduleAction={handleScheduleAction}
-                  onToggleProject={collapse.toggle}
+                  onToggleProject={projectReveal.toggle}
                   onSettings={setSettingsProject}
                   onRenameProject={handleProjectAliasChange}
-                  onCollapseAll={collapse.collapseAll}
-                  onExpandAll={collapse.expandAll}
+                  onCollapseAll={projectReveal.collapseAll}
+                  onExpandAll={projectReveal.expandAll}
                   onCreateProject={handleCreateProject}
                   onCreateInProject={handleCreateInProject}
                   onOpenConversationSearch={handleOpenConversationSearch}

@@ -4,6 +4,7 @@ import {
   createdPathsFromDescriptor,
   describeToolUse,
   humanizeToolToken,
+  normalizeAntigravityToolName,
   parseToolName,
   sourcePathCandidatesFromDescriptor,
   piEditReplacements,
@@ -582,5 +583,183 @@ describe('中间件不算成品(素材候选)', () => {
   it('不产出文件的调用没有素材候选(读类工具不该反杀任何东西)', () => {
     const d = describeToolUse('mcp__cindy_docs__read_sheet', { path: 'data.xlsx' });
     expect(sourcePathCandidatesFromDescriptor(d)).toEqual([]);
+  });
+});
+
+describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () => {
+  it('unwraps Run <tool> and default_api:<tool> while preserving human command phrases', () => {
+    expect(normalizeAntigravityToolName('Run invoke_subagent')).toBe('invoke_subagent');
+    expect(normalizeAntigravityToolName('Run define_subagent')).toBe('define_subagent');
+    expect(normalizeAntigravityToolName('Run update_steps')).toBe('update_steps');
+    expect(normalizeAntigravityToolName('Run schedule')).toBe('schedule');
+    expect(normalizeAntigravityToolName('default_api:read_file')).toBe('read_file');
+    expect(normalizeAntigravityToolName('Run default_api:run_command')).toBe('run_command');
+    // Generic human ACP titles must not be stripped.
+    expect(normalizeAntigravityToolName('Run npm test')).toBe('Run npm test');
+    expect(normalizeAntigravityToolName('Run command')).toBe('Run command');
+  });
+
+  it('maps Antigravity run_command with PascalCase CommandLine / toolSummary / Cwd', () => {
+    expect(
+      describeToolUse('Run run_command', {
+        CommandLine: 'pnpm test:unit',
+        toolSummary: 'Unit test execution',
+        Cwd: '/workspace',
+      }),
+    ).toEqual({
+      kind: 'command',
+      toolName: 'run_command',
+      description: 'Unit test execution',
+      command: 'pnpm test:unit',
+      cwd: '/workspace',
+    });
+
+    expect(describeToolUse('default_api:run_command', { CommandLine: 'git status' })).toEqual({
+      kind: 'command',
+      toolName: 'run_command',
+      command: 'git status',
+      intent: { action: 'gitStatus' },
+    });
+  });
+
+  it('maps Antigravity file, search, web, and update_steps tools with PascalCase inputs', () => {
+    expect(describeToolUse('Run read_file', { Path: '/repo/src/index.ts' })).toEqual({
+      kind: 'file',
+      toolName: 'read_file',
+      action: 'read',
+      filePath: '/repo/src/index.ts',
+      fileName: 'index.ts',
+    });
+    const writeDesc = describeToolUse('default_api:write_file', { Path: '/repo/out.md', Content: '# Hi' });
+    expect(writeDesc).toEqual({
+      kind: 'file',
+      toolName: 'write_file',
+      action: 'create',
+      filePath: '/repo/out.md',
+      fileName: 'out.md',
+    });
+    expect(createdPathsFromDescriptor(writeDesc)).toEqual(['/repo/out.md']);
+
+    expect(describeToolUse('edit_file', { Path: '/repo/a.ts', Target: 'a', Replacement: 'b' })).toEqual({
+      kind: 'file',
+      toolName: 'edit_file',
+      action: 'edit',
+      filePath: '/repo/a.ts',
+      fileName: 'a.ts',
+    });
+
+    expect(
+      describeToolUse('Run grep_search', {
+        Query: 'AgentTaskUpdate',
+        SearchPath: 'packages/maker-shared',
+        Includes: ['*.ts', '*.tsx'],
+      }),
+    ).toEqual({
+      kind: 'search',
+      toolName: 'grep_search',
+      mode: 'grep',
+      pattern: 'AgentTaskUpdate',
+      path: 'packages/maker-shared',
+      glob: '*.ts, *.tsx',
+    });
+
+    expect(
+      describeToolUse('find_by_name', { Pattern: '*.test.ts', SearchDirectory: 'src' }),
+    ).toEqual({
+      kind: 'search',
+      toolName: 'find_by_name',
+      mode: 'glob',
+      pattern: '*.test.ts',
+      path: 'src',
+    });
+
+    expect(describeToolUse('search_web', { Query: 'vitest fake timers' })).toEqual({
+      kind: 'web',
+      toolName: 'search_web',
+      mode: 'search',
+      target: 'vitest fake timers',
+    });
+    expect(describeToolUse('read_url_content', { Url: 'https://example.com/docs' })).toEqual({
+      kind: 'web',
+      toolName: 'read_url_content',
+      mode: 'fetch',
+      target: 'https://example.com/docs',
+    });
+
+    expect(
+      describeToolUse('Run update_steps', {
+        steps: [
+          { title: 'Inspect files', status: 'done' },
+          { title: 'Write tests', status: 'in_progress' },
+        ],
+      }),
+    ).toEqual({ kind: 'todo', toolName: 'update_steps' });
+  });
+
+  it('maps invoke_subagent to task and collaboration/task-management tools to clean collab descriptors', () => {
+    expect(
+      describeToolUse('Run invoke_subagent', {
+        Role: 'researcher',
+        Prompt: 'Audit background shell handling',
+      }),
+    ).toEqual({
+      kind: 'task',
+      toolName: 'invoke_subagent',
+      description: 'Audit background shell handling',
+      subagentType: 'researcher',
+    });
+
+    expect(
+      describeToolUse('Run define_subagent', {
+        Name: 'code-reviewer',
+        Description: 'Review TypeScript changes',
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'define_subagent',
+      tool: 'define_subagent',
+      toolLabel: 'define subagent · code-reviewer',
+      detail: 'Review TypeScript changes',
+    });
+
+    expect(
+      describeToolUse('manage_subagents', { Action: 'kill', Name: 'code-reviewer' }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'manage_subagents',
+      tool: 'manage_subagents',
+      toolLabel: 'manage subagents · kill · code-reviewer',
+      detail: 'code-reviewer',
+    });
+
+    expect(
+      describeToolUse('send_message', { Recipient: 'peer-agent', Message: 'All tests green' }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'send_message',
+      tool: 'send_message',
+      toolLabel: 'send message · peer-agent',
+      detail: 'All tests green',
+    });
+
+    expect(
+      describeToolUse('manage_task', { Action: 'kill', TaskId: 'conv-1/task-9' }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'manage_task',
+      tool: 'manage_task',
+      toolLabel: 'manage task · kill',
+      detail: 'conv-1/task-9',
+    });
+
+    expect(
+      describeToolUse('Run schedule', { DurationSeconds: 30, Prompt: 'Check build status' }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'schedule',
+      tool: 'schedule',
+      toolLabel: 'schedule · 30s',
+      detail: 'Check build status',
+    });
   });
 });

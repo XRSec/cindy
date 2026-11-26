@@ -169,7 +169,7 @@ export class AcpSubscriptionSession {
     this.readTier(reply);
     this.authenticated = true;
   }
-  async open(input: { resumeId?: string; mcpServers?: AcpRecord[]; mode?: string; cachedAuthentication?: boolean } = {}): Promise<string> {
+  async open(input: { resumeId?: string; probeSessionId?: string; mcpServers?: AcpRecord[]; mode?: string; cachedAuthentication?: boolean } = {}): Promise<string> {
     if ((!this.authenticated && !input.cachedAuthentication) || this.sessionId) throw new AcpError(-32000);
     await this.options.assertSubscriptionOnly();
     const params: AcpRecord = { cwd: this.options.cwd, mcpServers: input.mcpServers ?? [] };
@@ -177,23 +177,44 @@ export class AcpSubscriptionSession {
       if (record(record(record(this.capabilities._meta).antigravity).systemPrompt).append !== true) throw new AcpError(-32601);
       params._meta = { antigravity: { systemPrompt: { append: this.options.systemPrompt } } };
     }
-    let reply: AcpRecord;
+    let reply: AcpRecord | undefined;
+    let openedSessionId: string | undefined;
+    const canResume = Boolean(record(this.capabilities.sessionCapabilities).resume);
     if (input.resumeId) {
       if (this.capabilities.loadSession !== true) throw new AcpError(-32601);
       this.sessionId = input.resumeId;
       try {
         reply = await this.client.request(
-          record(this.capabilities.sessionCapabilities).resume ? 'session/resume' : 'session/load',
+          canResume ? 'session/resume' : 'session/load',
           { ...params, sessionId: input.resumeId },
           { idleTimeoutMs: 30_000, maxTimeoutMs: 5 * 60_000 },
         );
+        openedSessionId = input.resumeId;
       }
       catch (error) { this.sessionId = undefined; throw error; }
     } else {
-      reply = await this.client.request('session/new', params);
-      if (typeof reply.sessionId !== 'string' || !reply.sessionId || reply.sessionId.length > 4096 || /[\r\n\0]/.test(reply.sessionId)) throw new AcpError(-32600);
-      this.sessionId = reply.sessionId;
+      if (input.probeSessionId && canResume) {
+        this.sessionId = input.probeSessionId;
+        try {
+          reply = await this.client.request(
+            'session/resume',
+            { ...params, sessionId: input.probeSessionId },
+            { idleTimeoutMs: 30_000, maxTimeoutMs: 5 * 60_000 },
+          );
+          openedSessionId = input.probeSessionId;
+        } catch {
+          this.sessionId = undefined;
+          reply = undefined;
+        }
+      }
+      if (!reply) {
+        reply = await this.client.request('session/new', params);
+        if (typeof reply.sessionId !== 'string' || !reply.sessionId || reply.sessionId.length > 4096 || /[\r\n\0]/.test(reply.sessionId)) throw new AcpError(-32600);
+        openedSessionId = reply.sessionId;
+        this.sessionId = openedSessionId;
+      }
     }
+    if (!openedSessionId) throw new AcpError(-32600);
     this.readTier(reply);
     // session/new itself enforces the server's cached credentials. This path is
     // discovery only and never invokes authenticate or starts an OAuth browser flow.
@@ -209,7 +230,7 @@ export class AcpSubscriptionSession {
     this.currentMode = input.mode ?? 'default';
     this.ready = true;
     for (const pending of this.pendingUpdates.splice(0)) if (pending.sessionId === this.sessionId) this.receiveUpdate(pending.update);
-    return this.sessionId;
+    return openedSessionId;
   }
   async setMode(modeId: string): Promise<void> {
     if (!this.sessionId || !this.ready || this.busy) throw new AcpError(-32000);

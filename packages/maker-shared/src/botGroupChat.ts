@@ -696,6 +696,8 @@ export interface BotGroupSummary {
    * for 继续 (§7.4). Kept on this computer like the project folder; absent where unsupported.
    */
   autoContinue?: boolean;
+  /** Server groups: unaddressed messages sent here wake your AI reply buddy instead of the group Cindy. */
+  replyWithMaskCompanion?: boolean;
   lastMessage: BotGroupLastMessage | null;
   /** Latest visible incoming message (Bot or another human), excluding self and runtime activity. Older hosts omit it. */
   lastReplyAt?: number;
@@ -828,6 +830,8 @@ export interface BotGroupUpdateInput {
   repository?: string | null;
   /** Server groups: whether 分工 you start go on by themselves (kept on this computer). */
   autoContinue?: boolean;
+  /** Server groups: whether unaddressed messages sent here wake your AI reply buddy (kept on this computer). */
+  replyWithMaskCompanion?: boolean;
 }
 
 export interface BotGroupSetMembersInput {
@@ -1120,7 +1124,7 @@ export interface ChatInvitePreview {
 export type ChatGroupAction =
   | { type: 'read'; messageId: string; conversationKind?: 'direct' }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
+  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberInvites?: boolean; assistant?: boolean; replyWithMaskCompanion?: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'ban' | 'unban' | 'role'; role?: 'admin' | 'member' }

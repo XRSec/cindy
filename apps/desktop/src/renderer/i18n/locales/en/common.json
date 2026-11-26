@@ -2551,6 +2551,10 @@
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
         "saveFailed": "Could not save the privacy screen setting."
+      },
+      "autoResumeInterrupted": {
+        "label": "Auto-resume interrupted sessions on restart",
+        "hint": "Automatically resume sessions that were interrupted unexpectedly when Cindy restarts, skipping the confirmation dialog. Falls back to manual confirmation after 3 consecutive auto-resumes within 5 minutes. Off by default."
       }
     },
     "agentIsland": {
@@ -7909,6 +7913,10 @@
           "label": "Screenshot",
           "description": "Take a screenshot in any app, then annotate it, pin it to the screen, or send it to {{appName}}"
         },
+        "open-quick-switcher": {
+          "label": "Quick Switch",
+          "description": "Find and open a project or task."
+        },
         "toggle-sidebar": {
           "label": "Toggle sidebar",
           "description": "Collapse or expand the session list sidebar"
@@ -12496,6 +12504,9 @@
           "assistantHint": "Works on the computer of whoever @mentions it.",
           "replyModeAssistant": "Cindy Replies",
           "replyModeAssistantNote": "Group Cindy replies.",
+          "replyModeMaskCompanion": "AI Reply Buddy",
+          "replyModeMaskCompanionNote": "Your buddy chosen in AI reply mode replies.",
+          "replyModeMaskCompanionNamedNote": "AI reply buddy ({{name}}) replies.",
           "work": "Work splits",
           "ownFolder": "Automatic",
           "projectDirHint": "Applies on this computer only.",
@@ -13281,6 +13292,71 @@
       "toggle": "Turn on “{{name}}”",
       "manage": "Manage in Automations",
       "create": "Create in Automations"
+    },
+    "groupTasks": {
+      "lobby": "Lobby",
+      "newTask": "New task",
+      "newTaskMenu": "New isolated task (/new)",
+      "newTaskPlaceholder": "Describe the task goal…",
+      "createSubmit": "Create",
+      "archivedTasks": "Archived",
+      "actions": {
+        "digest": "Digest",
+        "archive": "Archive"
+      },
+      "status": {
+        "clarifying": "Clarifying",
+        "ready_for_dev": "Ready",
+        "in_progress": "In progress",
+        "in_review": "In review",
+        "blocked": "Blocked",
+        "done": "Done",
+        "archived": "Archived"
+      },
+      "blackboard": {
+        "title": "Task blackboard",
+        "toggle": "Blackboard",
+        "close": "Close blackboard",
+        "share": "Share to topic",
+        "reset": "Reset session",
+        "resetSuccess": "Task session reset",
+        "goal": "Goal",
+        "constraints": "Confirmed constraints",
+        "openItems": "Open questions & guesses",
+        "resolveItem": "Mark resolved",
+        "todos": "To-dos",
+        "artifacts": "Artifacts",
+        "relayLog": "Relay log",
+        "empty": "None yet",
+        "loopGuard": "Loop guard {{stall}}/{{max}}"
+      },
+      "errors": {
+        "createFailed": "Failed to create task",
+        "actionFailed": "Action failed"
+      },
+      "topology": {
+        "title": "Multi-buddy task orchestration",
+        "caption": "Isolate each task in its own thread with a shared project blackboard and role boundaries.",
+        "requiresProjectDir": "Select a project folder above to enable multi-buddy task orchestration.",
+        "enable": "Enable task orchestration",
+        "enableHint": "Route /new tasks into isolated threads with a shared blackboard.",
+        "autoHandoff": "Auto handoff",
+        "autoHandoffHint": "Automatically mention the next buddy when a turn specifies nextHandoffBotId.",
+        "autoConsolidate": "Auto digest on completion",
+        "autoConsolidateHint": "Save task digest to project memory when a task finishes.",
+        "maxStallCount": "Stall limit",
+        "maxStallCountHint": "Pause automatic handoff after this many turns without progress.",
+        "memberRoleHint": "Assigned role in task orchestration",
+        "roleLabel": "role",
+        "saveFailed": "Failed to save orchestration settings",
+        "roles": {
+          "primary": "Primary (full workspace)",
+          "clarifier": "Clarifier (read-only)",
+          "reviewer": "Reviewer (read-only)",
+          "specialist": "Specialist (read-only)",
+          "docMaintainer": "Doc maintainer (docs only)"
+        }
+      }
     }
   },
   "common": {
@@ -15861,7 +15937,9 @@
       "continueNone": "Resume",
       "later": "Not now",
       "continueFailed_one": "{{count}} session couldn't resume. Open it to try again.",
-      "continueFailed_other": "{{count}} sessions couldn't resume. Open them to try again."
+      "continueFailed_other": "{{count}} sessions couldn't resume. Open them to try again.",
+      "autoResumed_one": "Automatically resumed {{count}} interrupted session",
+      "autoResumed_other": "Automatically resumed {{count}} interrupted sessions"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "The model list could not be confirmed. Your selected model has been kept. Refresh the model list and try again.",
@@ -16882,6 +16960,24 @@
       "shrinkWarning": "{{used}} already in use — a smaller window compacts or rolls over first.",
       "saveFailed": "Failed to save the context window tier"
     },
+    "quickSwitcher": {
+      "title": "Switch Project or Task",
+      "placeholder": "Search projects, task titles, or messages…",
+      "hint": "Type a project name, task title, or message text to switch.",
+      "loading": "Reading task titles…",
+      "noResults": "No matches. Try a different name.",
+      "incomplete": "Some directories are unavailable or incomplete. Reconnect or update the source device, then reopen search.",
+      "unavailable": "This target is no longer available. Refresh search and check access to its device or directory.",
+      "refine": "Showing 24 matches. Keep typing to narrow the results.",
+      "keys": "↑ ↓ Select · Enter Open · Esc Close",
+      "project": "Project",
+      "session": "Task",
+      "cancel": "Cancel",
+      "offline": "This device is offline or still connecting.",
+      "missing": "This task or directory no longer exists.",
+      "changed": "This project changed. Search again to choose its current location.",
+      "access": "Access to this device or task was denied."
+    },
     "agentStatus": {
       "waitingRemoteResponse": "Waiting for the remote response…",
       "readingMemory": "Reading memory…",
@@ -17160,7 +17256,8 @@
         "all": "All",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "antigravity": "Antigravity"
       },
       "filterGroupBy": {
         "project": "Project",

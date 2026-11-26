@@ -199,6 +199,7 @@ function harness(options: {
     setWtBaseRepo: vi.fn(), setWtSourceBranch: vi.fn(), setWtSupportsRecoveryKeyDiscard: vi.fn(),
     setWtConfirmedIneligible: vi.fn(), setWtPreferenceSaving: vi.fn(),
     setRemoteDraftPluginEngine: vi.fn(),
+    rememberCreatedTaskWorkspace: vi.fn(), dataOwnerId: 'owner-1',
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
@@ -337,9 +338,10 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const dlRuntimeTouchedRef = { current: false };
     const patchDraft = vi.fn();
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-      localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true,
+      setAlternateModel: vi.fn(), usesDeviceCatalog: true,
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), rememberAgentDeviceSelection: vi.fn(),
+      savedDraft: { lastByVendor: { codex: { effort: 'high' } } },
       normalizeDbAgentKind, dbToMakerAgentKind, modelCatalogKey, patchDraft,
       effectiveAgentDeviceId: undefined, isDeviceLinkDraft: true, deviceLinkInitial: null,
       controlledModelRoute: { catalogHostDeviceId: 'task-device' },
@@ -1507,7 +1509,7 @@ describe('the remote draft holder follows the displayed model', () => {
         resolveDeviceLinkDraftDefaults, setDlSel: vi.fn(), pushActiveDraftPref,
         dlSel: staleHolder, deviceLinkInitial: staleHolder, isCloudDeviceId,
         markDefaultTupleCustomized: vi.fn(), patchActiveTuplePrefs: vi.fn(),
-        setRemoteDraftPluginEngine: vi.fn(), localAlternate: null,
+        setRemoteDraftPluginEngine: vi.fn(), setAlternateModel: vi.fn(),
       });
     handleModelDidChange('shared-model');
     expect(pushActiveDraftPref).toHaveBeenCalledTimes(writes);
@@ -1607,7 +1609,7 @@ describe('the seeded source is pinned only by an explicit model or source choice
       if (next) Object.assign(dlSel, next);
     });
     const common = {
-      localAlternate: null,
+      setAlternateModel: vi.fn(),
       dlRuntimeTouchedRef,
       dlExplicitChoiceRef,
       setDlSel,
@@ -1670,25 +1672,18 @@ describe('the seeded source is pinned only by an explicit model or source choice
   });
 
   it.each([
-    ['handleModelDidChange', 'other-model', { model: 'other-model' }],
-    ['handleEffortDidChange', 'low', { effort: 'low' }],
-    ['handleProviderDidChange', 'picked-source', { providerId: 'picked-source' }],
-  ])('keeps the alternate draft current after %s', (name, value, patch) => {
+    ['handleModelDidChange', 'other-model'],
+    ['handleEffortDidChange', 'low'],
+    ['handleProviderDidChange', 'picked-source'],
+    ['handleFastModeChange', true],
+  ])('clears any residual alternate draft without writing local prefs on remote %s', (name, value) => {
     const h = harness();
-    callback<(value: unknown) => void>(name as string, {
-      ...h.common, localAlternate: { agentDevice: { deviceId: 'remote' } },
-    })(value);
-    expect(h.common.patchActiveTuplePrefs).toHaveBeenCalledWith(patch);
-  });
-
-  it('keeps the alternate draft speed current after a remote Fast edit', () => {
-    const h = harness();
-    const localAlternate = { fast: false, agentDevice: { deviceId: 'remote' } };
     const setAlternateModel = vi.fn();
-    callback<(value: boolean) => void>('handleFastModeChange', {
-      ...h.common, localAlternate, setAlternateModel,
-    })(true);
-    expect(setAlternateModel).toHaveBeenCalledWith({ ...localAlternate, fast: true });
+    callback<(value: unknown) => void>(name as string, {
+      ...h.common, setAlternateModel,
+    })(value);
+    expect(setAlternateModel).toHaveBeenCalledWith(null);
+    expect(h.common.patchActiveTuplePrefs).not.toHaveBeenCalled();
   });
 
   it('pins the source once the user picks a source explicitly', () => {
@@ -1811,66 +1806,171 @@ describe('the seed keeps a restored explicit choice', () => {
   });
 });
 
-it('applies a replacement for an unavailable saved model only to the current local draft', () => {
+it('persists an explicit replacement model directly to newMakerDraft even when the saved model was unavailable', () => {
   const setAlternateModel = vi.fn();
   const switchVendor = vi.fn();
   const patchVendorPrefs = vi.fn();
+  const markDefaultTupleCustomized = vi.fn();
+  const patchDraft = vi.fn();
   const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-    localModelIssue: 'engine', localAlternate: null, usesDeviceCatalog: false,
-    effectiveRemoteHostId: null, setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
-    switchVendor, patchVendorPrefs,
+    usesDeviceCatalog: false,
+    effectiveRemoteHostId: null,
+    effectiveAgentDeviceId: undefined,
+    setAlternateModel,
+    setRemoteDraftPluginEngine: vi.fn(),
+    setDraftFavoriteAnchor: vi.fn(),
+    getDraft: () => ({ pluginModel: { pluginId: 'p', modelId: 'm' }, modelGroup: null, pluginEngine: null }),
+    patchDraft,
+    normalizeDbAgentKind,
+    dbToMakerAgentKind,
+    switchVendor,
+    markDefaultTupleCustomized,
+    patchVendorPrefs,
+    savedDraft: { lastByVendor: { pi: { effort: 'high' } } },
   });
   select({
     vendor: 'pi', providerId: 'xd', modelId: 'auto', effort: 'high', fast: false, favoriteUid: null,
   });
-  expect(setAlternateModel).toHaveBeenCalledWith({
-    ownerGeneration: 12, pageKey: 'draft-page', agentDevice: null, vendor: 'pi', prefs: { providerId: 'xd', model: 'auto', effort: 'high' },
-    fast: false, favoriteUid: null,
-  });
-  expect(switchVendor).not.toHaveBeenCalled();
-  expect(patchVendorPrefs).not.toHaveBeenCalled();
+  expect(setAlternateModel).toHaveBeenCalledWith(null);
+  expect(patchDraft).toHaveBeenCalledWith({ pluginModel: null, modelGroup: null, pluginEngine: null });
+  expect(switchVendor).toHaveBeenCalledWith('pi', { userSelected: true });
+  expect(markDefaultTupleCustomized).toHaveBeenCalledWith();
+  expect(patchVendorPrefs).toHaveBeenCalledWith('pi', { providerId: 'xd', model: 'auto', effort: 'high' });
 });
 
-// Minimal input: a missing local engine and an alternate on another computer.
-it('keeps remote alternates temporary and applies the latest same-device selection to the holder', () => {
+it('persists remote agentDevice switches and keeps same-device holder selections in sync', () => {
   const setAlternateModel = vi.fn();
   const switchVendor = vi.fn();
   const rememberAgentDeviceSelection = vi.fn();
+  const patchDraft = vi.fn();
+  const patchVendorPrefs = vi.fn();
+  const markDefaultTupleCustomized = vi.fn();
   const setDlSel = vi.fn();
   const dlExplicitChoiceRef = { current: false };
-  const dlSeedKeyRef = { current: null };
-  const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-    localModelIssue: null, localAlternate: { agentDevice: { deviceId: 'other-computer' } }, usesDeviceCatalog: true,
-    effectiveRemoteHostId: null, setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
-    switchVendor, rememberAgentDeviceSelection, normalizeDbAgentKind, dbToMakerAgentKind,
-    setDlSel, dlExplicitChoiceRef, dlSeedKeyRef, dlRuntimeTouchedRef: { current: false },
-    dlSeedCapabilitiesRef: { current: null }, isDeviceLinkDraft: false,
-    modelCatalogKey, controlledModelRoute: { catalogHostDeviceId: undefined },
-  });
+  const dlSeedKeyRef = { current: null as string | null };
   const agentDevice = { deviceId: 'other-computer', name: 'Other computer' };
-  select({ vendor: 'pi', providerId: 'xd', modelId: 'auto', effort: 'high',
-    fast: false, favoriteUid: null, agentDevice });
-  expect(setAlternateModel).toHaveBeenCalledWith(expect.objectContaining({ agentDevice, vendor: 'pi' }));
+  const makeSelect = (effectiveAgentDeviceId: string | undefined) =>
+    callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
+      usesDeviceCatalog: !!effectiveAgentDeviceId,
+      catalogDeviceId: effectiveAgentDeviceId,
+      effectiveAgentDeviceId,
+      effectiveRemoteHostId: null,
+      setAlternateModel,
+      setRemoteDraftPluginEngine: vi.fn(),
+      setDraftFavoriteAnchor: vi.fn(),
+      getDraft: () => ({}),
+      patchDraft,
+      switchVendor,
+      markDefaultTupleCustomized,
+      patchVendorPrefs,
+      rememberAgentDeviceSelection,
+      normalizeDbAgentKind,
+      dbToMakerAgentKind,
+      setDlSel,
+      dlExplicitChoiceRef,
+      dlSeedKeyRef,
+      dlRuntimeTouchedRef: { current: false },
+      dlSeedCapabilitiesRef: { current: null },
+      isDeviceLinkDraft: false,
+      effectiveDeviceLinkDeviceId: undefined,
+      deviceLinkInitial: { model: 'auto', providerId: 'xd', effort: 'high', fastMode: false },
+      capabilities: null,
+      deviceDraftDefaults: null,
+      capabilityAgentKind: 'pi',
+      agentCatalogProviders: [],
+      pushActiveDraftPref: vi.fn(),
+      savedDraft: { lastByVendor: { pi: { effort: 'high' }, codex: { effort: 'high' } } },
+      modelCatalogKey,
+      controlledModelRoute: { catalogHostDeviceId: undefined },
+    });
+
+  // 1) Switch from local to remote agentDevice -> persists agentDeviceId on draft & remembers explicit selection
+  makeSelect(undefined)({
+    vendor: 'pi', providerId: 'xd', modelId: 'auto', effort: 'high',
+    fast: false, favoriteUid: null, agentDevice,
+  });
+  expect(setAlternateModel).toHaveBeenCalledWith(null);
+  expect(switchVendor).toHaveBeenCalledWith('pi', { userSelected: true });
   expect(rememberAgentDeviceSelection).toHaveBeenCalledWith('other-computer', 'pi', {
     model: 'auto', providerId: 'xd', effort: 'high', fastMode: false,
+  }, true);
+  expect(patchDraft).toHaveBeenCalledWith({ agentDeviceId: 'other-computer', agentDeviceName: 'Other computer' });
+
+  // 2) Select another model on the same remote agentDevice -> updates holder and remembers immediately
+  makeSelect('other-computer')({
+    vendor: 'pi', providerId: 'xd', modelId: 'other-model', effort: 'medium',
+    fast: true, favoriteUid: null, agentDevice,
   });
-  select({ vendor: 'pi', providerId: 'xd', modelId: 'other-model', effort: 'medium',
-    fast: true, favoriteUid: null, agentDevice });
-  expect(setDlSel).toHaveBeenLastCalledWith({
-    model: 'other-model', providerId: 'xd', effort: 'medium', fastMode: true,
-  });
-  expect(dlExplicitChoiceRef.current).toBe(true);
   expect(dlSeedKeyRef.current).toBe('other-computer:pi');
-  select({ vendor: 'codex', providerId: 'openai', modelId: 'remote-codex', effort: 'high',
-    fast: false, favoriteUid: null, agentDevice });
-  expect(dlSeedKeyRef.current).toBe('other-computer:codex');
-  expect(setDlSel).toHaveBeenLastCalledWith({
-    model: 'remote-codex', providerId: 'openai', effort: 'high', fastMode: false,
+  expect(rememberAgentDeviceSelection).toHaveBeenLastCalledWith('other-computer', 'pi', {
+    model: 'other-model', providerId: 'xd', effort: 'medium', fastMode: true,
+  }, true);
+
+  // 3) Switch back to local -> clears dlSel + agentDeviceId and persists local selection
+  makeSelect('other-computer')({
+    vendor: 'codex', providerId: 'openai', modelId: 'local-model', effort: 'high',
+    fast: false, favoriteUid: null, agentDevice: null,
   });
-  select({ vendor: 'codex', providerId: 'openai', modelId: 'local-model', effort: 'high',
-    fast: false, favoriteUid: null, agentDevice: null });
   expect(setDlSel).toHaveBeenLastCalledWith(null);
   expect(dlSeedKeyRef.current).toBeNull();
   expect(dlExplicitChoiceRef.current).toBe(false);
-  expect(switchVendor).not.toHaveBeenCalled();
+  expect(patchDraft).toHaveBeenLastCalledWith({ agentDeviceId: null, agentDeviceName: null });
+  expect(patchVendorPrefs).toHaveBeenCalledWith('codex', {
+    model: 'local-model', providerId: 'openai', effort: 'high',
+  });
+});
+
+it('preserves workingDir after send while clearing transient grants, and syncs lastCreatedTaskWorkspace on workspace/device picks', () => {
+  const patchDraft = vi.fn();
+  const resetAfterSend = compile<() => void>(
+    'resetDraftWorkspaceAfterSend',
+    node => ts.isFunctionDeclaration(node) && node.name?.text === 'resetDraftWorkspaceAfterSend' ? node : undefined,
+    {
+      getDraft: () => ({
+        workingDir: '/Users/xr/project-a',
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        collab: { enabled: true, worker: 'codex' },
+      }),
+      patchDraft,
+    },
+  );
+  resetAfterSend();
+  expect(patchDraft).toHaveBeenCalledExactlyOnceWith({
+    extraDirs: [],
+    writableDirs: [],
+    collab: { enabled: false, worker: 'codex' },
+  });
+
+  const rememberCreatedTaskWorkspace = vi.fn();
+  const applyDraftTarget = vi.fn();
+  const onWorkingDirChange = callback<(dir: string | null) => void>('handleWorkingDirChange', {
+    applyDraftTarget,
+    rememberCreatedTaskWorkspace,
+    dataOwnerId: 'owner-1',
+    draft: { deviceLinkDeviceId: null, deviceLinkDeviceName: null },
+  });
+  onWorkingDirChange('/Users/xr/project-b');
+  expect(rememberCreatedTaskWorkspace).toHaveBeenCalledWith('owner-1', {
+    deviceId: null,
+    deviceName: null,
+    remoteHostId: null,
+    workingDir: '/Users/xr/project-b',
+  });
+
+  const onDeviceChange = callback<(deviceId: string | null, deviceName: string | null) => void>('handleDeviceChange', {
+    sendInFlightRef: { current: false },
+    directoryRecoveryRef: { current: { isSelecting: () => false } },
+    effectiveDeviceLinkDeviceId: undefined,
+    applyDraftTarget,
+    rememberCreatedTaskWorkspace,
+    dataOwnerId: 'owner-1',
+  });
+  onDeviceChange('dev-2', 'Studio');
+  expect(rememberCreatedTaskWorkspace).toHaveBeenLastCalledWith('owner-1', {
+    deviceId: 'dev-2',
+    deviceName: 'Studio',
+    remoteHostId: null,
+    workingDir: null,
+  });
 });

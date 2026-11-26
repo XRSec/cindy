@@ -1,8 +1,10 @@
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForGrouping, normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import type { DbClient } from '../localDb/client/DbClient';
 import { getDbClient } from '../localDb/client/current';
+import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { sessions } from '../localDb/schema';
 
 export function deriveAllowedSkillhubProjectRoots(
@@ -19,19 +21,28 @@ export function deriveAllowedSkillhubProjectRoots(
  * Project roots that Main currently owns through active local project sessions.
  * Renderer-provided SkillHub scan requests must be a subset of this catalogue.
  */
-export async function listAllowedSkillhubProjectRoots(): Promise<string[]> {
-  const rows = await getDbClient().drizzle
-    .select({ workingDir: sessions.workingDir })
+export async function listAllowedSkillhubProjectRoots(
+  db: DbClient['drizzle'] = getDbClient().drizzle,
+): Promise<string[]> {
+  const rows = await db
+    .select({
+      workingDir: sessions.workingDir,
+      projectDir: sessions.projectDir,
+    })
     .from(sessions)
     .where(
       and(
-        inArray(sessions.source, DESKTOP_VISIBLE_SESSION_SOURCES),
+        or(
+          inArray(sessions.source, DESKTOP_VISIBLE_SESSION_SOURCES),
+          ordinaryTaskListFilter(),
+        ),
         eq(sessions.status, 'active'),
-        eq(sessions.workspaceKind, 'project'),
-        isNotNull(sessions.workingDir),
+        or(eq(sessions.workspaceKind, 'project'), isNotNull(sessions.projectDir)),
         isNull(sessions.remoteHostId),
       ),
     );
 
-  return deriveAllowedSkillhubProjectRoots(rows.map((row) => row.workingDir));
+  return deriveAllowedSkillhubProjectRoots(
+    rows.flatMap((row) => [row.workingDir, row.projectDir]),
+  );
 }

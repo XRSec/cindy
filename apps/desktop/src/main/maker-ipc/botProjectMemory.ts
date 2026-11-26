@@ -8,9 +8,16 @@
 import { lstatSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { MemoryError, memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
+import {
+  MemoryError,
+  memoryScopeDirName,
+  parseGroupBotMemoryScopeKey,
+  parseGroupMemoryScopeKey,
+  resolveMemoryScopeKey,
+} from '@cindy/maker-core';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
+import { botGroupCompanionMemoryPath, botGroupMemoryPath } from './botGroupWorkDir.js';
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
 import { TEAMMATE_PROJECT_MEMORY_SEGMENTS } from './botProjectGitignore.js';
 
@@ -60,18 +67,56 @@ export function teammateProjectMemoryStorageDir(scopeKey: string, ownerRoot: str
   return workspace ? unlinkedTeammateProjectMemoryDir(workspace) : null;
 }
 
-/** The project's memory folder; throws when it (or `.cindy`) is a link instead of a folder. */
-export function unlinkedTeammateProjectMemoryDir(workspace: string): string {
-  const memory = teammateProjectMemoryDir(workspace);
-  for (const dir of [path.dirname(memory), memory]) {
+function assertUnlinkedMemoryDirs(dirs: string[], message: string): void {
+  for (const dir of dirs) {
     let linked = false;
     try {
       linked = lstatSync(dir).isSymbolicLink();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    if (linked) throw new MemoryError('not-ready', 'the buddy memory folder is a link; refusing to use it');
+    if (linked) throw new MemoryError('not-ready', message);
   }
+}
+
+/** The project's memory folder; throws when it (or `.cindy`) is a link instead of a folder. */
+export function unlinkedTeammateProjectMemoryDir(workspace: string): string {
+  const memory = teammateProjectMemoryDir(workspace);
+  assertUnlinkedMemoryDirs([path.dirname(memory), memory], 'the buddy memory folder is a link; refusing to use it');
+  return memory;
+}
+
+function assertValidScopeSegment(segment: string, label: string): void {
+  if (segment === '.' || segment === '..' || segment.includes('/') || segment.includes('\\')) {
+    throw new MemoryError('not-ready', `invalid ${label} memory scope id`);
+  }
+}
+
+/**
+ * The memory store's folder for a per-companion group memory scope (`group:<groupId>:bot:<botId>`
+ * -> `<ownerRoot>/bot-groups/<groupId>/memory/<botId>`) or group scope (`group:<groupId>` ->
+ * `<ownerRoot>/bot-groups/<groupId>/memory`), or null for every other scope.
+ * Refuses symlinks on the group root or its `memory/` folder hierarchy.
+ */
+export function groupMemoryStorageDir(scopeKey: string, ownerRoot: string): string | null {
+  const groupBot = parseGroupBotMemoryScopeKey(scopeKey);
+  if (groupBot) {
+    assertValidScopeSegment(groupBot.groupId, 'group');
+    assertValidScopeSegment(groupBot.botId, 'companion');
+    const memory = botGroupCompanionMemoryPath(ownerRoot, groupBot.groupId, groupBot.botId);
+    const memoryParent = path.dirname(memory);
+    const groupRoot = path.dirname(memoryParent);
+    assertUnlinkedMemoryDirs(
+      [groupRoot, memoryParent, memory],
+      'the group companion memory folder is a link; refusing to use it',
+    );
+    return memory;
+  }
+  const groupId = parseGroupMemoryScopeKey(scopeKey);
+  if (!groupId) return null;
+  assertValidScopeSegment(groupId, 'group');
+  const memory = botGroupMemoryPath(ownerRoot, groupId);
+  assertUnlinkedMemoryDirs([path.dirname(memory), memory], 'the group memory folder is a link; refusing to use it');
   return memory;
 }
 

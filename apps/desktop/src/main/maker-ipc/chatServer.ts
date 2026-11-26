@@ -17,7 +17,6 @@ import { readFile as readMedia } from '../cindy-media/blobStore.desktop.js';
 import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
-import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { request as httpRequest } from 'node:http';
@@ -29,7 +28,6 @@ import { createChatMedia } from './chatServerMedia.js';
 import { mergeChatReplyAttachments } from './chatServerReplyAttachments.js';
 import { prepareChatReplyImages } from './chatServerReplyImages.js';
 import { chatServerAssistantSessions, chatServerTaskCards, chatServerWorkspaces } from './chatServerWorkspaces.js';
-import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
 import { createGroupProjectFolders, requestRepository } from './groupProjectFolder.js';
 import { createGroupTaskCards } from './groupTaskCards.js';
@@ -79,6 +77,7 @@ import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, project
 import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
+import { groupOrchestratorHook } from './group-orchestrator/chatServerHook.js';
 
 interface Actor { id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null; disabled?: boolean }
 interface Member { id: string; kind: 'human' | 'bot' | 'integration'; name: string; state: string; role: 'owner' | 'admin' | 'member' | 'guest';
@@ -179,6 +178,9 @@ interface Running {
   assistant?: true;
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
+  sourceThreadRootId?: string | null;
+  sourceProjectDir?: string | null;
+  localBotId?: string;
 }
 export class ChatResponseError extends Error {
   constructor(code: string, readonly status: number, readonly retryAt?: number, readonly details?: unknown,
@@ -1462,8 +1464,43 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             const createdIds = new Set((event.changes ?? []).flatMap((change: { type?: string; entityId?: string }) =>
               change.type === 'message.created' && change.entityId ? [change.entityId] : []));
             const committed = history()?.committedSnapshot<Snapshot>(roomId);
-            if (committed) void publishMessages(roomId, committed.messages.filter(message => createdIds.has(message.id)))
-              .catch(error => deps.log?.warn('Chat message presentation failed', chatErrorDiagnostic(error)));
+            if (committed) {
+              void publishMessages(roomId, committed.messages.filter(message => createdIds.has(message.id)))
+                .catch(error => deps.log?.warn('Chat message presentation failed', chatErrorDiagnostic(error)));
+              for (const createdMsg of committed.messages) {
+                if (!createdIds.has(createdMsg.id) || sentHere.has(createdMsg.id)) continue;
+                void groupOrchestratorHook.tryHandleInboundOwnerSlashCommand({
+                  groupId: roomId,
+                  selfId,
+                  message: createdMsg,
+                  postMainMessage: async ({ text, mentions }) => {
+                    const mentionIdsList = mentions?.length ? resolveMentions(committed.members, { all: false, botIds: mentions }) : [];
+                    const posted = await api<{ id: string }>(`/conversations/${roomId}/messages`, 'POST', {
+                      operationId: randomUUID(),
+                      content: [{ type: 'text', text }],
+                      mentions: mentionIdsList,
+                      ...(independentReplies ? { independentReplies: true } : {}),
+                    });
+                    noteSentHere(posted.id);
+                    changed(roomId);
+                    return posted;
+                  },
+                  postThreadReply: async ({ rootId, text, mentions }) => {
+                    const mentionIdsList = mentions?.length ? await mentionIds(roomId, { all: false, botIds: mentions }, rootId) : [];
+                    const posted = await api<{ id: string }>(`/conversations/${roomId}/messages`, 'POST', {
+                      operationId: randomUUID(),
+                      threadRootId: rootId,
+                      content: [{ type: 'text', text }],
+                      mentions: mentionIdsList,
+                      ...(independentReplies ? { independentReplies: true } : {}),
+                    });
+                    noteSentHere(posted.id);
+                    changed(roomId);
+                    return posted;
+                  },
+                }).catch(() => undefined);
+              }
+            }
             changed(roomId, true);
             const changes: unknown[] = Array.isArray(event.changes) ? event.changes : [];
             for (const change of changes) {
@@ -2273,7 +2310,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ...(!direct && supportsGroupProject ? { supportsGroupProject: true, project: readGroupRepository(s.room.project), ...(supportsGroupProjectGit ? { supportsGroupProjectGit: true } : {}) } : {}),
       ...(!direct && assistantActorId ? { supportsGroupAssistant: true, assistantEnabled: s.room.assistant !== false } : {}),
       // Only servers that tell a 分工 from a queue (kind) can hand one on by itself.
-      ...(singleSpeaker ? { autoContinue: workspace?.autoContinue === true } : {}), lastMessage: last && lastView ? {
+      ...(singleSpeaker ? { autoContinue: workspace?.autoContinue === true } : {}),
+      ...(!direct && workspace?.replyWithMaskCompanion === true ? { replyWithMaskCompanion: true } : {}), lastMessage: last && lastView ? {
         messageId: last.id, threadRootId: last.threadRootId ?? null,
         isSelf: lastView.isSelf, authorKind: lastView.authorKind, authorName: lastView.authorName, noticeCode: lastView.noticeCode,
         preview: lastIsShare ? '' : notificationPreview(botGroupMessageSummaryText(lastView) || mediaNames(last), 80), createdAt: lastView.createdAt, ...(lastIsShare ? { threadShare: true } : {}),
@@ -2980,6 +3018,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           try {
             if (terminal.outcome !== 'error') {
               if (ordinaryReply) {
+                if (!pending.fileReply && !pending.reply) {
+                  const hookResult = await groupOrchestratorHook.beforeDeliverSettlement({
+                    groupId: run.execution.conversation_id,
+                    botId: run.localBotId ?? localBot(run.execution.bot_id)?.id ?? run.execution.bot_id,
+                    rawText: text,
+                    projectDir: run.sourceProjectDir,
+                  });
+                  text = hookResult.text;
+                }
                 pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, () => {
                   assertCurrent();
                   if (run.execution.access_mode === 'chat') throw new Error('ATTACHMENT_UNAVAILABLE');
@@ -3127,6 +3174,37 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) return undefined;
       throw error;
     }
+  }
+  async function resolveMaskReplyCompanionActorId(roomId: string, members: Member[]): Promise<{ actorId: string; members: Member[] } | null> {
+    if (!personalMask) return null;
+    let actorId = maskCompanionByRoom.get(roomId);
+    if (actorId === undefined) {
+      const state = await api<ChatMaskState>(`/conversations/${roomId}/mask`).catch(() => null);
+      if (!current()) throw new Error('OWNER_CHANGED');
+      if (state) {
+        actorId = state.settings.companionId ?? state.defaultCompanionId ?? state.companions[0]?.id ?? null;
+        maskCompanionByRoom.set(roomId, actorId);
+      } else {
+        actorId = null;
+      }
+    }
+    if (!actorId) return null;
+    if (members.some(m => m.id === actorId && m.state === 'joined' && m.kind === 'bot')) {
+      return { actorId, members };
+    }
+    if (actors.some(a => a.id === actorId && a.kind === 'bot' && !a.disabled)) {
+      const invited = await api(`/conversations/${roomId}/members`, 'POST', { operationId: randomUUID(), actorId, action: 'invite' }).then(() => true, () => false);
+      if (!current()) throw new Error('OWNER_CHANGED');
+      if (invited) {
+        const refreshed = await api<Member[]>(`/conversations/${roomId}/members`).catch(() => null);
+        if (!current()) throw new Error('OWNER_CHANGED');
+        if (refreshed?.some(m => m.id === actorId && m.state === 'joined' && m.kind === 'bot')) {
+          invalidate(roomId);
+          return { actorId, members: refreshed };
+        }
+      }
+    }
+    return null;
   }
   async function resolveAssistantCompanion(roomId: string): Promise<{ actorId: string; bot: NonNullable<ReturnType<typeof localBot>> } | null> {
     if (!personalMask) return null;
@@ -3436,6 +3514,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           }
         }
         const threadRootId = run.plan || digest ? undefined : source?.threadRootId ?? undefined;
+        const turnBoard =
+          run.plan || digest || execution.mask_owner_id || toolsOff || execution.access_mode === 'chat'
+            ? null
+            : await groupOrchestratorHook.resolveGroupTurnBlackboard({
+                groupId: s.room.id,
+                threadRootId,
+                projectDir,
+              });
+        run.localBotId = bot.id;
+        run.sourceThreadRootId = threadRootId ?? source?.id ?? execution.source_message_id ?? null;
+        run.sourceProjectDir = projectDir ?? null;
+        const effectiveLaneThreadId = turnBoard?.laneThreadId ?? threadRootId;
         const participant = s.members.find(member => member.id === execution.bot_id)?.name || bot.displayName;
         const subject = run.plan
           ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
@@ -3452,7 +3542,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           // A queue turn talks in its own lane (no project folder); a division of work runs in its work directory.
           ...(run.plan?.kind === 'talk' ? { talkPlanId: run.plan.id }
             : run.plan ? { plan: { planId: run.plan.id, workDir: run.workspace?.workDir ?? '', sessionId: run.workspace?.ownerSessionId ?? undefined } } : {}),
-          ...(threadRootId ? { threadRootId } : {}) });
+          ...(effectiveLaneThreadId ? { threadRootId: effectiveLaneThreadId } : {}) });
         if (!lane.ok) throw new Error(botGroupRuntimeFailureCode({ code: lane.errorCode, message: lane.message }));
         if (lane.replacedSessionId) void deps.closeLanes?.([lane.replacedSessionId]);
         run.sessionId = lane.sessionId;
@@ -3473,7 +3563,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         }
         // A reused lane was reconciled inside ensureLane, with nothing in between; a new or moved one still is here.
         if (!lane.permissionSynced) await deps.syncLanePermission?.(lane.sessionId, bot.id);
-        return { ...lane, name };
+        return { ...lane, name, turnBoard };
       })();
       const contextRead = (async () => {
         const history = await historyRead;
@@ -3738,6 +3828,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         ...(run.mentionable?.length
           ? ['An @name in your final reply wakes that teammate. When currentRequest.replyToMention is present, use that exact mention to return your result or blocker.', 'Keep your reply concise. Your final response will be posted to the group.']
           : ['Keep your reply concise. Your final response will be posted to the group. Do not call another participant just to reply.']),
+        ...(lane.turnBoard?.blackboardPromptBlock ? [lane.turnBoard.blackboardPromptBlock] : []),
       ].join('\n');
       const fullPrompt = buildPrompt(recoveryConversation, textHistory, false);
       const prompt = previous ? buildPrompt(conversation, additions, true) : fullPrompt;
@@ -4155,12 +4246,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   /** A message that names nobody needs no member read: its mention list is empty either way. */
   const namesNobody = (mentions: BotGroupMention) => !mentions.all && !mentions.allBots && !mentions.botIds.length;
   async function mentionIds(roomId: string, mentions: BotGroupMention, rootId: string) {
-    const [members, root] = await Promise.all([
+    const [initialMembers, root] = await Promise.all([
       api<Member[]>(`/conversations/${roomId}/members`), readMessage(roomId, rootId),
     ]);
+    let members = initialMembers;
     const target = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
       && root.author.kind === 'bot' ? root.authorId : undefined;
-    return resolveMentions(members, withReplyRecipient(members, mentions, target));
+    let effective = withReplyRecipient(members, mentions, target);
+    if (namesNobody(effective) && workspaces().read(roomId)?.replyWithMaskCompanion === true) {
+      const maskTarget = await resolveMaskReplyCompanionActorId(roomId, members);
+      if (maskTarget) {
+        members = maskTarget.members;
+        effective = { ...effective, botIds: [maskTarget.actorId] };
+      }
+    }
+    return resolveMentions(members, effective);
   }
   /** Only the server-read author can become an implicit recipient, never names in quoted text. */
   function withReplyRecipient(members: Member[], mentions: BotGroupMention, target?: string) {
@@ -4273,7 +4373,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const action = z.discriminatedUnion('type', [
         z.object({ type: z.literal('read'), messageId: id, conversationKind: z.literal('direct').optional() }).strict(),
         z.object({ type: z.literal('notifications'), mode: z.enum(['all', 'mentions', 'none']) }).strict(),
-        z.object({ type: z.literal('update'), name: z.string().trim().min(1).max(40), topic: z.string().max(250), description: z.string().max(2000), responseMode: z.enum(['all', 'mentioned']).optional(), speakingMode: z.enum(['auto', 'sequential']).optional(), allowMentionAllBots: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), assistant: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
+        z.object({ type: z.literal('update'), name: z.string().trim().min(1).max(40), topic: z.string().max(250), description: z.string().max(2000), responseMode: z.enum(['all', 'mentioned']).optional(), speakingMode: z.enum(['auto', 'sequential']).optional(), allowMentionAllBots: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), assistant: z.boolean().optional(), replyWithMaskCompanion: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
         actorAction.extend({ type: z.literal('avatar'), avatar: z.discriminatedUnion('type', [
           z.object({ type: z.literal('keep') }).strict(), z.object({ type: z.literal('reset') }).strict(),
           z.object({ type: z.literal('set'), data: z.instanceof(Uint8Array), mimeType: z.string() }).strict(),
@@ -4346,7 +4446,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         for (const run of running.values()) if (run.execution.conversation_id === target) void checkLease(run);
         changed(target); return {};
       }
-      const { type, ...payload } = action;
+      const { type, ...rest } = action;
+      const replyWithMaskCompanion = action.type === 'update' ? action.replyWithMaskCompanion : undefined;
+      const payload = { ...rest };
+      delete (payload as { replyWithMaskCompanion?: boolean }).replyWithMaskCompanion;
       const route = type === 'update' || type === 'archive' ? '' : type === 'member' ? '/members' : type === 'botAccess' ? '/bot-access' : `/${type}`;
       if (action.type === 'update' && action.allowMemberInvites !== undefined && !supportsMemberInvites) throw new Error('CHAT_UNAVAILABLE');
       if (action.type === 'update' && action.allowMentionAllBots !== undefined && !supportsMentionAudiences) throw new Error('CHAT_UNAVAILABLE');
@@ -4368,6 +4471,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       await api(`/conversations/${target}${route}`, type === 'update' || type === 'archive' ? 'PATCH' : 'POST', {
         operationId: randomUUID(), ...payload, ...(ownCompanion ? { action: 'leave' } : {}), ...(type === 'archive' ? { archived: action.archived } : {}),
       }, actorId);
+      if (replyWithMaskCompanion !== undefined) {
+        workspaces().save(target, { projectDir: null, plans: {}, ...workspaces().read(target), replyWithMaskCompanion });
+      }
       if (action.type === 'archive' && !action.archived) resumeUnarchivedUpgrade(target);
       changed(target); return {};
     }),
@@ -4425,6 +4531,48 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
       }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
       i.groupId = await groupRoom(i.groupId);
+      if (i.text.trim().startsWith('/') && !i.attachments?.length) {
+        const snap = await recentSnapshot(i.groupId);
+        const folder = await projectFolders.shown(snap.room).catch(() => ({ dir: null, auto: false }));
+        const slashRes = await groupOrchestratorHook.tryHandleSlashCommand({
+          groupId: i.groupId,
+          threadRootId: i.rootId,
+          text: i.text,
+          projectDir: folder.dir,
+          source: 'local-ui',
+          postMainMessage: async ({ text, mentions }) => {
+            const mentionList = mentions?.length ? resolveMentions(snap.members, { all: false, botIds: mentions }) : [];
+            const posted = await api<{ id: string }>(`/conversations/${i.groupId}/messages`, 'POST', {
+              operationId: randomUUID(),
+              content: [{ type: 'text', text }],
+              mentions: mentionList,
+              ...(independentReplies ? { independentReplies: true } : {}),
+            });
+            noteSentHere(posted.id);
+            changed(i.groupId);
+            return posted;
+          },
+          postThreadReply: async ({ rootId, text, mentions }) => {
+            const mentionList = mentions?.length ? await mentionIds(i.groupId, { all: false, botIds: mentions }, rootId) : [];
+            const posted = await api<{ id: string }>(`/conversations/${i.groupId}/messages`, 'POST', {
+              operationId: randomUUID(),
+              threadRootId: rootId,
+              content: [{ type: 'text', text }],
+              mentions: mentionList,
+              ...(independentReplies ? { independentReplies: true } : {}),
+            });
+            noteSentHere(posted.id);
+            changed(i.groupId);
+            return posted;
+          },
+        });
+        if (slashRes.handled) {
+          return { messageId: i.rootId };
+        }
+        if (slashRes.rewrittenText) {
+          i.text = slashRes.rewrittenText;
+        }
+      }
       // Include the caller's intent: editing a failed send must not reuse old recipients.
       const key = JSON.stringify(i);
       let post = postedThreads.get(key);
@@ -4627,8 +4775,58 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!recovered && i.mentions.allBots && (direct || !supportsMentionAudiences || !s.room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
     // Read before preparing attachments: an unavailable quote must not stage files.
     const quote = recovered ? recovered.quote : i.quote ? knownQuote?.quote ?? await quoteRead! : null;
-    const members = membersRead ? await membersRead : [];
+    let members = membersRead ? await membersRead : [];
     i.mentions = recovered?.mentions ?? knownQuote?.mentions ?? withReplyRecipient(members, i.mentions, quote?.recipientActorId);
+    if (!recovered && !direct && !i.division && namesNobody(i.mentions)
+      && !i.text.trimStart().startsWith('🗂️ 【任务】')
+      && workspaces().read(i.groupId)?.replyWithMaskCompanion === true) {
+      const maskTarget = await resolveMaskReplyCompanionActorId(i.groupId, members.length ? members : s.members);
+      if (maskTarget) {
+        members = maskTarget.members;
+        i.mentions = { ...i.mentions, botIds: [maskTarget.actorId] };
+      }
+    }
+    const effectiveMembers = members.length ? members : s.members;
+    if (!recovered && !direct && !i.attachments?.length && i.text.trim().startsWith('/')) {
+      const folder = await projectFolders.shown(s.room).catch(() => ({ dir: null, auto: false }));
+      const slashRes = await groupOrchestratorHook.tryHandleSlashCommand({
+        groupId: i.groupId,
+        text: i.text,
+        projectDir: folder.dir,
+        source: 'local-ui',
+        postMainMessage: async ({ text, mentions }) => {
+          const mentionList = mentions?.length ? resolveMentions(effectiveMembers, { all: false, botIds: mentions }) : [];
+          const posted = await api<{ id: string }>(`/conversations/${i.groupId}/messages`, 'POST', {
+            operationId: randomUUID(),
+            content: [{ type: 'text', text }],
+            mentions: mentionList,
+            ...(independentReplies ? { independentReplies: true } : {}),
+          });
+          noteSentHere(posted.id);
+          changed(i.groupId);
+          return posted;
+        },
+        postThreadReply: async ({ rootId, text, mentions }) => {
+          const mentionList = mentions?.length ? await mentionIds(i.groupId, { all: false, botIds: mentions }, rootId) : [];
+          const posted = await api<{ id: string }>(`/conversations/${i.groupId}/messages`, 'POST', {
+            operationId: randomUUID(),
+            threadRootId: rootId,
+            content: [{ type: 'text', text }],
+            mentions: mentionList,
+            ...(independentReplies ? { independentReplies: true } : {}),
+          });
+          noteSentHere(posted.id);
+          changed(i.groupId);
+          return posted;
+        },
+      });
+      if (slashRes.handled) {
+        return { ok: true as const, messageId: i.clientId };
+      }
+      if (slashRes.rewrittenText) {
+        i.text = slashRes.rewrittenText;
+      }
+    }
     const plans = await plansRead;
     const openPlan = plans.find(p => ['proposed','running','waiting'].includes(p.status));
     const proposed = openPlan?.status === 'proposed' && openPlan.creator_id === selfId;
@@ -4639,7 +4837,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const settleQueue = singleSpeaker && i.division && openPlan?.kind === 'talk' && openPlan.status === 'waiting' && mayAdd ? openPlan : undefined;
     if (i.division && openPlan && !proposed && !settleQueue) throw new Error('PLAN_OPEN');
     // Reply mode decides whether an unaddressed message wakes anyone (single-speaker servers apply it too).
-    const namedBot = i.mentions.botIds.some(target => s.members.some(m => m.kind === 'bot' && (m.id === target || localBot(m.id)?.id === target)));
+    const namedBot = i.mentions.botIds.some(target => effectiveMembers.some(m => m.kind === 'bot' && (m.id === target || localBot(m.id)?.id === target)));
     const canTrigger = !direct && (i.division || i.mentions.allBots || namedBot || (namesNobody(i.mentions) && s.room.response_mode !== 'mentioned'));
     // Words for a card under way reach its current step only when they would wake anyone (§4.0,
     // §7.4); a queue waiting for 继续 gives way to a new request instead.
@@ -4662,7 +4860,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     let result: { id: string };
     let posting = false;
     try {
-      const mentions = recovered ? [] : knownQuote?.recipients ?? (membersRead ? resolveMentions(members, i.mentions) : []);
+      const mentions = recovered ? [] : knownQuote?.recipients ?? ((membersRead || !namesNobody(i.mentions)) ? resolveMentions(effectiveMembers, i.mentions) : []);
       const uploaded = recovered ? [] : await media.upload(i.groupId, i.clientId, prepared?.ok ? prepared.attachments : [], selfId);
       // Cached only once the message may reach the server; a failure before this stored nothing.
       if (quote) {
@@ -4837,11 +5035,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     },
     updateGroup: input => safe(async () => {
       const i = z.object({ groupId: id, name: z.string().min(1).max(40).optional(), replyMode: z.enum(['all', 'mentioned']).optional(),
-        speakingMode: z.enum(['auto', 'sequential']).optional(), allowMentionAllBots: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), organizerBotId: z.string().nullable().optional(), projectDir: z.string().max(4096).nullable().optional(), autoContinue: z.boolean().optional(), expectedRevision: z.number().int().positive().optional(),
+        speakingMode: z.enum(['auto', 'sequential']).optional(), allowMentionAllBots: z.boolean().optional(), allowMemberInvites: z.boolean().optional(), organizerBotId: z.string().nullable().optional(), projectDir: z.string().max(4096).nullable().optional(), autoContinue: z.boolean().optional(), replyWithMaskCompanion: z.boolean().optional(), expectedRevision: z.number().int().positive().optional(),
         repository: z.string().trim().max(600).nullable().optional() }).parse(input);
       i.groupId = await resolveGroup(i.groupId);
       // Local only, so saved before any server read: a handoff deciding meanwhile must already see it.
-      if (i.autoContinue !== undefined) workspaces().save(i.groupId, { projectDir: null, plans: {}, ...workspaces().read(i.groupId), autoContinue: i.autoContinue });
+      if (i.autoContinue !== undefined || i.replyWithMaskCompanion !== undefined) {
+        workspaces().save(i.groupId, {
+          projectDir: null,
+          plans: {},
+          ...workspaces().read(i.groupId),
+          ...(i.autoContinue !== undefined ? { autoContinue: i.autoContinue } : {}),
+          ...(i.replyWithMaskCompanion !== undefined ? { replyWithMaskCompanion: i.replyWithMaskCompanion } : {}),
+        });
+      }
       if (i.organizerBotId) await register('foreground');
       const s = await groupSnapshot(i.groupId);
       let projectDir = i.projectDir;

@@ -407,12 +407,18 @@ function broadcastProjectRegistered(workingDir: string): void {
 /** The project's own nightly review: an ordinary project automation, not a host job. */
 export const BOT_PROJECT_MEMORY_REVIEW_ID = 'teammate-memory-review';
 
-const MEMORY_REVIEW_INSTRUCTIONS = `. Keep only durable, useful knowledge in this project's memory and reusable, proven procedures in its skills. Search existing files first: update a related record or skill instead of adding a duplicate. Review related existing material for duplication, contradictions, obsolete status and unnecessary detail; keep concise facts and actionable steps, not conversation logs or one-off task progress. Preserve the owner's rules and intent. Before merging or removing content, verify the evidence and keep a recoverable copy or a targeted Git commit; leave uncertain items intact. Read .cindy/memory/README.md before memory maintenance. Skills live in .agents/skills; keep SKILL.md focused and move detailed examples to on-demand references when useful. Do not invent a skill just because a review ran. If no meaningful improvement is justified, finish quietly.`;
-/** Exactly the supplied prompt from before its check counted since the last review. Any edit,
+const PRE_GROUP_SPLIT_MEMORY_REVIEW_INSTRUCTIONS = `. Keep only durable, useful knowledge in this project's memory and reusable, proven procedures in its skills. Search existing files first: update a related record or skill instead of adding a duplicate. Review related existing material for duplication, contradictions, obsolete status and unnecessary detail; keep concise facts and actionable steps, not conversation logs or one-off task progress. Preserve the owner's rules and intent. Before merging or removing content, verify the evidence and keep a recoverable copy or a targeted Git commit; leave uncertain items intact. Read .cindy/memory/README.md before memory maintenance. Skills live in .agents/skills; keep SKILL.md focused and move detailed examples to on-demand references when useful. Do not invent a skill just because a review ran. If no meaningful improvement is justified, finish quietly.`;
+
+const MEMORY_REVIEW_INSTRUCTIONS = `. Separate private chats from group chats strictly according to the pre-run check routing: consolidate private-chat durable knowledge into this project's .cindy/memory/ (and reusable, proven procedures into .agents/skills), and consolidate each group chat's durable knowledge ONLY into that group's per-companion memory folder (.../bot-groups/<groupId>/memory/<botId>/, keeping its MEMORY.md index concise) — never mix group-specific context into private .cindy/memory/ or vice versa. Search existing files first: update a related record or skill instead of adding a duplicate. Review related existing material for duplication, contradictions, obsolete status and unnecessary detail; keep concise facts and actionable steps, not conversation logs or one-off task progress. Preserve the owner's rules and intent. Before merging or removing content, verify the evidence and keep a recoverable copy or a targeted Git commit; leave uncertain items intact. Read .cindy/memory/README.md before memory maintenance. Skills live in .agents/skills; keep SKILL.md focused and move detailed examples to on-demand references when useful. Do not invent a skill just because a review ran. If no meaningful improvement is justified, finish quietly.`;
+/** Exactly the supplied prompt from before its check counted since the last review or split group memory. Any edit,
  * including the review's scope or a name from before a rename, keeps the owner's text. */
-function isLastDayReviewPrompt(prompt: string | undefined, input: { botId: string; displayName: string }): boolean {
+function isOutdatedSuppliedReviewPrompt(prompt: string | undefined, input: { botId: string; displayName: string }): boolean {
   const name = input.displayName.trim() || input.botId;
-  return prompt === `Review ${name}'s conversations from the last day (teammate id ${input.botId})${MEMORY_REVIEW_INSTRUCTIONS}`;
+  return (
+    prompt === `Review ${name}'s conversations from the last day (teammate id ${input.botId})${PRE_GROUP_SPLIT_MEMORY_REVIEW_INSTRUCTIONS}`
+    || prompt === `Review ${name}'s conversations from the last day (teammate id ${input.botId})${MEMORY_REVIEW_INSTRUCTIONS}`
+    || prompt === `Review ${name}'s conversations since the last completed review (teammate id ${input.botId})${PRE_GROUP_SPLIT_MEMORY_REVIEW_INSTRUCTIONS}`
+  );
 }
 
 /** Default Bot tasks inherit at creation; their definitions never contain a model snapshot. */
@@ -475,8 +481,8 @@ export async function ensureBotProjectAutomations(input: {
   if (!userId) throw new Error('Memory review requires the active account database');
   const databasePath = getDbPathForUser(userId);
   const { bundledCheck, ...preRunHook } = await ensureMemoryReviewHook({ ...input, databasePath, previousCommand: current?.preRunHook?.command });
-  // The supplied check now counts since the last review; its untouched last-day prompt follows.
-  const upgradePrompt = bundledCheck && isLastDayReviewPrompt(current?.prompt, input);
+  // The supplied check now counts since the last review and routes group vs private memories; its untouched prompt follows.
+  const upgradePrompt = bundledCheck && isOutdatedSuppliedReviewPrompt(current?.prompt, input);
   if ((suppliedHook || (legacyHook && preRunHook.command === current?.preRunHook?.command)) && !upgradePrompt) return false;
   // An existing file that cannot be read whole is kept: the upgrade fails and retries next start.
   const defaults = botProjectMemoryReview({

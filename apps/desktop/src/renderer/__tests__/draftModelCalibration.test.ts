@@ -1227,6 +1227,61 @@ describe('模型组 Auto：服务端决定默认与来源', () => {
     ).toEqual({ model: 'pool-model', providerId: 'org-pool' });
   });
 
+  it('retired Cindy group Auto (e.g. auto/gemini-3.8-flash) calibrates to active auto/* or auto even when chosenByUser is true', () => {
+    const gatewayWithAuto = provider('xd', true, { pi: [model('auto')] });
+    const gatewayWithNewGroupAuto = provider('xd', true, {
+      pi: [model('auto'), model('auto/group-next', { newSessionDefault: ['pi'] })],
+    });
+    const byok = pool('org-pool', [model('pool-model')]);
+    const custom = pool('custom-litellm', [model('custom-model')], 'user');
+
+    // Calibrates retired group Auto on xd/pool/null to preset 'auto' or active server-marked 'auto/*'
+    expect(
+      calibrateDraftModel({
+        providers: [gatewayWithAuto, byok],
+        agent: 'pi',
+        model: 'auto/gemini-3.8-flash',
+        chosenByUser: true,
+        preferredProviderId: 'xd',
+        providersLoading: false,
+      }),
+    ).toEqual({ model: 'auto', providerId: 'xd' });
+    expect(
+      calibrateDraftModel({
+        providers: [gatewayWithNewGroupAuto, byok],
+        agent: 'pi',
+        model: 'auto/gemini-3.8-flash',
+        chosenByUser: true,
+        preferredProviderId: 'org-pool',
+        providersLoading: false,
+      }),
+    ).toEqual({ model: 'auto/group-next', providerId: 'xd' });
+
+    // Does not overwrite while providers are still loading
+    expect(
+      calibrateDraftModel({
+        providers: [],
+        agent: 'pi',
+        model: 'auto/gemini-3.8-flash',
+        chosenByUser: true,
+        preferredProviderId: 'xd',
+        providersLoading: true,
+      }),
+    ).toEqual({ model: 'auto/gemini-3.8-flash', providerId: null });
+
+    // Does not treat a user-added custom provider's auto/* model as a Cindy group Auto
+    expect(
+      calibrateDraftModel({
+        providers: [gatewayWithAuto, custom],
+        agent: 'pi',
+        model: 'auto/custom-route',
+        chosenByUser: true,
+        preferredProviderId: 'custom-litellm',
+        providersLoading: false,
+      }),
+    ).toEqual({ model: 'auto/custom-route', providerId: null });
+  });
+
   it('回归：订阅、自定义供应商、个人用户与预设 auto 的默认不变', () => {
     // 个人用户：目录标的是 GLM，默认仍是预设 auto，来源 Cindy AI。
     const personal = provider('xd', true, {

@@ -857,6 +857,10 @@ export const MAKER_INVOKE = {
   BOT_GROUP_PLAN_CONTINUE: 'maker:bot-group:plan-continue',
   BOT_GROUP_PLAN_RETRY: 'maker:bot-group:plan-retry',
   BOT_GROUP_PLAN_EDIT: 'maker:bot-group:plan-edit',
+  GROUP_ORCHESTRATOR_GET_BLACKBOARD: 'maker:group-orchestrator:get-blackboard',
+  GROUP_ORCHESTRATOR_UPDATE_BLACKBOARD: 'maker:group-orchestrator:update-blackboard',
+  GROUP_ORCHESTRATOR_RUN_SLASH: 'maker:group-orchestrator:run-slash',
+  GROUP_ORCHESTRATOR_RESET_SESSION: 'maker:group-orchestrator:reset-session',
   BOT_LIFECYCLE_ACTION: 'maker:bot-lifecycle:action',
   /** Where each companion runs (cloud-companions.md §3); read-only snapshot. */
   COMPANION_CLOUD_STATE: 'maker:companion-cloud:state',
@@ -1035,6 +1039,8 @@ export const MAKER_PUSH = {
   ORCA_WORKER_CHANGED: 'maker:orca:worker-changed',
   /** A Bot group, its members, messages or running round changed. */
   BOT_GROUP_CHANGED: 'maker:bot-group:changed',
+  /** Group task orchestrator topology, active task, or blackboard state changed. */
+  GROUP_ORCHESTRATOR_CHANGED: 'maker:group-orchestrator:changed',
   /** Local complete-app windows only; never forwarded to Device Link. */
   BOT_GROUP_OUTBOX_CHANGED: 'maker:bot-group:outbox-changed',
   BOT_READ_STATE_CHANGED: 'maker:bot-read-state:changed',

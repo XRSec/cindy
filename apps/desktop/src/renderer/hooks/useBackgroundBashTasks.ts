@@ -42,7 +42,7 @@ export function listRunningClaudeBashTasks(
   if (!taskUpdates || taskUpdates.size === 0) return [];
   const out = new Map<string, RunningBashTask>();
   for (const update of taskUpdates.values()) {
-    if (update.provider !== 'claude-code') continue;
+    if (update.provider !== 'claude-code' && update.provider !== 'antigravity') continue;
     if (update.taskType !== 'local_bash') continue;
     if (update.status !== 'running') continue;
     if (out.has(update.taskId)) continue;

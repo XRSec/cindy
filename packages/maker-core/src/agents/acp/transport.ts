@@ -32,7 +32,12 @@ export function personalSubscriptionEnv(source: NodeJS.ProcessEnv, httpsProxy?: 
   env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   return env;
 }
-export function spawnAcp(binary: string, args: string[], cwd: string, options: { profileStorage?: boolean; isolatedHome?: string; httpsProxy?: string } = {}): AcpTransport {
+export function spawnAcp(
+  binary: string,
+  args: string[],
+  cwd: string,
+  options: { profileStorage?: boolean; isolatedHome?: string; httpsProxy?: string; closeGraceMs?: number; killGraceMs?: number } = {},
+): AcpTransport {
   const env = personalSubscriptionEnv(globalThis.process.env, options.httpsProxy);
   if (options.isolatedHome) {
     for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) env[key] = options.isolatedHome;
@@ -74,14 +79,27 @@ export function spawnAcp(binary: string, args: string[], cwd: string, options: {
     onClose(l) { closed.add(l); if (ended) queueMicrotask(l); return () => { closed.delete(l); }; },
     async close() {
       if ((ended && process.pid === undefined) || process.exitCode !== null || process.signalCode !== null) return;
+      const sigtermGraceMs = options.closeGraceMs ?? 5000;
+      const sigkillGraceMs = options.killGraceMs ?? 2000;
       closing ??= new Promise<void>((resolve, reject) => {
-        const onExit = () => { clearTimeout(timer); resolve(); };
-        const timer = setTimeout(() => {
+        let killTimer: ReturnType<typeof setTimeout> | undefined;
+        let failTimer: ReturnType<typeof setTimeout> | undefined;
+        const cleanup = () => {
+          clearTimeout(killTimer);
+          clearTimeout(failTimer);
           process.removeListener('exit', onExit);
-          reject(new Error('ACP_PROCESS_EXIT_UNCONFIRMED'));
-        }, 5000);
+        };
+        const onExit = () => { cleanup(); resolve(); };
+        killTimer = setTimeout(() => {
+          if (process.exitCode !== null || process.signalCode !== null) { onExit(); return; }
+          try { process.kill('SIGKILL'); } catch { /* process may have just exited */ }
+          failTimer = setTimeout(() => {
+            cleanup();
+            reject(new Error('ACP_PROCESS_EXIT_UNCONFIRMED'));
+          }, sigkillGraceMs);
+        }, sigtermGraceMs);
         process.once('exit', onExit);
-        process.kill('SIGTERM');
+        try { process.kill('SIGTERM'); } catch { onExit(); }
       }).finally(() => { closing = undefined; });
       await closing;
     },

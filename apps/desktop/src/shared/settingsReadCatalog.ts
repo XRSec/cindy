@@ -18,7 +18,7 @@ export const SETTINGS_READ_IM_CHANNELS = ['global', 'feishu', 'slack', 'discord'
 export const SETTINGS_READ_SHORTCUT_IDS = [
   'session-history-back', 'session-history-forward', 'region-screenshot',
   'toggle-sidebar', 'open-settings', 'new-maker', 'close-tab-or-window', 'right-tab-prev', 'right-tab-next',
-  'find-in-page', 'search-in-project', 'save-file', 'open-terminal', 'zoom-in', 'zoom-out', 'zoom-reset',
+  'find-in-page', 'search-in-project', 'open-quick-switcher', 'save-file', 'open-terminal', 'zoom-in', 'zoom-out', 'zoom-reset',
   'browser-focus-url', 'browser-back', 'browser-forward', 'browser-reload', 'cycle-permission-mode',
   'switch-session-1', 'switch-session-2', 'switch-session-3', 'switch-session-4', 'switch-session-5',
   'switch-session-6', 'switch-session-7', 'switch-session-8', 'switch-session-9',

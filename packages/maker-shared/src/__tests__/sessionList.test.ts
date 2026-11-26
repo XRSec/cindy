@@ -264,6 +264,15 @@ describe('sessionList', () => {
     }), new Date('2026-01-01T00:10:00.000Z').getTime());
 
     expect(item.subtitle).toBe('Pi · claude-sonnet-4-6 · dialogue');
+
+    const antigravityItem = toRemoteSessionListItem(session('s-ag', {
+      workspaceKind: 'dialogue',
+      workingDir: null,
+      title: 'Antigravity task',
+      agentKind: 'antigravity',
+      model: 'gemini-2.5-pro',
+    }));
+    expect(antigravityItem.subtitle).toBe('Antigravity · gemini-2.5-pro · dialogue');
   });
 
   it('includes the latest message preview in rendered session rows', () => {

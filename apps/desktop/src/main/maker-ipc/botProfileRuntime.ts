@@ -1,7 +1,7 @@
 import { groupLaneUsesChatWorkspace } from '../../shared/botGroupChat.js';
 import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammateGuide.js';
 import { and, desc, eq, inArray } from 'drizzle-orm';
-import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, buildGroupBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -34,6 +34,8 @@ import { botLearningTracker } from './botLearningTracker.js';
 import { unlinkedTeammateProjectMemoryDir } from './botProjectMemory.js';
 import { createProjectMemoryReceipts } from './botProjectLearning.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
+import { parseGroupIdFromRouteKey } from '../../shared/groupTaskOrchestration.js';
+import { botGroupBlackboardPath, botGroupCompanionMemoryPath, botGroupRootPath } from './botGroupWorkDir.js';
 
 const log = createLogger('maker-ipc:bot-profile-runtime');
 
@@ -618,6 +620,10 @@ export async function hydrateBotProfileRuntime(
       .catch(() => null);
   }
   const botHomeDir = folderPrompt?.homeDir.trim() ?? '';
+  const ownerRootDir = botHomeDir ? path.dirname(path.dirname(path.resolve(botHomeDir))) : '';
+  const groupId = row.role === 'group' ? parseGroupIdFromRouteKey(row.routeKey) : null;
+  const groupConversationLane =
+    row.role === 'group' && !chatOnly && !!groupId && GROUP_CONVERSATION_LANE.test(row.routeKey ?? '');
   /*
     伙伴 V2(项目模式):伙伴就是一个包装过的项目 + 一堆任务。在自己的 workspace 里干活时,
     它和同目录的普通任务完全一样(说明文件、设置、技能、MCP、记忆、宿主提示词),只多一层
@@ -625,13 +631,6 @@ export async function hydrateBotProfileRuntime(
   */
   const workspaceDir = botHomeDir ? path.join(path.resolve(botHomeDir), 'workspace') : '';
   const inTeammateWorkspace = !!workspaceDir && path.resolve(opts.workingDir) === workspaceDir;
-  // A group lane working in the group's project folder on this computer (bot-group-chat.md §7.5).
-  // A lane without a project runs in its own dialogue workspace, also outside Home: that is not a
-  // project, so it keeps the teammate's project memory.
-  const groupProjectLane = row.role === 'group' && GROUP_CONVERSATION_LANE.test(row.routeKey ?? '')
-    && opts.workspaceKind !== 'dialogue'
-    && !!workspaceDir && !inTeammateWorkspace
-    && !path.resolve(opts.workingDir).startsWith(path.dirname(workspaceDir) + path.sep);
   // Every session of a V2 teammate runs as an ordinary project task wherever it works: the owner's
   // chats, IM channel lanes, group lanes (whoever spoke), topics and 分工 (owner 2026-11-22: there is
   // no "isolated lane"; cindy-bots-runtime.md §6). Who may do what is the permission tier's job
@@ -640,32 +639,26 @@ export async function hydrateBotProfileRuntime(
   // Only the teammate's own working directory discovers its skills and memory natively.
   const nativeTeammateProject = projectContext && inTeammateWorkspace;
   const fullLane = ownerChat;
-  // Bot Memory belongs to the Bot Home and is independent from Cindy's global
-  // Maker Memory switch. The profile can still explicitly disable its own memory.
-  // A V2 teammate uses its project's memory like an ordinary task, still switched
-  // by the teammate's own memory setting rather than the global one.
-  // Every V2 lane (group and plan lanes too, wherever they run) shares that one project memory.
   const projectMode = !!workspaceDir && readBotProjectMode(config);
   if (projectMode && opts.id) await botLearningTracker.prepareProjectTeammate(opts.id,
     fullLane && config.memory !== false ? () => createProjectMemoryReceipts(workspaceDir) : undefined);
-  // V2 (2026-11-10, owner): one capability set in every session of the teammate — its own chats,
-  // group and IM lanes, 分工 — so the capability selection no longer narrows any of them. Skills load
-  // as for any ordinary task there, and a chat-only group stays without tools (that is the group's
-  // authorization, not a capability choice).
   if (projectMode && !chatOnly) {
     skillMode = 'inherit';
     mcpMode = 'inherit';
     toolsetMode = 'inherit';
   }
-  const memoryEngineEnabled = !projectMode && config.memory !== false;
-  opts.makerMemoryEnabled = projectMode ? config.memory !== false : memoryEngineEnabled;
+  const memoryEngineEnabled = !projectMode && config.memory !== false && !groupConversationLane;
+  opts.makerMemoryEnabled = projectMode ? config.memory !== false : config.memory !== false && !chatOnly;
   // The teammate's memory switch decides, as before the upgrade, not an engine's own memory setting.
   if (projectMode) opts.makerMemorySwitchOwned = true;
   const botMemoryScopeKey = buildBotMemoryScopeKey(row.botId);
-  if (memoryEngineEnabled) opts.makerMemoryScopeKey = botMemoryScopeKey;
-  // 分工 and other work outside the teammate's project keep the teammate's one project memory.
-  // A group project lane uses that folder's memory natively and reaches the teammate's by file tools.
-  else if (projectMode && !inTeammateWorkspace && !groupProjectLane && opts.makerMemoryEnabled) {
+  // Option 1 group memory: every companion in a group gets its own dedicated group memory folder
+  // (`bot-groups/<groupId>/memory/<botId>/`) alongside its personal craft memory (`bots/<botId>/workspace/.cindy/memory/`).
+  if (groupConversationLane && groupId && opts.makerMemoryEnabled) {
+    opts.makerMemoryScopeKey = buildGroupBotMemoryScopeKey(groupId, row.botId);
+  } else if (memoryEngineEnabled) {
+    opts.makerMemoryScopeKey = botMemoryScopeKey;
+  } else if (projectMode && !inTeammateWorkspace && opts.makerMemoryEnabled) {
     opts.makerMemoryScopeKey = await resolveMemoryScopeKey(workspaceDir);
   }
   const memoryActive = memoryEngineEnabled;
@@ -932,6 +925,16 @@ export async function hydrateBotProfileRuntime(
       runtimeConfiguredMcpServers.push(serverName);
     }
   }
+  if (
+    groupConversationLane &&
+    config.memory !== false &&
+    mcpCatalog.some((item) => item.name === 'cindy_memory' && item.available !== false)
+  ) {
+    if (!resolvedMcpServers.includes('cindy_memory')) resolvedMcpServers.push('cindy_memory');
+    if (!runtimeConfiguredMcpServers.includes('cindy_memory')) {
+      runtimeConfiguredMcpServers.push('cindy_memory');
+    }
+  }
   // 主任务(主人私聊落点)与桌面共用, 不带专线的 chat 字段; 它靠「伙伴绑了哪些渠道」的标记
   // 挂渠道工具 —— 写进 vendorOptions, 让各 harness 的 MCP 门禁(mcp-providers isEnabled /
   // codexEnvironment buildSessionMcpConfig / piEnvironment capabilityGated)按同一份标记放行。
@@ -1038,6 +1041,19 @@ export async function hydrateBotProfileRuntime(
     opts.extraDirs = mounted.extraDirs;
     opts.writableDirs = mounted.writableDirs;
   }
+  // Grant group conversation lanes read/write access to `<ownerRoot>/bot-groups/<groupId>` so
+  // companions can maintain both `blackboard.json` and their own `memory/<botId>/` folder.
+  if (groupConversationLane && groupId && ownerRootDir && !opts.remoteHostId) {
+    const groupRoot = botGroupRootPath(ownerRootDir, groupId);
+    const currentWritable = opts.writableDirs ?? [];
+    if (!currentWritable.some((dir) => path.resolve(dir) === path.resolve(groupRoot))) {
+      opts.writableDirs = [...currentWritable, groupRoot];
+    }
+    if (opts.extraDirs?.length) {
+      const filteredExtra = opts.extraDirs.filter((dir) => path.resolve(dir) !== path.resolve(groupRoot));
+      opts.extraDirs = filteredExtra.length > 0 ? filteredExtra : undefined;
+    }
+  }
   /*
     项目模式(实验):伙伴的 workspace 就是它的项目。只在这次真的在 workspace 里干活时生效
     (群分工在别的项目目录里干活，不算)。项目说明由各引擎按项目原生方式加载;工作目录里的
@@ -1079,8 +1095,8 @@ export async function hydrateBotProfileRuntime(
     ...(projectContext ? { projectMode: true } : {}),
     ...(teammates.length > 0 ? { teammates } : {}),
     contextSections: [
-      ...(groupProjectLane && projectContext && opts.makerMemoryEnabled ? [
-        `Use the current project's memory tools for group project decisions. For this teammate's own preferences and reusable experience, read or update the Markdown records in ${JSON.stringify(unlinkedTeammateProjectMemoryDir(workspaceDir))} with file tools. Read its README.md before maintaining it.`,
+      ...(groupConversationLane && groupId && ownerRootDir && opts.makerMemoryEnabled ? [
+        `In this group chat, your dedicated per-group memory lives in ${JSON.stringify(botGroupCompanionMemoryPath(ownerRootDir, groupId, row.botId))} (also bound to \`cindy_memory\` tools): save group/project-specific facts, pitfalls, and conventions there. Your personal cross-project craft and preferences live in ${JSON.stringify(projectMode ? unlinkedTeammateProjectMemoryDir(workspaceDir) : path.join(botHomeDir, 'memories'))}. Group-wide live coordination state (active streams and trailing MoCI/moDoc/MoGit coalescing queue) lives at ${JSON.stringify(botGroupBlackboardPath(ownerRootDir, groupId))}.`,
       ] : []),
       ...(projectMode && config.memory === false ? [
         `Memory is disabled for this Cindy task. Do not read, search, save or maintain memories in ${JSON.stringify(path.join(workspaceDir, '.cindy', 'memory'))}, even when project instructions describe a memory route. This runtime setting overrides the project's memory instructions.`,

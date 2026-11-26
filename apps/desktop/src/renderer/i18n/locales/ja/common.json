@@ -2521,6 +2521,10 @@
         "permissionMissing": "プライバシースクリーンはオフです。キー操作やクリックで Mac をロックするには、Cindy に権限が必要です。",
         "checkFailed": "このコンピュータでプライバシースクリーンの権限を確認できませんでした。",
         "saveFailed": "プライバシースクリーンの設定を保存できませんでした。"
+      },
+      "autoResumeInterrupted": {
+        "label": "再起動時に中断したセッションを自動再開",
+        "hint": "Cindy の再起動時に予期せず中断されたセッションを検出した場合、確認ダイアログを表示せず自動的に再開します。5 分以内に同じセッションを連続 3 回自動再開した場合は手動確認に戻ります。デフォルトではオフです。"
       }
     },
     "agentIsland": {
@@ -7866,6 +7870,10 @@
           "label": "スクリーンショット",
           "description": "どのアプリでもスクリーンショットを撮り、注釈を付けたり、画面に固定したり、{{appName}} に送ったりできます"
         },
+        "open-quick-switcher": {
+          "label": "クイック切り替え",
+          "description": "プロジェクトやタスクを検索して開きます。"
+        },
         "toggle-sidebar": {
           "label": "サイドバーを切り替え",
           "description": "左側のセッションリストを折りたたみ・展開します"
@@ -12450,6 +12458,9 @@
           "assistantHint": "@ した人のパソコンで動きます。",
           "replyModeAssistant": "Cindy が返信",
           "replyModeAssistantNote": "グループの Cindy が返信します。",
+          "replyModeMaskCompanion": "AI代理返信の仲間",
+          "replyModeMaskCompanionNote": "「AI代理返信モード」で選んだ仲間が返信します。",
+          "replyModeMaskCompanionNamedNote": "AI代理返信の仲間（{{name}}）が返信します。",
           "work": "役割分担",
           "ownFolder": "自動選択",
           "projectDirHint": "このコンピュータでのみ有効です。",
@@ -13234,6 +13245,71 @@
       "toggle": "「{{name}}」をオンにする",
       "manage": "自動化ページで管理",
       "create": "自動化ページで作成"
+    },
+    "groupTasks": {
+      "lobby": "Lobby",
+      "newTask": "New task",
+      "newTaskMenu": "New isolated task (/new)",
+      "newTaskPlaceholder": "Describe the task goal…",
+      "createSubmit": "Create",
+      "archivedTasks": "Archived",
+      "actions": {
+        "digest": "Digest",
+        "archive": "Archive"
+      },
+      "status": {
+        "clarifying": "Clarifying",
+        "ready_for_dev": "Ready",
+        "in_progress": "In progress",
+        "in_review": "In review",
+        "blocked": "Blocked",
+        "done": "Done",
+        "archived": "Archived"
+      },
+      "blackboard": {
+        "title": "Task blackboard",
+        "toggle": "Blackboard",
+        "close": "Close blackboard",
+        "share": "Share to topic",
+        "reset": "Reset session",
+        "resetSuccess": "Task session reset",
+        "goal": "Goal",
+        "constraints": "Confirmed constraints",
+        "openItems": "Open questions & guesses",
+        "resolveItem": "Mark resolved",
+        "todos": "To-dos",
+        "artifacts": "Artifacts",
+        "relayLog": "Relay log",
+        "empty": "None yet",
+        "loopGuard": "Loop guard {{stall}}/{{max}}"
+      },
+      "errors": {
+        "createFailed": "Failed to create task",
+        "actionFailed": "Action failed"
+      },
+      "topology": {
+        "title": "Multi-buddy task orchestration",
+        "caption": "Isolate each task in its own thread with a shared project blackboard and role boundaries.",
+        "requiresProjectDir": "Select a project folder above to enable multi-buddy task orchestration.",
+        "enable": "Enable task orchestration",
+        "enableHint": "Route /new tasks into isolated threads with a shared blackboard.",
+        "autoHandoff": "Auto handoff",
+        "autoHandoffHint": "Automatically mention the next buddy when a turn specifies nextHandoffBotId.",
+        "autoConsolidate": "Auto digest on completion",
+        "autoConsolidateHint": "Save task digest to project memory when a task finishes.",
+        "maxStallCount": "Stall limit",
+        "maxStallCountHint": "Pause automatic handoff after this many turns without progress.",
+        "memberRoleHint": "Assigned role in task orchestration",
+        "roleLabel": "role",
+        "saveFailed": "Failed to save orchestration settings",
+        "roles": {
+          "primary": "Primary (full workspace)",
+          "clarifier": "Clarifier (read-only)",
+          "reviewer": "Reviewer (read-only)",
+          "specialist": "Specialist (read-only)",
+          "docMaintainer": "Doc maintainer (docs only)"
+        }
+      }
     }
   },
   "common": {
@@ -15795,7 +15871,9 @@
       "continueNone": "再開",
       "later": "後で",
       "continueFailed_one": "{{count}} 件のセッションを再開できませんでした。セッションを開いて再試行してください。",
-      "continueFailed_other": "{{count}} 件のセッションを再開できませんでした。セッションを開いて再試行してください。"
+      "continueFailed_other": "{{count}} 件のセッションを再開できませんでした。セッションを開いて再試行してください。",
+      "autoResumed_one": "中断した {{count}} 件のセッションを自動再開しました",
+      "autoResumed_other": "中断した {{count}} 件のセッションを自動再開しました"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "モデル一覧を確認できませんでした。選択したモデルは保持されています。モデル一覧を更新して再試行してください。",
@@ -16807,6 +16885,24 @@
       "shrinkWarning": "現在 {{used}} 使用中。小さいウィンドウにすると先に圧縮または切り替えが発生します。",
       "saveFailed": "コンテキストウィンドウの段階を保存できませんでした"
     },
+    "quickSwitcher": {
+      "title": "プロジェクト・タスクの切り替え",
+      "placeholder": "プロジェクト名、タスク名、またはメッセージを検索…",
+      "hint": "プロジェクト名、タスク名、またはメッセージを入力して切り替えます。",
+      "loading": "タスク名を読み込み中…",
+      "noResults": "一致する項目がありません。別の名前を試してください。",
+      "incomplete": "一部の一覧を取得できないか、不完全です。接続元のデバイスを接続または更新して、検索を開き直してください。",
+      "unavailable": "この項目は利用できません。再検索して、デバイスやディレクトリへのアクセスを確認してください。",
+      "refine": "24 件を表示しています。入力を続けて絞り込めます。",
+      "keys": "↑ ↓ 選択 · Enter 開く · Esc 閉じる",
+      "project": "プロジェクト",
+      "session": "タスク",
+      "cancel": "キャンセル",
+      "offline": "デバイスがオフラインか接続中です。",
+      "missing": "タスクまたはディレクトリが存在しません。",
+      "changed": "プロジェクトが変更されました。もう一度検索してください。",
+      "access": "このデバイスまたはタスクへのアクセスが拒否されました。"
+    },
     "agentStatus": {
       "waitingRemoteResponse": "リモートからの応答を待っています…",
       "readingMemory": "記憶を読んでいます…",
@@ -17085,7 +17181,8 @@
         "all": "すべて",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "antigravity": "Antigravity"
       },
       "filterGroupBy": {
         "project": "プロジェクト",
