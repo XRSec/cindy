@@ -40,6 +40,7 @@
 
 import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
 import { ANTIGRAVITY_NATIVE_TOOL_NAME, type AgentEvent, type AntigravityToolActivity } from '@cindy/maker-core';
+import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('claude-bg-activity');
@@ -275,6 +276,15 @@ export function clearAntigravityProcessActivity(sessionId: string, sessionInstan
   if (!st.turnRunning) evaluate(sessionId, st);
 }
 
+function isPluginServiceCommand(data: Record<string, unknown>): boolean {
+  if (!data.input || typeof data.input !== 'object') return false;
+  const input = data.input as Record<string, unknown>;
+  if (input.IsDaemon === true) return true;
+  // ACP 的 kind 可省略，Antigravity 的命令行字段本身也能识别命令调用。
+  const command = input.CommandLine ?? (data.acpKind === 'execute' ? input.command : undefined);
+  return typeof command === 'string' && classifyBackgroundCommand(command) === 'service';
+}
+
 /**
  * 插件引擎(ACP)任务的事件:记下未完成的工具调用与回合外输出,再重评。
  * 只给 ACP 和 Antigravity 任务调用;回合内的工具调用也要记,回合结束时仍未完成的
@@ -315,7 +325,12 @@ export function observePluginEngineEvent(sessionId: string, event: AgentEvent): 
       st.antigravity = true;
       st.antigravitySessionInstanceId = event.sessionInstanceId;
     }
-    if (!st.engineOpenTools.has(data.toolUseId)) {
+    // 同一调用可能先报开始、后补全输入，此时重新判定它是否属于待完成工作。
+    if (isPluginServiceCommand(data)) {
+      if (st.engineOpenTools.delete(data.toolUseId)) {
+        refreshEngineOpenToolDeadlines(st, Date.now());
+      }
+    } else if (!st.engineOpenTools.has(data.toolUseId)) {
       const now = Date.now();
       const deadline = st.turnRunning && !background ? null : now + PLUGIN_ENGINE_OPEN_WORK_CAP_MS;
       st.engineOpenTools.set(data.toolUseId, { deadline, observed: true });

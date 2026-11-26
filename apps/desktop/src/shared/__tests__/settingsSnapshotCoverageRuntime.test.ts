@@ -166,6 +166,7 @@ describe('production reader to v2 coverage seam', () => {
         'im.imessage.agents.pi.providerId',
         'im.imessage.groupPermissionMode',
         'im.imessage.permissionMode',
+        'shortcuts.copy-session-link',
         'shortcuts.open-quick-switcher',
         'shortcuts.region-screenshot',
         'shortcuts.session-history-back',

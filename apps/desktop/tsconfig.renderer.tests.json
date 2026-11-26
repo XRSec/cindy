@@ -8,7 +8,7 @@
     "src/capture-renderer/**/*.test.ts",
     "src/capture-renderer/**/*.test.tsx",
     "src/capture-renderer/**/__tests__/**/*",
-    "src/renderer/vite-env.d.ts",
+    "src/renderer/**/*.d.ts",
     "*.d.ts"
   ]
 }

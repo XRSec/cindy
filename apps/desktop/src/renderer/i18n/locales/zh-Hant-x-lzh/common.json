@@ -1,16 +1,4 @@
 {
-  "googleSubscription": {
-    "usage": "Google 用量",
-    "quotaUnavailable": "帳號剩餘額度暫時無法取得",
-    "quotaGuide": "此版本 ACP 未提供帳號額度及重設時間，可在官方 Antigravity CLI 輸入 /usage 查看。",
-    "openQuotaGuide": "查看官方額度查詢方法",
-    "moneyUnavailable": "目前介面未提供 credits 餘額及實際費用。",
-    "context": "本工作階段上下文（最近回報）",
-    "lastTurnTokens": "最近一輪 Tokens",
-    "unavailable": "暫時無法取得",
-    "modelControlsThinking": "此模型自行控制推理強度。",
-    "noFastMode": "此來源未提供獨立的 Fast / Standard 切換。"
-  },
   "runtimePlugins": {
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
@@ -2794,7 +2782,7 @@
         "description": "Ubuntu 用系統 .deb 安裝套件。Arch Linux 與 Omarchy 用受管之使用者目錄安裝程式，採同一份已驗之 .deb 內容，無須 Debian 套件管理器。",
         "item1": "Ubuntu：用 sudo apt install ./cindy-<version>-<arch>.deb。Arch/Omarchy：請依 docs/linux.md 中之使用者目錄安裝指南行之。",
         "item2": "點擊更新後，系統 .deb 安裝須授權；使用者目錄安裝無須系統密碼即可易版。他套件管理器所裝之版，請經對應之套件管理器更新。",
-        "item3": "Linux x64 與 arm64 支援 Beta 渠道。Linux 唯於君擇重新啟動時施更新，閒置時不自動安裝。"
+        "item3": "Linux x64 與 arm64 支援 Beta 渠道。使用者目錄所裝者，閒時可自行安裝更新；已設免密授權的系統 .deb 所裝者，閒時亦可自行安裝更新，其餘系統 .deb 所裝者，唯於君擇重新啟動時施更新。"
       },
       "qnaTitle": "徑問",
       "qnaDescription": "未得其解？徑問君所欲為",
@@ -2869,7 +2857,7 @@
       "openLogsDirError": "日誌目錄未能啟",
       "autoUpdateLabel": "閒時自裝更新",
       "autoUpdateDescription": "更新取下既畢，若此機 10 分鐘無操作且無差事方行，則自重啟應用以成安裝。",
-      "linuxUpdateDescription": "更新於君擇重啟時生效。系統 .deb 安裝須系統密碼，使用者目錄安裝則否。他法所裝者，請以相應套件管理器更新。",
+      "linuxUpdateDescription": "系統 .deb 安裝須系統密碼，更新於君擇重啟時生效；使用者目錄安裝則無須密碼，可於閒時自行安裝。他法所裝者，請以相應套件管理器更新。",
       "autoUpdateEnabledToast": "已啟閒時自裝更新",
       "autoUpdateDisabledToast": "已闔閒時自裝更新",
       "autoUpdateSaveFailed": "自更新之設未能存",
@@ -4397,27 +4385,6 @@
         "groupMembersFailed": "暫不能讀組內諸機之狀態。",
         "hiddenBanner": "已隱於此機模型之選。所藏與方用之差事皆不受其擾。"
       },
-      "antigravity": {
-        "configure": "手動連接",
-        "install": "一鍵安裝並連線",
-        "update": "更新 Antigravity CLI",
-        "installing": "安裝中…",
-        "setupHint": "Cindy 會下載並驗證官方 Antigravity CLI，僅使用 Google AI 訂閱額度。",
-        "activeAccount": "目前的 Google 帳號",
-        "existing": "本機預設帳號",
-        "removeAccount": "移除帳號",
-        "removeDescription": "移除此帳號在 Cindy 的本機授權與設定，保留會話記錄。",
-        "removeDefaultDescription": "解除 Cindy 與此帳號的連線，保留此 Mac 的 Google 登入與會話記錄。",
-        "accountBusy": "Google 任務或帳號操作進行中，請稍候再試。",
-        "account": "Google 帳號 {{number}}",
-        "refreshQuota": "更新額度",
-        "legacyQuota": "新增 Google 帳號後，即可在 Cindy 中查看該帳號的額度。",
-        "noQuota": "暫時無法讀取 Google 額度。",
-        "failed": "無法完成 Google 帳號操作。",
-        "installConfirmTitle": "安裝 Antigravity CLI？",
-        "installConfirmDescription": "此機未裝 Antigravity CLI。確認則自取新版安之，既成即啟 Google 登入。",
-        "installConfirmButton": "安裝並登入"
-      },
       "genericOAuth": {
         "subtitle": "訂閱名籍",
         "reopenLoginPage": "重啟登門頁",
@@ -4682,6 +4649,15 @@
       "menu": {
         "disableProvider": "停此供方",
         "enableProvider": "啟此供方",
+        "icon": "連接之徽",
+        "appearance": "名與徽",
+        "ownImage": "自擇圖",
+        "imageError": "請擇 PNG、JPG 或 WebP 圖，不逾 10 MB。",
+        "connectionIcon": {
+          "default": "如常",
+          "personal": "私用",
+          "work": "公用"
+        },
         "hideProvider": "隱於模型之選",
         "showProvider": "顯於模型之選"
       },
@@ -4783,6 +4759,27 @@
         "custom": "續自訂之設，可取模型清單或親增之。",
         "configure": "往設之",
         "keepCustom": "續自訂"
+      },
+      "antigravity": {
+        "configure": "手動連接",
+        "install": "一鍵安裝並連線",
+        "update": "更新 Antigravity CLI",
+        "installing": "安裝中…",
+        "setupHint": "Cindy 會下載並驗證官方 Antigravity CLI，僅使用 Google AI 訂閱限額。",
+        "activeAccount": "目前的 Google 帳號",
+        "existing": "本機預設帳號",
+        "removeAccount": "移除帳號",
+        "removeDescription": "移除此帳號在 Cindy 的本機授權與設定，保留對話記錄。",
+        "removeDefaultDescription": "解除 Cindy 與此帳號的連線，保留此 Mac 的 Google 登入與對話記錄。",
+        "accountBusy": "Google 任務或帳號操作進行中，請稍候再試。",
+        "account": "Google 帳號 {{number}}",
+        "refreshQuota": "更新限額",
+        "legacyQuota": "新增 Google 帳號後，即可在 Cindy 中查看該帳號的限額。",
+        "noQuota": "暫時無法讀取 Google 限額。",
+        "failed": "無法完成 Google 帳號操作。",
+        "installConfirmTitle": "安裝 Antigravity CLI？",
+        "installConfirmDescription": "此機未裝 Antigravity CLI。確認則自取新版安之，既成即啟 Google 登入。",
+        "installConfirmButton": "安裝並登入"
       }
     },
     "experimental": {
@@ -7150,7 +7147,14 @@
           "routeUnavailable": "不可達",
           "routeMeasuring": "測速中…",
           "routeDirectUnavailableHint": "今網路未能直達此器",
-          "routePreferenceFailed": "易道未成，請復試之"
+          "routePreferenceFailed": "易道未成，請復試之",
+          "autoRule": {
+            "title": "自動擇路之規",
+            "faster": "擇延遲更低之途，微差則尚直連。",
+            "thresholds": "中轉快於直連 25–50 ms 以上則轉中轉；直連復至差 15 ms 以內則歸直連。",
+            "cooldown": "常易隔三十息以防抖；若今途驟劣（慢二倍且逾 100 ms）則立易。",
+            "peerOverride": "若彼端自定直連或中轉，或版本尚舊，則從彼端之設與能。"
+          }
         },
         "protocol": {
           "agentNet": "Agent-Net",
@@ -7273,6 +7277,122 @@
           "disableBlocked": {
             "controller-encryption-required": "本機已選「唯用 Agent-Net」。須先於本機解此限，乃可使彼機返 Device Link。",
             "agent-net-only-relay": "此連線之網絡唯通 Agent-Net，不可返 Device Link。須先改用支援 Device Link 之線路。"
+          }
+        },
+        "peerUpdate": {
+          "availableTip": "有新版 {{version}}，點之即更",
+          "downloading": "方取 {{version}}…",
+          "relaunching": "方重啟以更 {{version}}…",
+          "confirm": {
+            "title": "更「{{name}}」之 Cindy 乎？",
+            "selfTitle": "更此機之 Cindy 乎？",
+            "description": "將自 {{from}} 更至 {{to}}。既成，彼機 Cindy 將重啟，遠連暫斷。",
+            "selfDescription": "將自 {{from}} 更至 {{to}}。既成，此機 Cindy 將重啟。",
+            "busyWarning": "彼機方有行役或幕後之務，重啟則中輟。",
+            "selfBusyWarning": "此機方有行役或幕後之務，重啟則中輟。",
+            "linuxPermissionHint": "Linux 所管之裝，或須於彼機入系統密匙。",
+            "windowsPermissionHint": "若裝於護目錄，或須於彼機允系統之權。",
+            "action": "即刻更新"
+          },
+          "toast": {
+            "started": "已啟「{{name}}」更至 {{version}}",
+            "relaunching": "「{{name}}」方重啟以更 {{version}}",
+            "versionChanged": "「{{name}}」新版已易，請復啟卡片核之",
+            "noUpdate": "「{{name}}」今無可裝之新版",
+            "busy": "「{{name}}」方行他更，少頃再試",
+            "failed": "未能更「{{name}}」之 Cindy"
+          }
+        },
+        "tabs": {
+          "aria": "拓撲圖觀",
+          "devices": "器聯",
+          "providers": "遠供"
+        },
+        "providers": {
+          "empty": "今無方行之遠供務。擇他機或所享之供以啟務，行間即見其徑與驛。",
+          "noMatch": "無合此篩之務、機或驛。",
+          "searchPlaceholder": "索務、機或驛…",
+          "clearFilter": "清篩",
+          "expand": "展",
+          "collapse": "斂",
+          "groupTitle": "{{provider}} 供群",
+          "groupCount": "凡 {{count}} 機",
+          "groupIdleSummary": "餘 {{count}} 機：在席 {{online}} · 離席 {{offline}}",
+          "filter": {
+            "aria": "依務態篩之",
+            "all": "諸繫之務 ({{count}})",
+            "running": "唯行中 ({{count}})"
+          },
+          "columns": {
+            "tasks": "吾務",
+            "path": "通途",
+            "machines": "遠供之機"
+          },
+          "usage": {
+            "remoteModel": "遠模"
+          },
+          "bundle": {
+            "mixed": "{{running}} 行中 · {{ready}} 待命",
+            "runningOnly": "{{running}} 行中",
+            "readyOnly": "{{ready}} 待命",
+            "countBadge": "凡 {{count}}",
+            "popoverTitle": "繫於 {{name}} 之務 ({{count}})"
+          },
+          "badge": {
+            "own": "吾機",
+            "groupMember": "群員",
+            "share": "他戶所享",
+            "shareShort": "所享",
+            "shareGroup": "所享供群 · {{count}} 機",
+            "shareGroupShort": "享群 · {{count}} 機"
+          },
+          "relayRole": {
+            "officialShort": "官驛",
+            "selfHostedShort": "自驛",
+            "sharerRelayShort": "享主之驛",
+            "officialFull": "Cindy 官驛",
+            "selfHostedFull": "吾之自驛",
+            "sharerRelayFull": "享主自建之驛"
+          },
+          "status": {
+            "ready": "已備",
+            "busy": "方忙",
+            "paused": "已輟",
+            "idle": "閒置",
+            "standby": "候命"
+          },
+          "machineLine": {
+            "live": "{{flow}} · 承 {{count}} 務",
+            "ready": "已備 · 承 {{count}} 務"
+          },
+          "popover": {
+            "models": "所用之模",
+            "tasksCount": "所承之務 ({{count}})",
+            "clickToOpenHint": "點之即赴",
+            "relayHost": "驛址",
+            "relayRegion": "域",
+            "relayHop": "本機至驛",
+            "relayLoad": "經此驛者",
+            "relayLoadValue": "{{machines}} 機 · {{tasks}} 務"
+          },
+          "idleStrip": {
+            "summary": "另有 {{count}} 遠供在席候命，今無務召之",
+            "show": "展閒供",
+            "hide": "斂閒供"
+          },
+          "stats": {
+            "empty": "今無方行之遠供務",
+            "tasks": "{{total}} 務",
+            "tasksWithRunning": "{{total}} 務（{{running}} 行中）",
+            "machines": "{{active}} 供機",
+            "machinesWithTotal": "活 {{active}} / 凡 {{total}} 供機",
+            "relays": "{{count}} 驛"
+          },
+          "legend": {
+            "live": "青虛流線：方通訊息",
+            "ready": "綠實線：Agent-Net 脈通",
+            "busy": "橙點：務行中 / 機方忙",
+            "error": "朱點線：不應或已輟"
           }
         }
       }
@@ -7402,7 +7522,8 @@
       "localNetwork": {
         "label": "區域網路",
         "deniedHint": "無此權，同網之電腦與手機不得直連此機，唯經中繼，其速遲矣。",
-        "settingsHint": "請於「系統設定 › 隱私權與安全性 › 區域網路」啟 Cindy，歸此即自生效。"
+        "promptedHint": "請於系統彈框中點「允許」；若無彈框，可往系統設定手啟之。",
+        "settingsHint": "於「隱私權與安全性」覓「區域網路」而啟 Cindy；若列中無之，點「+」添此應用，歸即自效。"
       }
     },
     "imBot": {
@@ -7870,10 +7991,6 @@
           "label": "截圖",
           "description": "於任一應用程式中截圖，可加標註、釘於螢幕，或交 {{appName}} 處置"
         },
-        "open-quick-switcher": {
-          "label": "速切",
-          "description": "尋並啟案或差事"
-        },
         "toggle-sidebar": {
           "label": "顯隱側欄",
           "description": "收或展左側差事錄"
@@ -7989,6 +8106,14 @@
         "switch-session-9": {
           "label": "至第 9 差事",
           "description": "躍至側欄第 9 則可見差事"
+        },
+        "open-quick-switcher": {
+          "label": "速切",
+          "description": "尋並啟案或差事"
+        },
+        "copy-session-link": {
+          "label": "錄差事連結",
+          "description": "錄當前差事之連結"
         }
       },
       "none": "未設",
@@ -9593,7 +9718,8 @@
         "createTitle": "增 MCP 伺服器",
         "editTitle": "修 MCP 伺服器",
         "desc": "存後，新啟或重啟之 Agent 會話方生效，運行中者不擾。各引擎原生配置仍各自管理。",
-        "teammateDesc": "存後，同伴自本對話下一則訊息可載入工具，無須新建差事。"
+        "teammateDesc": "存後，同伴自本對話下一則訊息可載入工具，無須新建差事。",
+        "embeddedGuide": "助手為此差事啟 MCP 設定表。依供方所示，核已填之項，補其闕，乃存之。"
       },
       "fields": {
         "name": "顯名",
@@ -12034,6 +12160,8 @@
         "loadEarlierFailed": "更早之訊未能載，請再試",
         "emptyTitle": "群議寂寂，尚無一言",
         "emptyDescription": "君先開言，群賢畢至，自當接續。@ 某同伴則僅令其答。",
+        "emptyDescriptionWithAssistant": "可 @Cindy，或自右上邀友與同伴。",
+        "emptyDescriptionInvite": "可自右上邀友與同伴。",
         "roundEnded": "同伴言畢",
         "stepTag": "第 {{count}} 步",
         "sending": "方遣",
@@ -12365,7 +12493,7 @@
         "loginRequired": "請先登入當前名籍，再試。",
         "requestFailed": "暫不能連群議服務，請稍後再試。",
         "copyFailed": "錄之未成，請選取連結手錄之。",
-        "createDescription": "可擇同伴，亦可先立群議，再邀友入之。",
+        "createDescription": "群既立，可邀友與同伴。",
         "settings": {
           "name": "群名",
           "topic": "群之主題",
@@ -13721,6 +13849,7 @@
           "overloadRetryingNoCount": "模型服務繁忙，方自動再試…",
           "overloadFailed": "⚠️ 模型服務繁忙：上游暫無餘力。可於此重發此訊再試，或於 Cindy 易一模型。（於桌面端點「再試」亦可續其差事，然其果不返此訊。）"
         },
+        "openAiReconnect": "請在 Cindy 設定 → 模型供應商 → OpenAI 中重新連線 ChatGPT，然後在這裡傳送訊息繼續。",
         "audioInputUnavailable": "今所接模型未能直辨其聲。可請 Cindy 先錄為文字，再續其事。",
         "toolLoop": {
           "generic": "模型屢呼工具過甚，Cindy 已止此輪，以免無窮循環。可遣新訊以續。",
@@ -14834,24 +14963,6 @@
       "listAria": "權柄模式",
       "autoFallback": "自動審批暫不可用，已切換為預設權柄；需時將詢問君。",
       "modes": {
-        "antigravity": {
-          "ask": {
-            "label": "預設權柄",
-            "description": "編輯和指令操作按需由你核准。"
-          },
-          "acceptEdits": {
-            "label": "許修改",
-            "description": "可直接編輯檔案，其他操作按需由你核准。"
-          },
-          "auto": {
-            "label": "自審",
-            "description": "可自動編輯工作區內的檔案及執行安全指令，高風險操作仍需確認。"
-          },
-          "bypassPermissions": {
-            "label": "完全存取",
-            "description": "一般操作直接允許，可存取工作區外的檔案及連網執行指令。"
-          }
-        },
         "claude-code": {
           "ask": {
             "label": "預設權柄",
@@ -14900,11 +15011,11 @@
         },
         "acp": {
           "ask": {
-            "label": "逐項確認",
+            "label": "預設權柄",
             "description": "Agent 求權時由君裁可；Agent 未求確認之舉，Cindy 無從攔阻。"
           },
           "default": {
-            "label": "常法",
+            "label": "預設權柄",
             "description": "依 Agent 之常法行事；其請權限，由君定之。"
           },
           "acceptEdits": {
@@ -14912,16 +15023,34 @@
             "description": "Agent 逕改文件；他事請權限，由君定之。"
           },
           "auto": {
-            "label": "自斷",
+            "label": "自審",
             "description": "Agent 自斷何事須確認；其請權限，由君定之。"
           },
           "plan": {
-            "label": "但謀劃",
+            "label": "謀定模式",
             "description": "Agent 唯析事謀劃，不改文件。"
           },
           "bypassPermissions": {
-            "label": "盡許",
+            "label": "完全存取",
             "description": "Agent 所求之權，一概自許。"
+          }
+        },
+        "antigravity": {
+          "ask": {
+            "label": "預設權柄",
+            "description": "編輯和指令操作按需由你核准。"
+          },
+          "acceptEdits": {
+            "label": "許修改",
+            "description": "可直接編輯檔案，其他操作按需由你核准。"
+          },
+          "auto": {
+            "label": "自審",
+            "description": "可自動編輯工作區內的檔案及執行安全指令，高風險操作仍需確認。"
+          },
+          "bypassPermissions": {
+            "label": "完全存取",
+            "description": "一般操作直接允許，可存取工作區外的檔案及連網執行指令。"
           }
         }
       }
@@ -15745,6 +15874,8 @@
       "codexHelperUnverified": "未能核實此差事之 cindy_helper 是否可用；差事結果或無法回傳。",
       "requestFormatError": "應用程式所發請求格式有謬，此答未能竟。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
+      "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "upstreamStatusError": "上游返 {{status}}，此答未竟。",
       "messageNotSent": "此信未發。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
@@ -16288,7 +16419,7 @@
         "groupSwitch": "已自易一機續之"
       },
       "autoResumeSeparator": {
-        "label": "連線中斷，已自續"
+        "label": "未得答，已自續"
       },
       "autoResumePending": {
         "label": "方重連",
@@ -16582,7 +16713,7 @@
       "REMOTE_WORKDIR_UNAVAILABLE": "遠端工作目錄今不可用。請確認彼機上之目錄猶在，然後再試。",
       "REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE": "機端暫不能確知此訊已遣否。請稍後再試，勿重遣同一訊。",
       "REMOTE_AGENT_UNAVAILABLE": "未能與行 Agent 之機通信，請閱錯誤詳情。",
-      "REMOTE_AGENT_TIMEOUT": "候行 Agent 之機回應逾時，結果未明。再試前請先察差事進展。",
+      "REMOTE_AGENT_TIMEOUT": "行 Agent 之機尚未應。請先察差事進展。若尚在行，或已有果，則無須再試。",
       "REMOTE_AGENT_LINK_BUSY": "與行 Agent 之機通信繁忙，請稍候再試。",
       "REMOTE_AGENT_UNRESPONSIVE": "行 Agent 之機屢未回應，已暫停呼叫。請稍候再試。",
       "REMOTE_AGENT_OFFLINE": "行 Agent 之機已離線，待其重連再試。",
@@ -16829,6 +16960,8 @@
       "retryIn": "{{seconds}} 秒後自試"
     },
     "subscriptionAccountError": {
+      "unreachable": "Codex 帳號服務暫不可達。",
+      "rechecking": "Codex 帳號服務暫不可達，至 {{resetAt}} 將復試。",
       "poolModelLimited": "此模型訂閱之額已盡，可先易模型。",
       "poolRetryUntil": "俟 {{resetAt}} 後可再試。",
       "poolOtherSignedOut": "另有訂閱帳號已退出，可於行此任務之機重新登入而試。",
@@ -16839,6 +16972,10 @@
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
+    },
+    "filePreview": {
+      "changed": "卷已易",
+      "refreshHint": "點之即重載"
     }
   },
   "ccAgent": {
@@ -18628,6 +18765,7 @@
         "intervalChip": "畢後計時 · {{schedule}}"
       },
       "scheduleMenu": {
+        "custom": "自定 Cron",
         "intervalMinutes": "分（每 N 分）",
         "interval": "Hourly（每 N 時）",
         "daily": "Daily（每日）",
@@ -19325,6 +19463,7 @@
     }
   },
   "commandPalette": {
+    "buddyNewHint": "於同伴設定中選「{{restart}}」，可重建當前語境，舊訊仍存。欲另議一事，可在訊息操作中選「{{startTopic}}」。",
     "viewSkillDetails": "觀技藝之詳",
     "projectSkillNotLoaded": "今之 Pi 差事尚未載此案之 Skill，新差事將自試載之",
     "pluginSkillSetup": {
@@ -22801,6 +22940,16 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "existing": {
+      "menu": "更多新增方式",
+      "connect": "連接既有登入…",
+      "found": "發現 {{count}} 個可連接的登入",
+      "title": "{{device}} 上的既有登入",
+      "note": "Cindy 將與終端機共用所選帳號的設定。",
+      "attach": "連接",
+      "choose": "選擇其他目錄…",
+      "unverified": "無法確認此目錄中的訂閱登入。"
+    },
     "pluginSignIn": {
       "method": "登入之法",
       "secretHint": "Key 唯付法器，藏於此帳號之篋；Cindy 不存，亦不傳他機。",
@@ -23238,5 +23387,17 @@
     "review": "$t(macControlPermission.selectApp)\n系統若提供「選擇 App」，可限定控制範圍。完整控制可存取所有 App 和資料。若同意，請逐項閱讀並按「OK」確認，再按視窗底部的允許按鈕。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「Override System Protections」；已在清單中的，在 ⓘ 裡打開「Control Your Entire Mac and All Apps」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
     "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「System & App Protection Override」按 {{app}} 右側的 ⓘ，打開「Control Your Entire Mac and All Apps」。"
+  },
+  "googleSubscription": {
+    "usage": "Google 用量",
+    "quotaUnavailable": "帳號剩餘限額暫時無法取得",
+    "quotaGuide": "此版本 ACP 未提供帳號限額及重設時間，可在官方 Antigravity CLI 輸入 /usage 查看。",
+    "openQuotaGuide": "查看官方限額查詢方法",
+    "moneyUnavailable": "目前介面未提供 credits 餘額及實際費用。",
+    "context": "本差事上下文（最近回報）",
+    "lastTurnTokens": "最近一輪 Tokens",
+    "unavailable": "暫時無法取得",
+    "modelControlsThinking": "此模型自行控制推理強度。",
+    "noFastMode": "此來源未提供獨立的 Fast / Standard 切換。"
   }
 }

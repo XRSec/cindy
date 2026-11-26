@@ -198,7 +198,7 @@ function harness(options: {
     setWtBranchPreferenceSaving: vi.fn(), setWtBranchSync: vi.fn(), setWtBranchPreferenceError: vi.fn(),
     setWtBaseRepo: vi.fn(), setWtSourceBranch: vi.fn(), setWtSupportsRecoveryKeyDiscard: vi.fn(),
     setWtConfirmedIneligible: vi.fn(), setWtPreferenceSaving: vi.fn(),
-    setRemoteDraftPluginEngine: vi.fn(),
+    setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     rememberCreatedTaskWorkspace: vi.fn(), dataOwnerId: 'owner-1',
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
@@ -320,7 +320,7 @@ describe('Agent location chosen on a controlled new-task draft', () => {
       selectableDevices: listed ? [{ deviceId, online: false }] : [],
       selectableDevicesLoaded: loaded,
       controlledModelRoute: { catalogHostDeviceId },
-      isProviderShareAgentDeviceId, patchDraft, setAlternateModel, setDlSel,
+      isProviderShareAgentDeviceId, patchDraft, setAlternateModel, setDlSel, forgetRemoteAlternateDraftModel: vi.fn(),
       log: { warn: vi.fn() },
     })();
     if (clears) {
@@ -340,7 +340,8 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       setAlternateModel: vi.fn(), usesDeviceCatalog: true,
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), rememberAgentDeviceSelection: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      rememberAgentDeviceSelection: vi.fn(),
       savedDraft: { lastByVendor: { codex: { effort: 'high' } } },
       normalizeDbAgentKind, dbToMakerAgentKind, modelCatalogKey, patchDraft,
       effectiveAgentDeviceId: undefined, isDeviceLinkDraft: true, deviceLinkInitial: null,
@@ -1466,7 +1467,7 @@ describe('the remote draft holder follows the displayed model', () => {
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       ...bindings, localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(),
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, setDlSel: vi.fn(), patchDraft: vi.fn(),
       catalogDeviceId: 'target-device', usesDeviceCatalog: true,
       dlRuntimeTouchedRef: { current: false }, dlExplicitChoiceRef: { current: false },
@@ -1509,7 +1510,7 @@ describe('the remote draft holder follows the displayed model', () => {
         resolveDeviceLinkDraftDefaults, setDlSel: vi.fn(), pushActiveDraftPref,
         dlSel: staleHolder, deviceLinkInitial: staleHolder, isCloudDeviceId,
         markDefaultTupleCustomized: vi.fn(), patchActiveTuplePrefs: vi.fn(),
-        setRemoteDraftPluginEngine: vi.fn(), setAlternateModel: vi.fn(),
+        setRemoteDraftPluginEngine: vi.fn(), setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(), localAlternate: null,
       });
     handleModelDidChange('shared-model');
     expect(pushActiveDraftPref).toHaveBeenCalledTimes(writes);
@@ -1626,7 +1627,7 @@ describe('the seeded source is pinned only by an explicit model or source choice
       pushActiveDraftPref: vi.fn(),
       activePluginEngine: null,
       dlPluginEngine: null,
-      setRemoteDraftPluginEngine: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     };
     // 显式来源(用户为这个目标**明确选过**的那家)。没有显式选择时是 null。
     const explicitProviderId = () => callback<() => string | null>('explicitDraftProviderId', {
@@ -1640,9 +1641,14 @@ describe('the seeded source is pinned only by an explicit model or source choice
 
   it('does not pin the seeded source after a permission-only edit', () => {
     const h = harness();
+    const setRemoteDraftPermission = vi.fn();
     callback<(mode: string) => void>('handlePermissionModeDidChange', {
-      ...h.common, isDeviceLinkDraft: true,
+      ...h.common,
+      isDeviceLinkDraft: true,
+      effectiveDeviceLinkDeviceId: 'dev-1',
+      setRemoteDraftPermission,
     })('auto');
+    expect(setRemoteDraftPermission).toHaveBeenCalledWith({ deviceId: 'dev-1', permissionMode: 'auto' });
     expect(h.dlRuntimeTouchedRef.current).toBe(true);
     expect(h.dlExplicitChoiceRef.current).toBe(false);
     expect(h.explicitProviderId()).toBeNull();
@@ -1817,6 +1823,7 @@ it('persists an explicit replacement model directly to newMakerDraft even when t
     effectiveRemoteHostId: null,
     effectiveAgentDeviceId: undefined,
     setAlternateModel,
+    forgetRemoteAlternateDraftModel: vi.fn(),
     setRemoteDraftPluginEngine: vi.fn(),
     setDraftFavoriteAnchor: vi.fn(),
     getDraft: () => ({ pluginModel: { pluginId: 'p', modelId: 'm' }, modelGroup: null, pluginEngine: null }),
@@ -1856,6 +1863,7 @@ it('persists remote agentDevice switches and keeps same-device holder selections
       effectiveAgentDeviceId,
       effectiveRemoteHostId: null,
       setAlternateModel,
+      forgetRemoteAlternateDraftModel: vi.fn(),
       setRemoteDraftPluginEngine: vi.fn(),
       setDraftFavoriteAnchor: vi.fn(),
       getDraft: () => ({}),
