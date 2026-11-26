@@ -9,6 +9,7 @@
 // app's bundle id; the extension's sandbox may only read that folder. The folder is written
 // into both Info.plists here, so an app without the extension never writes widget data.
 // Needs the macOS 14 SDK; otherwise every step is skipped. CINDY_DESKTOP_WIDGETS=0 skips on purpose.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,6 +41,11 @@ const FONTS = ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf'];
 const LOCALIZATIONS = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT'];
 
 function log(message) {
+  if (process.env.CINDY_LOCAL_FORMATTED === '1') {
+    if (message.startsWith('extension skipped:') || message.startsWith('addon skipped:')) return;
+    console.log(`      ✔ [desktop-widgets] ${message}`);
+    return;
+  }
   console.log(`[desktop-widgets] ${message}`);
 }
 
@@ -52,8 +58,13 @@ export function desktopWidgetsBuildSkipReason(arch = process.arch) {
   if (process.platform !== 'darwin') return 'not macOS';
   if (process.env.CINDY_DESKTOP_WIDGETS === '0') return 'CINDY_DESKTOP_WIDGETS=0';
   if (arch !== 'arm64' && arch !== 'x64') return `unsupported arch ${arch}`;
-  const probe = spawnSync('xcrun', ['--sdk', 'macosx', '--show-sdk-version'], { encoding: 'utf8' });
-  const version = probe.status === 0 ? probe.stdout.trim() : '';
+  const fp = process.env.CINDY_MAC_TOOLCHAIN_FINGERPRINT?.trim() || '';
+  const fpMatch = fp.match(/sdk=([0-9]+(?:\.[0-9]+)*)/);
+  let version = fpMatch ? fpMatch[1] : '';
+  if (!version) {
+    const probe = spawnSync('xcrun', ['--sdk', 'macosx', '--show-sdk-version'], { encoding: 'utf8' });
+    version = probe.status === 0 ? probe.stdout.trim() : '';
+  }
   const [major = 0, minor = 0] = version.split('.').map((part) => Number.parseInt(part, 10) || 0);
   if (major < MIN_SDK[0] || (major === MIN_SDK[0] && minor < MIN_SDK[1])) {
     return `macOS SDK ${version || 'unknown'} < ${MIN_SDK.join('.')}`;
@@ -161,6 +172,57 @@ function compileAssets(resources) {
   }
 }
 
+function hashWidgetInputs(arch) {
+  const hash = crypto.createHash('sha256');
+  hash.update('desktop-widgets-ext-v1\n');
+  hash.update(`arch=${arch}\n`);
+  const envFp = process.env.CINDY_MAC_TOOLCHAIN_FINGERPRINT?.trim();
+  if (envFp) {
+    hash.update(`toolchain=${envFp}\n`);
+  } else {
+    const probe = (cmd, args) => {
+      const r = spawnSync(cmd, args, { encoding: 'utf8' });
+      return r.status === 0 ? r.stdout.trim() : '';
+    };
+    hash.update(`sdk=${probe('xcrun', ['--sdk', 'macosx', '--show-sdk-version'])}\n`);
+    hash.update(`sdkBuild=${probe('xcrun', ['--sdk', 'macosx', '--show-sdk-build-version'])}\n`);
+    hash.update(`xcode=${probe('xcodebuild', ['-version'])}\n`);
+    hash.update(`swift=${probe('xcrun', ['swiftc', '--version']).split(/\r?\n/)[0] || ''}\n`);
+  }
+  const hashFile = (p) => {
+    hash.update(`F:${p}:`);
+    hash.update(crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'));
+    hash.update('\n');
+  };
+  const hashDir = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (entry.name === '.DS_Store') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) hashDir(full);
+      else if (entry.isFile()) hashFile(full);
+    }
+  };
+  hashFile(path.join(source, 'build.mjs'));
+  hashFile(path.join(source, 'MacWidgetSupport.swift'));
+  for (const file of SHARED_SOURCES) hashFile(path.join(shared, file));
+  for (const font of FONTS) hashFile(path.join(desktop, 'native/menubar', font));
+  for (const language of LOCALIZATIONS) hashDir(path.join(shared, `${language}.lproj`));
+  const assetsFrom = path.join(shared, 'Assets.xcassets');
+  hashFile(path.join(assetsFrom, 'Contents.json'));
+  for (const name of fs.readdirSync(assetsFrom).filter((entry) => /^(inline-)?logo-.+\.imageset$/.test(entry)).sort()) {
+    hashDir(path.join(assetsFrom, name));
+  }
+  return hash.digest('hex');
+}
+
+function widgetExtCacheDir(key) {
+  const root = process.env.CINDY_NATIVE_CACHE_DIR?.trim()
+    ? path.resolve(process.env.CINDY_NATIVE_CACHE_DIR.trim())
+    : path.join(desktop, 'node_modules', '.cache', 'cindy-native');
+  return path.join(root, 'desktop-widgets-ext', key);
+}
+
 /**
  * Installs the widget extension into a packaged `.app`. Local builds are ad-hoc signed;
  * release signing (`signMacAppWithIdentity` in scripts/ci/lib.mjs) re-signs every `.appex`
@@ -184,49 +246,76 @@ export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
   const dataPath = desktopWidgetDataPath(appId);
   const appex = path.join(appPath, 'Contents/PlugIns', `${EXTENSION_NAME}.appex`);
   fs.rmSync(appex, { recursive: true, force: true });
-  fs.mkdirSync(path.join(appex, 'Contents/MacOS'), { recursive: true });
-  const resources = path.join(appex, 'Contents/Resources');
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-widget-intents-'));
-  try {
-    const sources = [...SHARED_SOURCES.map((file) => path.join(shared, file)), path.join(source, 'MacWidgetSupport.swift')];
-    const toolchain = path.resolve(execFileSync('xcrun', ['--find', 'swiftc'], { encoding: 'utf8' }).trim(), '../../..');
-    const constValues = path.join(work, 'widgets.swiftconstvalues');
-    const protocols = path.join(work, 'protocols.json');
-    // Protocol conformances used by ComputerIntent.swift, including WidgetConfigurationIntent's AppIntent.
-    fs.writeFileSync(protocols, JSON.stringify(['AppIntent', 'AppEntity', 'EntityQuery', 'AppEnum', 'DynamicOptionsProvider']));
-    swiftc(arch, [
-      '-parse-as-library', '-application-extension', '-whole-module-optimization',
-      '-emit-const-values-path', constValues,
-      '-const-gather-protocols-list', protocols,
-      ...sources,
-      '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
-      '-o', path.join(appex, 'Contents/MacOS', EXTENSION_NAME),
-    ]);
-    const sourceList = path.join(work, 'sources');
-    const valuesList = path.join(work, 'const-values');
-    fs.writeFileSync(sourceList, sources.join('\n') + '\n');
-    fs.writeFileSync(valuesList, constValues + '\n');
-    fs.mkdirSync(resources, { recursive: true });
-    execFileSync('xcrun', [
-      'appintentsmetadataprocessor', '--module-name', MODULE_NAME,
-      '--output', resources, '--toolchain-dir', toolchain,
-      '--sdk-root', execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim(),
-      '--xcode-version', execFileSync('xcodebuild', ['-version'], { encoding: 'utf8' }).trim().split('Build version ')[1],
-      '--platform-family', 'macOS', '--deployment-target', MIN_SYSTEM, '--target-triple', triple(arch),
-      '--source-file-list', sourceList, '--swift-const-vals-list', valuesList,
-    ], { stdio: 'inherit' });
-    if (!fs.existsSync(path.join(resources, 'Metadata.appintents/extract.actionsdata'))) {
-      throw new Error('Desktop widget App Intents metadata was not generated');
+
+  const useCache = process.env.CINDY_NATIVE_CACHE !== '0';
+  const cacheKey = useCache ? hashWidgetInputs(arch) : null;
+  const cacheSlot = cacheKey ? widgetExtCacheDir(cacheKey) : null;
+  const cachedBinary = cacheSlot ? path.join(cacheSlot, 'Contents/MacOS', EXTENSION_NAME) : null;
+  const cachedMeta = cacheSlot
+    ? path.join(cacheSlot, 'Contents/Resources/Metadata.appintents/extract.actionsdata')
+    : null;
+
+  if (cacheSlot && cachedBinary && cachedMeta && fs.existsSync(cachedBinary) && fs.existsSync(cachedMeta)) {
+    fs.mkdirSync(path.dirname(appex), { recursive: true });
+    fs.cpSync(cacheSlot, appex, { recursive: true });
+    log(`extension payload cache hit (${cacheKey.slice(0, 10)})`);
+  } else {
+    fs.mkdirSync(path.join(appex, 'Contents/MacOS'), { recursive: true });
+    const resources = path.join(appex, 'Contents/Resources');
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-widget-intents-'));
+    try {
+      const sources = [...SHARED_SOURCES.map((file) => path.join(shared, file)), path.join(source, 'MacWidgetSupport.swift')];
+      const toolchain = path.resolve(execFileSync('xcrun', ['--find', 'swiftc'], { encoding: 'utf8' }).trim(), '../../..');
+      const constValues = path.join(work, 'widgets.swiftconstvalues');
+      const protocols = path.join(work, 'protocols.json');
+      // Protocol conformances used by ComputerIntent.swift, including WidgetConfigurationIntent's AppIntent.
+      fs.writeFileSync(protocols, JSON.stringify(['AppIntent', 'AppEntity', 'EntityQuery', 'AppEnum', 'DynamicOptionsProvider']));
+      swiftc(arch, [
+        '-parse-as-library', '-application-extension', '-whole-module-optimization',
+        '-emit-const-values-path', constValues,
+        '-const-gather-protocols-list', protocols,
+        ...sources,
+        '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
+        '-o', path.join(appex, 'Contents/MacOS', EXTENSION_NAME),
+      ]);
+      const sourceList = path.join(work, 'sources');
+      const valuesList = path.join(work, 'const-values');
+      fs.writeFileSync(sourceList, sources.join('\n') + '\n');
+      fs.writeFileSync(valuesList, constValues + '\n');
+      fs.mkdirSync(resources, { recursive: true });
+      execFileSync('xcrun', [
+        'appintentsmetadataprocessor', '--module-name', MODULE_NAME,
+        '--output', resources, '--toolchain-dir', toolchain,
+        '--sdk-root', execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim(),
+        '--xcode-version', execFileSync('xcodebuild', ['-version'], { encoding: 'utf8' }).trim().split('Build version ')[1],
+        '--platform-family', 'macOS', '--deployment-target', MIN_SYSTEM, '--target-triple', triple(arch),
+        '--source-file-list', sourceList, '--swift-const-vals-list', valuesList,
+      ], { stdio: 'inherit' });
+      if (!fs.existsSync(path.join(resources, 'Metadata.appintents/extract.actionsdata'))) {
+        throw new Error('Desktop widget App Intents metadata was not generated');
+      }
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
     }
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
-  compileAssets(resources);
-  for (const font of FONTS) {
-    fs.copyFileSync(path.join(desktop, 'native/menubar', font), path.join(resources, font));
-  }
-  for (const language of LOCALIZATIONS) {
-    fs.cpSync(path.join(shared, `${language}.lproj`), path.join(resources, `${language}.lproj`), { recursive: true });
+    compileAssets(resources);
+    for (const font of FONTS) {
+      fs.copyFileSync(path.join(desktop, 'native/menubar', font), path.join(resources, font));
+    }
+    for (const language of LOCALIZATIONS) {
+      fs.cpSync(path.join(shared, `${language}.lproj`), path.join(resources, `${language}.lproj`), { recursive: true });
+    }
+    if (cacheSlot) {
+      const parent = path.dirname(cacheSlot);
+      fs.mkdirSync(parent, { recursive: true });
+      const tmp = path.join(parent, `.tmp-${process.pid}-${Date.now()}`);
+      try {
+        fs.cpSync(appex, tmp, { recursive: true });
+        fs.rmSync(cacheSlot, { recursive: true, force: true });
+        fs.renameSync(tmp, cacheSlot);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
   }
   fs.writeFileSync(
     path.join(appex, 'Contents/Info.plist'),

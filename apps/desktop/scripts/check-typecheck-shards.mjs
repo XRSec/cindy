@@ -25,7 +25,12 @@ try {
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = 'tsconfig.json';
-const SHARDS = ['tsconfig.main.json', 'tsconfig.renderer.json'];
+const SHARDS = [
+  'tsconfig.main.json',
+  'tsconfig.main.tests.json',
+  'tsconfig.renderer.json',
+  'tsconfig.renderer.tests.json',
+];
 
 const host = {
   ...ts.sys,

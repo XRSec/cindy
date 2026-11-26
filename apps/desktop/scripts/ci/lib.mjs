@@ -5,10 +5,12 @@
 // 主流程逻辑由 build-* / publish-* 各自负责。
 // =============================================================================
 
-import { execSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { stepOk, stepWarn } from '../local-log.mjs';
 // createGunzip / pipeline 供下方 immutable-guard 下载复核用;sha256 / gzipFile / OSS 原语
 // 已抽到 scripts/shared/oss.mjs(下方 re-export),故不再本地 import crypto / createGzip。
 import { createGunzip } from 'node:zlib';
@@ -788,9 +790,285 @@ export function verifyMacContactsPermissions(appPath, { keychainAccessGroup, sig
   );
 }
 
+function pickLocalMacSignIdentityFromOutput(stdout, explicit) {
+  const text = String(stdout ?? '');
+  if (explicit) {
+    return text.includes(`"${explicit}"`) ? explicit : null;
+  }
+  const pinnedIdentity = 'Apple Development: xr_sec@icloud.com (P5969U4RZX)';
+  if (text.includes(`"${pinnedIdentity}"`)) {
+    return pinnedIdentity;
+  }
+  // Prefer Apple-issued identities (Apple Development / Mac Developer / Developer ID Application):
+  // they embed a real TeamIdentifier in CodeDirectory so macOS Keychain PartitionID records `teamid:<TEAM>`
+  // once instead of per-build `cdhash:`, preventing repeated Keychain password prompts across rebuilds.
+  for (const prefix of ['Apple Development:', 'Mac Developer:', 'Developer ID Application:']) {
+    const match = text.match(new RegExp(`"(${prefix}[^"]+)"`));
+    if (match?.[1]) return match[1];
+  }
+  if (text.includes('"XRSec Local Developer"')) {
+    return 'XRSec Local Developer';
+  }
+  return null;
+}
+
+export function resolveLocalMacSignIdentity() {
+  const explicit = process.env.CINDY_LOCAL_SIGN_IDENTITY?.trim() || '';
+  const res = spawnSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], {
+    encoding: 'utf8',
+  });
+  if (res.status === 0) {
+    const picked = pickLocalMacSignIdentityFromOutput(res.stdout, explicit);
+    if (picked) return picked;
+  }
+  return '-';
+}
+
+const execFileAsync = promisify(execFile);
+
+function isMachOBuffer(buf, bytesRead) {
+  if (bytesRead < 4) return false;
+  const magicBE = buf.readUInt32BE(0);
+  if (
+    magicBE === 0xfeedface ||
+    magicBE === 0xcefaedfe ||
+    magicBE === 0xfeedfacf ||
+    magicBE === 0xcffaedfe
+  ) {
+    return true;
+  }
+  // Universal / Fat Mach-O shares 0xcafebabe with Java .class files; Java stores
+  // minor/major version (>= 45) in bytes 4..7, whereas Fat Mach-O stores nfat_arch (1..20).
+  if (magicBE === 0xcafebabe && bytesRead >= 8) {
+    const nfatArch = buf.readUInt32BE(4);
+    return nfatArch >= 1 && nfatArch <= 20;
+  }
+  if (magicBE === 0xbebafeca && bytesRead >= 8) {
+    const nfatArch = buf.readUInt32LE(4);
+    return nfatArch >= 1 && nfatArch <= 20;
+  }
+  return false;
+}
+
+export function findMachOFiles(rootDir) {
+  const results = [];
+  if (!fs.existsSync(rootDir)) return results;
+  const headerBuf = Buffer.allocUnsafe(8);
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        let fd;
+        try {
+          fd = fs.openSync(full, 'r');
+          const bytesRead = fs.readSync(fd, headerBuf, 0, 8, 0);
+          if (isMachOBuffer(headerBuf, bytesRead)) results.push(full);
+        } catch {
+          // Ignore unreadable transient files.
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd);
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  return results.sort();
+}
+
+async function runWithBoundedConcurrency(items, concurrency, fn) {
+  let nextIndex = 0;
+  const worker = async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= items.length) return;
+      await fn(items[idx]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, () => worker()),
+  );
+}
+
+function findDirBundles(rootDir, ext, { maxDepth = Infinity, depthFirst = false } = {}) {
+  const out = [];
+  if (!fs.existsSync(rootDir)) return out;
+  const walk = (dir, depth) => {
+    if (depth > maxDepth) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.name.endsWith(ext)) {
+        if (depthFirst) walk(full, depth + 1);
+        out.push(full);
+      } else {
+        walk(full, depth + 1);
+      }
+    }
+  };
+  walk(rootDir, 1);
+  return out;
+}
+
+export async function fastLocalSignMacApp(
+  appPath,
+  helperEntitlementsPath,
+  mainEntitlementsPath,
+  { skipVerify = false, indent = 2 } = {},
+) {
+  const t0 = Date.now();
+  const signIdentity = resolveLocalMacSignIdentity();
+  const signArgs = ['--force', '--options', 'runtime', '--sign', signIdentity];
+
+  try {
+    await execFileAsync('/usr/bin/xattr', ['-dr', 'com.apple.provenance', appPath]);
+  } catch {
+    // Ignore when provenance attribute is absent.
+  }
+
+  const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
+  const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
+  const resourceToolsDir = path.join(appPath, 'Contents', 'Resources', 'tools');
+
+  const machoFiles = [
+    ...findMachOFiles(asarUnpackedDir),
+    ...findMachOFiles(resourceToolsDir),
+    ...findMachOFiles(frameworksDir),
+  ];
+
+  await runWithBoundedConcurrency(machoFiles, 8, async (filePath) => {
+    await execFileAsync('/usr/bin/codesign', [...signArgs, filePath]);
+  });
+
+  const resourceApps = findDirBundles(resourceToolsDir, '.app', { depthFirst: true });
+  for (const nestedApp of resourceApps) {
+    await execFileAsync('/usr/bin/codesign', [...signArgs, nestedApp]);
+  }
+
+  const helperApps = findDirBundles(frameworksDir, '.app');
+  await runWithBoundedConcurrency(helperApps, 4, async (helperApp) => {
+    await execFileAsync('/usr/bin/codesign', [
+      ...signArgs,
+      '--entitlements',
+      helperEntitlementsPath,
+      helperApp,
+    ]);
+  });
+
+  const frameworks = findDirBundles(frameworksDir, '.framework', { maxDepth: 1 });
+  await runWithBoundedConcurrency(frameworks, 4, async (fw) => {
+    await execFileAsync('/usr/bin/codesign', [...signArgs, fw]);
+  });
+
+  const plugInsDir = path.join(appPath, 'Contents', 'PlugIns');
+  if (fs.existsSync(plugInsDir)) {
+    const appexList = fs
+      .readdirSync(plugInsDir)
+      .filter((entry) => entry.endsWith('.appex'))
+      .map((entry) => path.join(plugInsDir, entry));
+    for (const appex of appexList) {
+      const entFlag =
+        path.basename(appex) === DESKTOP_WIDGETS_EXTENSION
+          ? ['--preserve-metadata=entitlements']
+          : ['--entitlements', APP_EXTENSION_ENTITLEMENTS_PATH];
+      await execFileAsync('/usr/bin/codesign', [...signArgs, ...entFlag, appex]);
+    }
+  }
+
+  await execFileAsync('/usr/bin/codesign', [
+    ...signArgs,
+    '--entitlements',
+    mainEntitlementsPath,
+    appPath,
+  ]);
+
+  const idLabel = signIdentity === '-' ? 'ad-hoc' : signIdentity;
+  stepOk(`Signed ${path.basename(appPath)} (${idLabel} · ${machoFiles.length} Mach-O files)`, {
+    indent,
+    ms: Date.now() - t0,
+  });
+
+  if (!skipVerify) {
+    const tv = Date.now();
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], {
+      stdio: 'pipe',
+    });
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      verifyMacContactsPermissions(appPath);
+    } finally {
+      console.log = origLog;
+    }
+    stepOk('Verified codesign & Contacts entitlements', { indent, ms: Date.now() - tv });
+  }
+
+  if (signIdentity !== '-') {
+    const teamId = readCodesignTeamIdentifier(appPath);
+    if (!teamId || teamId === 'not set') {
+      stepWarn(
+        `Identity "${signIdentity}" is self-signed (TeamIdentifier=not set); Keychain may re-prompt across rebuilds.`,
+        { indent },
+      );
+    }
+  }
+  return signIdentity;
+}
+
+export function signMacAppOuterBundleOnly(
+  appPath,
+  mainEntitlementsPath,
+  { signIdentity = resolveLocalMacSignIdentity(), skipVerify = false, indent = 2 } = {},
+) {
+  const t0 = Date.now();
+  execFileSync(
+    '/usr/bin/codesign',
+    [
+      '--force',
+      '--options',
+      'runtime',
+      '--entitlements',
+      mainEntitlementsPath,
+      '--sign',
+      signIdentity,
+      appPath,
+    ],
+    { stdio: 'pipe' },
+  );
+  const idLabel = signIdentity === '-' ? 'ad-hoc' : signIdentity;
+  stepOk(`Signed ${path.basename(appPath)} (${idLabel} · outer bundle)`, {
+    indent,
+    ms: Date.now() - t0,
+  });
+
+  if (!skipVerify) {
+    const tv = Date.now();
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], {
+      stdio: 'pipe',
+    });
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      verifyMacContactsPermissions(appPath);
+    } finally {
+      console.log = origLog;
+    }
+    stepOk('Verified codesign & Contacts entitlements', { indent, ms: Date.now() - tv });
+  }
+  return signIdentity;
+}
+
 export function adhocSignMacApp(appPath, helperEntitlementsPath, mainEntitlementsPath, arch) {
-  console.log('==> Ad-hoc signing macOS app for local packaged testing...');
-  const signBase = '/usr/bin/codesign --force --options runtime --sign -';
+  const signIdentity = resolveLocalMacSignIdentity();
+  console.log(
+    signIdentity === '-'
+      ? '==> Ad-hoc signing macOS app for local packaged testing...'
+      : `==> Signing macOS app with local identity "${signIdentity}"...`,
+  );
+  exec(`/usr/bin/xattr -dr com.apple.provenance "${appPath}" 2>/dev/null || true`);
+  const signBase = `/usr/bin/codesign --force --options runtime --sign "${signIdentity}"`;
   const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
 
   const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
@@ -807,9 +1085,31 @@ export function adhocSignMacApp(appPath, helperEntitlementsPath, mainEntitlement
   exec(`find "${frameworksDir}" -type f | while IFS= read -r f; do if file "$f" | grep -qE "Mach-O"; then ${signBase} "$f"; fi; done`);
   exec(`find "${frameworksDir}" -name "*.app" -exec ${signBase} --entitlements "${helperEntitlementsPath}" "{}" \\;`);
   exec(`find "${frameworksDir}" -maxdepth 1 -name "*.framework" -exec ${signBase} "{}" \\;`);
+
+  const plugInsDir = path.join(appPath, 'Contents', 'PlugIns');
+  if (fs.existsSync(plugInsDir)) {
+    for (const name of fs.readdirSync(plugInsDir).filter((entry) => entry.endsWith('.appex'))) {
+      const appex = path.join(plugInsDir, name);
+      const entitlements = name === DESKTOP_WIDGETS_EXTENSION
+        ? '--preserve-metadata=entitlements'
+        : `--entitlements "${APP_EXTENSION_ENTITLEMENTS_PATH}"`;
+      exec(`${signBase} ${entitlements} "${appex}"`);
+    }
+  }
+
   exec(`${signBase} --entitlements "${mainEntitlementsPath}" "${appPath}"`);
   exec(`/usr/bin/codesign --verify --deep --strict "${appPath}"`);
   verifyMacContactsPermissions(appPath);
+  if (signIdentity !== '-') {
+    const teamId = readCodesignTeamIdentifier(appPath);
+    if (!teamId || teamId === 'not set') {
+      console.warn(
+        `WARN: Identity "${signIdentity}" is self-signed (TeamIdentifier=not set). ` +
+          'macOS Keychain PartitionID records per-build cdhash instead of teamid, so new builds will re-prompt for Keychain access. ' +
+          'Add a free "Apple Development" certificate in Xcode -> Settings -> Accounts -> Manage Certificates for permanent zero-prompt builds.',
+      );
+    }
+  }
 }
 
 // ── macOS 正式签名 / 公证 / DMG(单点实现;publish-macos 与 package-desktop 共用)──
