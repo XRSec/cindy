@@ -4,7 +4,12 @@ import {
   ANTIGRAVITY_NATIVE_TOOL_NAMES,
   normalizeAntigravityToolName,
 } from '@cindy/maker-shared/tool-use-descriptor';
-import { subagentSpawnResultIndicatesRunning } from '@cindy/maker-shared/agent-task';
+import {
+  cleanSubagentPreviewText,
+  extractTaskBriefFallbackTitle,
+  stripSubagentMarkup,
+  subagentSpawnResultIndicatesRunning,
+} from '@cindy/maker-shared/agent-task';
 import type { BackgroundTaskSnapshot } from '../base-agent.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from '../claude-code/background-command-kind.js';
 import type { AntigravityCommandExit } from '../../types/events.js';
@@ -33,7 +38,9 @@ export interface AntigravityExitMeta {
     | 'all_stopped';
   readonly status?: 'completed' | 'failed' | 'stopped';
   readonly alive?: boolean;
+  readonly timestampMs?: number;
   readonly title?: string;
+  readonly subagentType?: string;
   readonly model?: string;
   readonly summary?: string;
   readonly outputFile?: string;
@@ -140,9 +147,18 @@ function isRawJsonlTranscriptPath(filePath: string | undefined): boolean {
   return typeof filePath === 'string' && /\.jsonl$/i.test(filePath.trim());
 }
 
+function extractRawOutputText(rawOutput: unknown): string {
+  if (typeof rawOutput === 'string') return rawOutput;
+  const raw = asObj(rawOutput);
+  if (typeof raw.output === 'string') return raw.output;
+  if (typeof raw.combinedOutput === 'string') return raw.combinedOutput;
+  return '';
+}
+
 export interface ParsedAntigravitySubagentOutput {
   childConversationId?: string;
   outputFile?: string;
+  combinedText: string;
   isAsyncLaunch: boolean;
 }
 
@@ -151,12 +167,16 @@ export function parseAntigravitySubagentOutput(
   rawOutput?: unknown,
 ): ParsedAntigravitySubagentOutput {
   const raw = asObj(rawOutput);
+  const rawText = extractRawOutputText(rawOutput);
+  const combinedText = fullText
+    ? (rawText && rawText !== fullText ? `${fullText}\n${rawText}` : fullText)
+    : rawText;
   let childConversationId = readStr(raw, ['conversationId', 'conversation_id']);
   let rawLogPath = fileUriToLocalPath(
     readStr(raw, ['logAbsoluteUri', 'log_absolute_uri', 'outputFile', 'output_file']),
   );
 
-  const trimmed = fullText.trim();
+  const trimmed = combinedText.trim();
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const parsed = asObj(JSON.parse(trimmed));
@@ -170,7 +190,7 @@ export function parseAntigravitySubagentOutput(
   }
 
   if (!childConversationId) {
-    const idMatch = SUBAGENT_ID_EXTRACTION_RE.exec(fullText);
+    const idMatch = SUBAGENT_ID_EXTRACTION_RE.exec(combinedText);
     if (idMatch?.[1]) childConversationId = idMatch[1];
   }
   if (childConversationId && !EXACT_CONVERSATION_UUID_RE.test(childConversationId)) {
@@ -178,7 +198,7 @@ export function parseAntigravitySubagentOutput(
     childConversationId = embedded?.[0];
   }
 
-  rawLogPath ??= extractFirstFileUriPath(fullText);
+  rawLogPath ??= extractFirstFileUriPath(combinedText);
   // `logAbsoluteUri` points to `.system_generated/logs/transcript.jsonl` (raw JSONL);
   // recognize it as proof of async launch, while only surfacing plain-text log paths as `outputFile`.
   const outputFile = rawLogPath && !isRawJsonlTranscriptPath(rawLogPath) ? rawLogPath : undefined;
@@ -201,6 +221,7 @@ export function parseAntigravitySubagentOutput(
   return {
     ...(childConversationId ? { childConversationId } : {}),
     ...(outputFile ? { outputFile } : {}),
+    combinedText,
     isAsyncLaunch,
   };
 }
@@ -215,14 +236,18 @@ export function parseAntigravityBackgroundCommandOutput(
   rawOutput?: unknown,
 ): ParsedAntigravityBackgroundCommandOutput {
   const raw = asObj(rawOutput);
-  const rawText = typeof raw.output === 'string' ? raw.output : '';
-  const combined = fullText ? (rawText ? `${fullText}\n${rawText}` : fullText) : rawText;
+  const rawText = extractRawOutputText(rawOutput);
+  const combined = fullText
+    ? (rawText && rawText !== fullText ? `${fullText}\n${rawText}` : fullText)
+    : rawText;
   const match = BACKGROUND_TASK_ID_RE.exec(combined);
   const nativeTaskId = (match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4])?.trim()
     || readStr(raw, ['taskId', 'task_id']);
-  const outputFile = fileUriToLocalPath(
+  const candidatePath = fileUriToLocalPath(
     readStr(raw, ['outputFile', 'output_file', 'logAbsoluteUri', 'log_absolute_uri']),
   ) ?? extractFirstFileUriPath(combined);
+  const outputFile =
+    candidatePath && !isRawJsonlTranscriptPath(candidatePath) ? candidatePath : undefined;
   return {
     ...(nativeTaskId ? { nativeTaskId } : {}),
     ...(outputFile ? { outputFile } : {}),
@@ -236,6 +261,7 @@ interface TrackedAntigravityTask {
   childConversationId?: string;
   nativeTaskId?: string;
   title?: string;
+  subagentType?: string;
   description?: string;
   model?: string;
   summary?: string;
@@ -296,6 +322,7 @@ export class AntigravityTaskTracker {
           : {}),
         toolUseId: entry.parentToolUseId,
         ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
         provider: 'antigravity',
         ...(entry.outputFile ? { outputFile: entry.outputFile } : {}),
         ...(entry.model ? { model: entry.model } : {}),
@@ -333,17 +360,16 @@ export class AntigravityTaskTracker {
     const name = normalizeAntigravityToolName(canonicalToolName);
     const input = asObj(rawInput);
     if (name === 'invoke_subagent') {
-      const title = readStr(input, [
-        'Role',
-        'TypeName',
-        'Name',
-        'toolSummary',
-        'description',
-        'task',
-        'name',
-        'Task',
-      ]) ?? readStr(input, ['Prompt', 'prompt']);
-      const description = readStr(input, ['Prompt', 'Task', 'prompt', 'task', 'description']);
+      const rawPrompt = readStr(input, ['Prompt', 'Task', 'prompt', 'task', 'description']);
+      const briefFallback = extractTaskBriefFallbackTitle(rawPrompt);
+      const subagentType =
+        readStr(input, ['TypeName', 'typeName', 'subagent_type']) ?? briefFallback.subagentType;
+      const title =
+        readStr(input, ['Role', 'Name', 'toolSummary', 'description', 'task', 'name', 'Task'])
+        ?? briefFallback.title
+        ?? subagentType
+        ?? cleanSubagentPreviewText(rawPrompt, 96);
+      const description = rawPrompt;
       const inputConvId = readStr(input, ['ConversationId', 'conversationId', 'conversation_id']);
       const validConvId = inputConvId && EXACT_CONVERSATION_UUID_RE.test(inputConvId)
         ? inputConvId
@@ -354,6 +380,7 @@ export class AntigravityTaskTracker {
         parentToolUseId: toolUseId,
         ...(validConvId ? { childConversationId: validConvId } : {}),
         ...(title ? { title } : {}),
+        ...(subagentType ? { subagentType } : {}),
         ...(description ? { description } : {}),
         background,
         promoted: false,
@@ -428,17 +455,20 @@ export class AntigravityTaskTracker {
 
     if (entry.kind === 'subagent') {
       let changed = false;
-      const nextTitle = readStr(input, [
-        'Role',
-        'TypeName',
-        'Name',
-        'toolSummary',
-        'description',
-        'task',
-        'name',
-        'Task',
-      ]) ?? readStr(input, ['Prompt', 'prompt']);
-      const nextDesc = readStr(input, ['Prompt', 'Task', 'prompt', 'task', 'description']);
+      const rawPrompt = readStr(input, ['Prompt', 'Task', 'prompt', 'task', 'description']);
+      const briefFallback = extractTaskBriefFallbackTitle(rawPrompt);
+      const nextSubagentType =
+        readStr(input, ['TypeName', 'typeName', 'subagent_type']) ?? briefFallback.subagentType;
+      if (nextSubagentType && nextSubagentType !== entry.subagentType) {
+        entry.subagentType = nextSubagentType;
+        changed = true;
+      }
+      const nextTitle =
+        readStr(input, ['Role', 'Name', 'toolSummary', 'description', 'task', 'name', 'Task'])
+        ?? briefFallback.title
+        ?? nextSubagentType
+        ?? cleanSubagentPreviewText(rawPrompt, 96);
+      const nextDesc = rawPrompt;
       if (nextTitle && nextTitle !== entry.title) {
         entry.title = nextTitle;
         changed = true;
@@ -576,8 +606,11 @@ export class AntigravityTaskTracker {
         entry.outputFile = parsed.outputFile;
         enriched = true;
       }
+      const trimmedCombined = parsed.combinedText.trim();
+      const isSpawnAckOnly =
+        trimmedCombined.length === 0 || trimmedCombined.toLowerCase() === 'done';
 
-      if (!isError && (parsed.isAsyncLaunch || entry.nativeAliveConfirmed)) {
+      if (!isError && (parsed.isAsyncLaunch || entry.nativeAliveConfirmed || isSpawnAckOnly)) {
         entry.asyncLaunched = true;
         entry.background = true;
         if (this.consumeEarlyExitIfPresent(entry, background)) {
@@ -594,7 +627,7 @@ export class AntigravityTaskTracker {
         entry,
         isError ? 'failed' : 'completed',
         background,
-        fullText.trim() || undefined,
+        stripSubagentMarkup(trimmedCombined),
       );
       return { keepBackgroundRunning: false };
     }
@@ -660,7 +693,7 @@ export class AntigravityTaskTracker {
   onNativeExit(exit: AntigravityCommandExit): { matchedToolUseId?: string; isSubagent?: boolean } {
     const meta = readAntigravityExitMeta(exit);
     if (meta?.eventKind === 'all_stopped') {
-      this.stopAll('stopped', true);
+      this.stopAll('stopped', true, meta.timestampMs);
       return {};
     }
 
@@ -670,12 +703,19 @@ export class AntigravityTaskTracker {
       || meta?.eventKind === 'subagent_exit'
     ) {
       const childId = meta.childConversationId || exit.taskId;
-      const entry = this.findSubagentForNativeEvent(childId, exit.toolUseId);
+      const entry = this.findSubagentForNativeEvent(childId, exit.toolUseId, meta.timestampMs);
       if (!entry) {
         if (meta.eventKind === 'subagent_exit' && childId) {
           this.rememberEarlyExit(childId, meta);
           if (exit.toolUseId) this.rememberEarlyExit(exit.toolUseId, meta);
         }
+        return { isSubagent: true };
+      }
+      if (
+        meta.eventKind === 'subagent_exit'
+        && meta.timestampMs !== undefined
+        && meta.timestampMs + 1_000 < entry.startedAt
+      ) {
         return { isSubagent: true };
       }
       let updated = false;
@@ -684,7 +724,11 @@ export class AntigravityTaskTracker {
         entry.taskId = childId;
         updated = true;
       }
-      if (!entry.title && meta.title) {
+      if (!entry.subagentType && meta.subagentType) {
+        entry.subagentType = meta.subagentType;
+        updated = true;
+      }
+      if ((!entry.title || entry.title === entry.subagentType) && meta.title) {
         entry.title = meta.title;
         updated = true;
       }
@@ -705,7 +749,11 @@ export class AntigravityTaskTracker {
         updated = true;
       }
       if (meta.eventKind === 'subagent_progress' || meta.eventKind === 'subagent_state') {
-        if (meta.summary && meta.summary !== entry.summary) {
+        if (
+          meta.summary
+          && !/^thinking\.{0,3}$/i.test(meta.summary.trim())
+          && meta.summary !== entry.summary
+        ) {
           entry.summary = meta.summary;
           updated = true;
         }
@@ -723,7 +771,7 @@ export class AntigravityTaskTracker {
         entry,
         meta.status ?? 'completed',
         true,
-        meta.summary,
+        stripSubagentMarkup(meta.summary),
       );
       return { matchedToolUseId: entry.parentToolUseId, isSubagent: true };
     }
@@ -737,6 +785,12 @@ export class AntigravityTaskTracker {
     if (!entry) {
       if (exit.taskId) this.rememberEarlyExit(exit.taskId, commandMeta);
       if (exit.toolUseId) this.rememberEarlyExit(exit.toolUseId, commandMeta);
+      return {};
+    }
+    if (
+      commandMeta.timestampMs !== undefined
+      && commandMeta.timestampMs + 1_000 < entry.startedAt
+    ) {
       return {};
     }
     if (exit.taskId && entry.nativeTaskId !== exit.taskId) {
@@ -765,17 +819,27 @@ export class AntigravityTaskTracker {
     return entry;
   }
 
-  stopAll(status: 'stopped' | 'failed' = 'stopped', background = true): void {
-    for (const entry of this.byToolUseId.values()) {
+  stopAll(
+    status: 'stopped' | 'failed' = 'stopped',
+    background = true,
+    cutoffTimestampMs?: number,
+  ): void {
+    for (const [key, entry] of this.byToolUseId) {
+      if (entry.settled) {
+        this.byToolUseId.delete(key);
+        continue;
+      }
+      if (cutoffTimestampMs !== undefined && cutoffTimestampMs + 1_000 < entry.startedAt) {
+        continue;
+      }
       this.clearTimer(entry);
-      if (entry.settled) continue;
       if (entry.promoted) {
         this.settleEntry(entry, status, background);
       } else {
         entry.settled = true;
       }
+      this.byToolUseId.delete(key);
     }
-    this.byToolUseId.clear();
   }
 
   private promoteEntry(
@@ -802,6 +866,7 @@ export class AntigravityTaskTracker {
         status: 'running',
         taskType: entry.kind === 'subagent' ? 'local_agent' : 'local_bash',
         ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
         ...(entry.description ? { description: entry.description } : {}),
         ...(entry.model ? { model: entry.model } : {}),
         ...(entry.summary ? { summary: entry.summary } : {}),
@@ -847,6 +912,7 @@ export class AntigravityTaskTracker {
         status,
         taskType: entry.kind === 'subagent' ? 'local_agent' : 'local_bash',
         ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
         ...(entry.description ? { description: entry.description } : {}),
         ...(entry.model ? { model: entry.model } : {}),
         ...(summary ? { summary } : {}),
@@ -876,10 +942,11 @@ export class AntigravityTaskTracker {
   private findSubagentForNativeEvent(
     childConversationId: string | undefined,
     toolUseId: string | undefined,
+    timestampMs?: number,
   ): TrackedAntigravityTask | undefined {
     if (toolUseId) {
       const byCall = this.byToolUseId.get(toolUseId);
-      if (byCall && byCall.kind === 'subagent' && !byCall.settled) return byCall;
+      return byCall && byCall.kind === 'subagent' && !byCall.settled ? byCall : undefined;
     }
     if (childConversationId) {
       for (const entry of this.byToolUseId.values()) {
@@ -888,10 +955,16 @@ export class AntigravityTaskTracker {
           return entry;
         }
       }
-      // Fallback when only one unbound subagent call is active and awaiting its child UUID.
+      // Fallback when only one unbound subagent call is active and awaiting its child UUID,
+      // and the event is not older than that subagent's start time.
       const unbound: TrackedAntigravityTask[] = [];
       for (const entry of this.byToolUseId.values()) {
-        if (entry.kind === 'subagent' && !entry.settled && !entry.childConversationId) {
+        if (
+          entry.kind === 'subagent'
+          && !entry.settled
+          && !entry.childConversationId
+          && (timestampMs === undefined || timestampMs + 2_000 >= entry.startedAt)
+        ) {
           unbound.push(entry);
         }
       }
@@ -906,7 +979,7 @@ export class AntigravityTaskTracker {
   ): TrackedAntigravityTask | undefined {
     if (toolUseId) {
       const byCall = this.byToolUseId.get(toolUseId);
-      if (byCall && byCall.kind === 'bash' && !byCall.settled) return byCall;
+      return byCall && byCall.kind === 'bash' && !byCall.settled ? byCall : undefined;
     }
     if (taskId) {
       for (const entry of this.byToolUseId.values()) {
@@ -936,7 +1009,15 @@ export class AntigravityTaskTracker {
       const early = this.earlyExitsByKey.get(key);
       if (!early) continue;
       for (const k of keys) this.earlyExitsByKey.delete(k);
-      this.settleEntry(entry, early.status ?? 'completed', background, early.summary);
+      if (early.timestampMs !== undefined && early.timestampMs + 1_000 < entry.startedAt) {
+        return false;
+      }
+      this.settleEntry(
+        entry,
+        early.status ?? 'completed',
+        background,
+        entry.kind === 'subagent' ? stripSubagentMarkup(early.summary) : early.summary,
+      );
       return true;
     }
     return false;
