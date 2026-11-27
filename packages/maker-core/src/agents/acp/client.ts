@@ -12,11 +12,21 @@ export type AcpResponse = { result: AcpRecord } | { error: Error };
 export function record(value: unknown): AcpRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as AcpRecord : {};
 }
+/** Extract only a sanitized duration token (e.g. `3h 24m 15s`) so raw upstream error text is never forwarded. */
+export function parseQuotaResetCountdown(message: string): string | undefined {
+  const match = message.match(/\b(?:resets?|retry)\s+(?:after|in)\s+(\d+\s*d(?:\s*\d+\s*h)?(?:\s*\d+\s*m)?|\d+\s*h(?:\s*\d+\s*m)?(?:\s*\d+\s*s)?|\d+\s*m(?:\s*\d+\s*s)?|\d+\s*s)\b/i);
+  return match?.[1]?.replace(/\s+/g, ' ').trim();
+}
+
 export class AcpError extends Error {
-  constructor(readonly code: number, quota = false) {
+  readonly resetCountdown?: string;
+  constructor(readonly code: number, quota = false, resetCountdown?: string) {
     // Upstream error text may contain authorization URLs or credentials. Never forward it.
-    super(quota ? 'Google 返回额度或速率限制，请检查订阅额度。' : code === -32000 ? 'Google 登录已失效，请在 Cindy 中重新登录。' :
-      code === 429 ? 'Google 订阅额度已用尽；未切换 API 或使用额外 credits。' : `ACP 请求失败 (${code})`);
+    super(quota
+      ? `Google 返回额度或速率限制，请检查订阅额度${resetCountdown ? `（预计 ${resetCountdown} 后重置）` : ''}。`
+      : code === -32000 ? 'Google 登录已失效，请在 Cindy 中重新登录。' :
+      code === 429 ? `Google 订阅额度已用尽；未切换 API 或使用额外 credits${resetCountdown ? `（预计 ${resetCountdown} 后重置）` : ''}。` : `ACP 请求失败 (${code})`);
+    if (resetCountdown) this.resetCountdown = resetCountdown;
   }
 }
 export type AcpRequestTimeout = number | {
@@ -127,8 +137,10 @@ export class AcpClient {
     if (pending.timer) clearTimeout(pending.timer); if (pending.idleTimer) clearTimeout(pending.idleTimer); this.pending.delete(msg.id);
     if (msg.error) {
       const error = record(msg.error);
-      const quota = typeof error.message === 'string' && /quota|resource.exhausted|rate.limit/i.test(error.message);
-      const failure = new AcpError(typeof error.code === 'number' ? error.code : -32603, quota);
+      const rawMessage = typeof error.message === 'string' ? error.message : '';
+      const quota = /quota|resource.exhausted|rate.limit/i.test(rawMessage);
+      const resetCountdown = quota || error.code === 429 ? parseQuotaResetCountdown(rawMessage) : undefined;
+      const failure = new AcpError(typeof error.code === 'number' ? error.code : -32603, quota, resetCountdown);
       pending.reject(failure);
       pending.onResponse?.({ error: failure });
     }

@@ -733,6 +733,11 @@ function isProjectScheduleConfig(value: unknown): value is ProjectScheduleConfig
     optionalNumber(config.expireAt) &&
     optionalAgentKind(config.agentKind) &&
     optionalAgentKind(config.modelAgentKind) &&
+    ((config.agentKind !== 'acp' && config.modelAgentKind !== 'acp') || (
+      typeof config.providerId === 'string' &&
+      config.providerId.startsWith('acp-plugin:') &&
+      config.providerId.length > 'acp-plugin:'.length
+    )) &&
     (config.modelAgentDeviceId === undefined || (typeof config.modelAgentDeviceId === 'string' &&
       (config.modelAgentDeviceId === '' || (config.modelAgentDeviceId.trim() !== '' &&
         !!config.modelAgentKind && typeof config.providerId === 'string' && config.providerId.trim() !== '')))) &&

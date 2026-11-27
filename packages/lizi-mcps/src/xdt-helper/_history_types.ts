@@ -8,7 +8,7 @@
 
 import type { ControlResult } from '../types.js';
 
-export type HistoryAgentKind = 'cc' | 'codex' | 'pi' | 'antigravity';
+export type HistoryAgentKind = 'cc' | 'codex' | 'pi' | 'antigravity' | 'acp';
 export type HistoryOrder = 'asc' | 'desc';
 
 /** Stable business errors exposed by cross-device history readers. */

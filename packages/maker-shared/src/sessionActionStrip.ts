@@ -219,6 +219,7 @@ function agentLabel(agentKind: SessionActionStripSessionLike['agentKind']): stri
   if (agentKind === 'codex') return 'Codex';
   if (agentKind === 'pi') return 'Pi';
   if (agentKind === 'antigravity') return 'Antigravity';
+  if (agentKind === 'acp') return '插件引擎';
   return 'Claude Code';
 }
 

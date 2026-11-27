@@ -203,6 +203,7 @@ export function extractSessionWorktreeBranch(
 export function catalogSessionForGrouping(row: QuickSwitcherSession): GroupingSession {
   const mapped: GroupingSession = {
     ...row,
+    agentKind: row.agentKind as GroupingSession['agentKind'],
     projectDir: row.projectDir ?? null,
     lastActivityAt: row.lastActivityAt ?? null,
     worktreePath: row.worktreePath ?? null,

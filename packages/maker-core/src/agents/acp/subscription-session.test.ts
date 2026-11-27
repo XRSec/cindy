@@ -21,7 +21,7 @@ import { createConsoleLogger } from '../../interfaces/logger.js';
 import { TASK_SYSTEM_PROMPT } from '../base-agent.js';
 import { AcpSubscriptionSession } from './subscription-session.js';
 import { personalSubscriptionEnv, spawnAcp } from './transport.js';
-import { AcpClient, type AcpTransport, type AcpRecord } from './client.js';
+import { AcpClient, AcpError, parseQuotaResetCountdown, type AcpTransport, type AcpRecord } from './client.js';
 import { ANTIGRAVITY_NATIVE_TOOL_NAME, type AntigravityCommandExit } from '../../types/events.js';
 function setup(authFails = false, holdPrompt = false, version?: string, protocolVersion = 1, imageCapability = false) {
   const sent: AcpRecord[] = []; const received = new Set<(line: string) => void>();
@@ -2730,5 +2730,43 @@ describe('AntigravityAgent native Cindy contract', () => {
     } finally {
       await handle.close();
     }
+  });
+
+  // Unit: AcpClient + parseQuotaResetCountdown;
+  // Bug: upstream quota errors with reset countdowns were stripped to a generic message without the reset duration;
+  // Minimal failing input: JSON-RPC quota error whose message contains `Your quota will reset after 3h 24m 15s` plus a secret URL.
+  it('extracts sanitized quota reset countdown without leaking raw upstream error text', async () => {
+    expect(parseQuotaResetCountdown('Your quota will reset after 3h 24m 15s https://secret.example/token=abc')).toBe('3h 24m 15s');
+    expect(parseQuotaResetCountdown('rate limit exceeded, retry in 45m')).toBe('45m');
+    expect(parseQuotaResetCountdown('unrelated error https://secret.example')).toBeUndefined();
+
+    let onLineListener: ((line: string) => void) | undefined;
+    const client = new AcpClient({
+      write: (line) => {
+        const req = JSON.parse(line) as { id: number };
+        queueMicrotask(() => {
+          onLineListener?.(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            error: {
+              code: 429,
+              message: 'RESOURCE_EXHAUSTED: quota resets in 1h 12m; see https://accounts.google.com/secret',
+            },
+          }));
+        });
+      },
+      onLine: (fn) => {
+        onLineListener = fn;
+        return () => {};
+      },
+      onClose: () => () => {},
+      close: async () => {},
+    });
+    await expect(client.request('session/prompt', {})).rejects.toSatisfy((err: unknown) => (
+      err instanceof AcpError
+      && err.resetCountdown === '1h 12m'
+      && err.message.includes('1h 12m')
+      && !err.message.includes('accounts.google.com')
+    ));
   });
 });

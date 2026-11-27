@@ -3,6 +3,7 @@ import { parseMessageToolUse } from '../messageNormalize.js';
 import {
   createdPathsFromDescriptor,
   describeToolUse,
+  formatCollabToolResultText,
   humanizeToolToken,
   normalizeAntigravityToolName,
   parseToolName,
@@ -443,8 +444,86 @@ describe('describeToolUse — mcp / dynamic / collab', () => {
       kind: 'collab',
       toolName: 'collab:wait',
       tool: 'wait',
+      action: 'wait',
       toolLabel: 'wait',
     });
+  });
+
+  it('classifies collab control actions, strips /root paths, rejects raw UUIDs, and falls back to legacy receiver counts', () => {
+    expect(
+      describeToolUse('collab:wait', {
+        senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+        receiverThreadIds: [],
+        targets: ['/root/scout', '019d8f44-2222-7222-8333-444444444444', '/root/nested/reviewer'],
+        targetCount: 2,
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'collab:wait',
+      tool: 'wait',
+      action: 'wait',
+      toolLabel: 'wait',
+      targets: ['scout', 'reviewer'],
+      targetCount: 2,
+    });
+
+    // Legacy persisted payload without targets only has receiverThreadIds: expose count, never UUIDs.
+    const legacy = describeToolUse('collab:wait', {
+      senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+      receiverThreadIds: [
+        '019d8f44-2222-7222-8333-444444444444',
+        '019d8f44-3333-7222-8333-444444444444',
+      ],
+    });
+    expect(legacy).toEqual({
+      kind: 'collab',
+      toolName: 'collab:wait',
+      tool: 'wait',
+      action: 'wait',
+      toolLabel: 'wait',
+      targetCount: 2,
+    });
+
+    expect(
+      describeToolUse('collab:sendInput', {
+        targets: ['scout'],
+        prompt: 'Check the failing test',
+      }),
+    ).toMatchObject({
+      kind: 'collab',
+      action: 'sendInput',
+      toolLabel: 'send input',
+      targets: ['scout'],
+      targetCount: 1,
+      prompt: 'Check the failing test',
+    });
+
+    expect(describeToolUse('collab:resumeAgent', { targets: ['scout'] })).toMatchObject({
+      kind: 'collab',
+      action: 'resume',
+      toolLabel: 'resume agent',
+      targets: ['scout'],
+    });
+
+    expect(describeToolUse('collab:closeAgent', { targets: ['scout'] })).toMatchObject({
+      kind: 'collab',
+      action: 'close',
+      toolLabel: 'close agent',
+      targets: ['scout'],
+    });
+  });
+
+  it('strips internal thread IDs and localizes states in formatCollabToolResultText', () => {
+    const labels = { completed: '已完成', failed: '失败', running: '运行中', stopped: '已停止' };
+    const translate = (state: keyof typeof labels) => labels[state];
+    expect(
+      formatCollabToolResultText(
+        '019d8f44-1111-7222-8333-444444444444: completed\nscout: running\n0123456789abcdef01234567: failed: timeout',
+        translate,
+      ),
+    ).toBe('已完成\nscout: 运行中\n失败: timeout');
+    expect(formatCollabToolResultText('completed', translate)).toBe('已完成');
+    expect(formatCollabToolResultText('019d8f44-1111-7222-8333-444444444444', translate)).toBeNull();
   });
 });
 
@@ -717,6 +796,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'define_subagent',
       tool: 'define_subagent',
       toolLabel: 'define subagent · code-reviewer',
@@ -727,6 +807,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       describeToolUse('manage_subagents', { Action: 'kill', Name: 'code-reviewer' }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'manage_subagents',
       tool: 'manage_subagents',
       toolLabel: 'manage subagents · kill · code-reviewer',
@@ -736,6 +817,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       describeToolUse('send_message', { Recipient: 'peer-agent', Message: 'All tests green' }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'send_message',
       tool: 'send_message',
       toolLabel: 'send message · peer-agent',
@@ -747,6 +829,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       describeToolUse('manage_task', { Action: 'kill', TaskId: 'conv-1/task-9' }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'manage_task',
       tool: 'manage_task',
       toolLabel: 'manage task · kill',
@@ -757,6 +840,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       describeToolUse('Run schedule', { DurationSeconds: 30, Prompt: 'Check build status' }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'schedule',
       tool: 'schedule',
       toolLabel: 'schedule · 30s',
@@ -772,6 +856,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'swarm',
       tool: 'swarm',
       toolLabel: 'swarm · add · det-1..det-3',
@@ -780,6 +865,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
 
     expect(describeToolUse('swarm_wait', { since: 13 })).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'swarm_wait',
       tool: 'swarm_wait',
       toolLabel: 'swarm wait · #13+',
@@ -787,6 +873,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
 
     expect(describeToolUse('swarm_wait', { since: 41, mentions_only: false })).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'swarm_wait',
       tool: 'swarm_wait',
       toolLabel: 'swarm wait · #41+ · all',
@@ -796,6 +883,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       describeToolUse('read_board', { channel: 'main', seqs: [38, 39], status: true }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'read_board',
       tool: 'read_board',
       toolLabel: 'read board · #main · status · #38,39',
@@ -803,6 +891,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
 
     expect(describeToolUse('post_message', { message: '@coordinator [done] M1 complete' })).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'post_message',
       tool: 'post_message',
       toolLabel: 'post message · @coordinator',
@@ -817,6 +906,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'post_message',
       tool: 'post_message',
       toolLabel: 'post message · #main · @skeptic @infra',
@@ -830,6 +920,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'post_message',
       tool: 'post_message',
       toolLabel: 'post message · @det-2 @det-3 @det-5…',
@@ -848,6 +939,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'run_workflow',
       tool: 'run_workflow',
       toolLabel: 'run workflow · review_fanout.py',
@@ -861,6 +953,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       }),
     ).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'run_workflow',
       tool: 'run_workflow',
       toolLabel: 'run workflow',
@@ -966,6 +1059,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
     });
     expect(jumpDesc).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'mcp:cindy_helper:send_to_session',
       tool: 'send_to_session',
       toolLabel: 'send to session · REA',
@@ -994,6 +1088,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
     });
     expect(createDesc).toEqual({
       kind: 'collab',
+      action: 'other',
       toolName: 'mcp:cindy_helper:send_to_session',
       tool: 'send_to_session',
       toolLabel: 'send to session · Follow-up QA',

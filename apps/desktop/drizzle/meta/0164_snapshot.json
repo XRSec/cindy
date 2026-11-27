@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e0e2d0a8-b1d4-458a-9657-64377e6efb55",
-  "prevId": "f13e0f1a-a03a-4258-89ec-68c0b5b365b5",
+  "id": "ce0e9b07-6edc-4e03-a1ac-84d63fe95de9",
+  "prevId": "18b32762-8d1a-4730-a1b3-2c984846780b",
   "tables": {
     "account_usage_snapshots": {
       "name": "account_usage_snapshots",
@@ -2102,20 +2102,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "bot_id": {
-          "name": "bot_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -2518,6 +2504,23 @@
           "name": "daily_token_attribution_day_provider_billing_source_model_pk"
         }
       },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "deleted_chat_vector_rows": {
+      "name": "deleted_chat_vector_rows",
+      "columns": {
+        "rowid": {
+          "name": "rowid",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -6401,6 +6404,13 @@
         },
         "orca_remote_lead": {
           "name": "orca_remote_lead",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_by_session": {
+          "name": "created_by_session",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

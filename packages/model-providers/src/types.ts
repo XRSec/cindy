@@ -193,6 +193,8 @@ export type OAuthProviderDescriptor =
 export interface RoutingDescriptor {
   /** Native agent protocol; never convert to an HTTP model request. */
   transport?: "acp";
+  /** Originating BYOK preset, available even when this runtime contains no models. */
+  catalogPresetId?: string;
   /** Verified public connection preset for aggregate usage reporting. */
   usagePresetId?: string;
   modelInterface?: ModelInterfaceSnapshot;

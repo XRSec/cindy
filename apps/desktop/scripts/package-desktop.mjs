@@ -183,7 +183,16 @@ function cleanOutDir() {
   }
 }
 
-function runForgeMake({ platform, arch, region, version, versionless, noSign, webAuthnAppleTeamId }) {
+function runForgeMake({
+  platform,
+  arch,
+  region,
+  version,
+  versionless,
+  noSign,
+  webAuthnAppleTeamId,
+  deferMacSigning,
+}) {
   console.log('==> Building remote bundles...');
   execSync('node scripts/build-remote-bundles.mjs', { cwd: DESKTOP_ROOT, stdio: 'inherit' });
 
@@ -211,6 +220,7 @@ function runForgeMake({ platform, arch, region, version, versionless, noSign, we
     CINDY_WEBAUTHN_APPLE_TEAM_ID: webAuthnAppleTeamId ?? '',
     // finishDarwin 会在 make 后统一做签名与校验，跳过 postPackage 的重复本地签名。
     CINDY_SKIP_LOCAL_MAC_SIGN: '1',
+    CINDY_FORGE_DEFER_MAC_SIGNING: deferMacSigning ? '1' : '',
   };
   // Git Bash(agent 常用 shell)会导出 NoDefaultCurrentDirectoryInExePath=1,
   // 使 cmd.exe 不再搜索当前目录——node-pty rebuild 时 winpty.gyp 的
@@ -613,6 +623,8 @@ async function main() {
       versionless,
       noSign,
       webAuthnAppleTeamId: webAuthnProvisioningProfile ? macSigningIdentity?.teamId : undefined,
+      // A pre-signing smoke test still needs a launchable Forge bundle.
+      deferMacSigning: skipSmoke && Boolean(macSigningIdentity),
     });
 
     verifyPackagedSourceMetadata({

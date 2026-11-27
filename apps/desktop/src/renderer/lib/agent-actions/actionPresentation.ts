@@ -1,4 +1,8 @@
-import { truncateToolText, type ToolUseDescriptor } from '@cindy/maker-shared';
+import {
+  formatCollabTargetsSummary,
+  truncateToolText,
+  type ToolUseDescriptor,
+} from '@cindy/maker-shared';
 
 /** Lightweight human-readable parameter shared by full tool rows and live previews. */
 export interface DisplayParam {
@@ -92,14 +96,32 @@ export function extractDisplayParam(
       };
     }
     case 'collab': {
-      const text = descriptor.toolLabel;
-      return {
-        text,
-        ...(descriptor.detail && descriptor.detail !== text ? { detail: descriptor.detail } : {}),
-        fullTitle: descriptor.detail
-          ? `${descriptor.toolName}\n${descriptor.detail}`
-          : descriptor.toolName,
-      };
+      if (!descriptor.action || descriptor.action === 'other') {
+        const text = descriptor.toolLabel;
+        return {
+          text,
+          ...(descriptor.detail && descriptor.detail !== text ? { detail: descriptor.detail } : {}),
+          fullTitle: descriptor.detail
+            ? `${descriptor.toolName}\n${descriptor.detail}`
+            : descriptor.toolName,
+        };
+      }
+      const targetSummary = formatCollabTargetsSummary(descriptor.targets, descriptor.targetCount);
+      if (targetSummary) {
+        const allTargets = descriptor.targets?.join(', ');
+        const titleParts = [allTargets, descriptor.prompt].filter(Boolean);
+        return {
+          text: targetSummary,
+          ...(titleParts.length > 0 ? { fullTitle: titleParts.join('\n') } : {}),
+        };
+      }
+      if (descriptor.prompt) {
+        return {
+          text: truncateToolText(descriptor.prompt, 60),
+          fullTitle: descriptor.prompt,
+        };
+      }
+      return null;
     }
     case 'generic':
       return {
