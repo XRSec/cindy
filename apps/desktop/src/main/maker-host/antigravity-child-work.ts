@@ -627,6 +627,8 @@ interface ParsedChildTranscript {
   lastToolSummary?: string;
   firstStepMs?: number;
   lastStepMs?: number;
+  currentBoutStartMs?: number;
+  activeDurationMs?: number;
   sentReportToParent?: string;
   lastBoardPost?: string;
   lastAssistantText?: string;
@@ -712,22 +714,62 @@ async function readChildTranscript(
     let lastToolSummary: string | undefined;
     let firstStepMs: number | undefined;
     let lastStepMs: number | undefined;
+    let currentBoutStartMs: number | undefined;
+    let currentBoutEndMs: number | undefined;
+    let accumulatedBoutsMs = 0;
+    let pendingBoutWakeMs: number | undefined;
+    let hasMultipleBouts = false;
     let sentReportToParent: string | undefined;
     let lastBoardPost: string | undefined;
     let lastAssistantText: string | undefined;
     const steps: AntigravityChildStep[] = [];
 
+    const SWARM_WAKE_SYSTEM_RE =
+      /\[swarm\]\s+new board message|\[board\]\s+the latest message|switched you to the model/i;
+
     for (let idx = 0; idx < dedupedRows.length; idx++) {
       const { stepIdx, row } = dedupedRows[idx];
       if (stepIdx === 0 && row.type === 'SYSTEM_MESSAGE') continue;
 
+      let stepTs: number | undefined;
       if (typeof row.created_at === 'string') {
         const ts = Date.parse(row.created_at);
         if (Number.isFinite(ts) && ts > 0) {
+          stepTs = ts;
           if (firstStepMs === undefined || ts < firstStepMs) firstStepMs = ts;
           if (lastStepMs === undefined || ts > lastStepMs) lastStepMs = ts;
         }
       }
+      if (row.type === 'SYSTEM_MESSAGE') {
+        const sysContent = typeof row.content === 'string' ? row.content : '';
+        if (
+          stepTs !== undefined &&
+          currentBoutStartMs !== undefined &&
+          SWARM_WAKE_SYSTEM_RE.test(sysContent) &&
+          (currentBoutEndMs === undefined || stepTs - currentBoutEndMs > 5_000)
+        ) {
+          if (pendingBoutWakeMs === undefined) pendingBoutWakeMs = stepTs;
+        }
+        continue;
+      }
+
+      if (stepTs !== undefined) {
+        if (pendingBoutWakeMs !== undefined && currentBoutStartMs !== undefined) {
+          if (currentBoutEndMs !== undefined && currentBoutEndMs >= currentBoutStartMs) {
+            accumulatedBoutsMs += currentBoutEndMs - currentBoutStartMs;
+          }
+          currentBoutStartMs = pendingBoutWakeMs;
+          currentBoutEndMs = stepTs;
+          pendingBoutWakeMs = undefined;
+          hasMultipleBouts = true;
+        } else {
+          if (currentBoutStartMs === undefined) currentBoutStartMs = stepTs;
+          if (currentBoutEndMs === undefined || stepTs > currentBoutEndMs) {
+            currentBoutEndMs = stepTs;
+          }
+        }
+      }
+
       if (row.type !== 'PLANNER_RESPONSE') continue;
 
       if (typeof row.model === 'string' && row.model.trim()) {
@@ -870,6 +912,12 @@ async function readChildTranscript(
       }
     }
 
+    const activeDurationMs =
+      hasMultipleBouts && currentBoutStartMs !== undefined
+        ? accumulatedBoutsMs +
+          Math.max(0, (currentBoutEndMs ?? currentBoutStartMs) - currentBoutStartMs)
+        : undefined;
+
     return {
       ...(model ? { model } : {}),
       ...(hasTokens ? { totalTokens } : {}),
@@ -878,6 +926,8 @@ async function readChildTranscript(
       ...(lastToolSummary ? { lastToolSummary } : {}),
       ...(firstStepMs !== undefined ? { firstStepMs } : {}),
       ...(lastStepMs !== undefined ? { lastStepMs } : {}),
+      ...(currentBoutStartMs !== undefined ? { currentBoutStartMs } : {}),
+      ...(activeDurationMs !== undefined ? { activeDurationMs } : {}),
       ...(sentReportToParent ? { sentReportToParent } : {}),
       ...(lastBoardPost ? { lastBoardPost } : {}),
       ...(lastAssistantText ? { lastAssistantText } : {}),
@@ -1039,7 +1089,21 @@ export async function readAntigravitySubagentsFromBrain(
       childId,
       isFocused,
     );
-    const parentOutcome = parentOutcomes.get(childId);
+    const rawParentOutcome = parentOutcomes.get(childId);
+    const latestChildActivityMs = Math.max(
+      transcript.lastStepMs ?? 0,
+      swarmBoard?.lastPostMs ?? 0,
+      desc?.lastStepTimeMs ?? 0,
+    );
+    // Discard an earlier parent mailbox outcome (e.g. a transient 429 error before model switch/revive)
+    // when the child subsequently executed newer steps or posted newer board updates.
+    const parentOutcome =
+      rawParentOutcome &&
+      rawParentOutcome.completedAtMs !== undefined &&
+      latestChildActivityMs > rawParentOutcome.completedAtMs + 5_000
+        ? undefined
+        : rawParentOutcome;
+
     const status = resolveDescriptorStatus(
       desc?.state,
       parentOutcome,
@@ -1065,22 +1129,39 @@ export async function readAntigravitySubagentsFromBrain(
     const liveSummary =
       humanizedState.summary ?? transcript.lastToolSummary ?? boardSummaryLine;
 
-    const startedAtMs =
+    const initialStartedAtMs =
       spawn.startedAtMs ??
       transcript.firstStepMs ??
       swarmBoard?.firstBriefMs ??
       swarmSnapshot?.createdAtMs;
+    // For multi-round `/swarm` workers currently running a new wake bout, display the current bout's
+    // start time rather than counting multi-hour idle sleep intervals in `RunningElapsed`.
+    const startedAtMs =
+      status === 'running' && swarmMember && transcript.currentBoutStartMs !== undefined
+        ? transcript.currentBoutStartMs
+        : initialStartedAtMs;
+    const maxObservedEndMs = Math.max(
+      parentOutcome?.completedAtMs ?? 0,
+      desc?.lastStepTimeMs ?? 0,
+      transcript.lastStepMs ?? 0,
+      swarmBoard?.lastPostMs ?? 0,
+    );
     const completedAtMs =
       status === 'running'
         ? undefined
-        : parentOutcome?.completedAtMs ??
-          desc?.lastStepTimeMs ??
-          transcript.lastStepMs ??
-          swarmBoard?.lastPostMs;
-    const durationMs =
-      startedAtMs !== undefined && completedAtMs !== undefined && completedAtMs >= startedAtMs
-        ? completedAtMs - startedAtMs
+        : maxObservedEndMs > 0
+          ? maxObservedEndMs
+          : undefined;
+    const wallDurationMs =
+      initialStartedAtMs !== undefined &&
+      completedAtMs !== undefined &&
+      completedAtMs >= initialStartedAtMs
+        ? completedAtMs - initialStartedAtMs
         : undefined;
+    const durationMs =
+      status !== 'running' && swarmMember && transcript.activeDurationMs !== undefined
+        ? transcript.activeDurationMs
+        : wallDurationMs;
 
     const fullReport =
       parentOutcome?.report ??

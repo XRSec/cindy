@@ -723,10 +723,16 @@ describe('BackgroundTasksBody Tasks Pane behavior', () => {
     await flush();
     await flush();
 
-    // 1. Swarm worker appears in Running list via `Run swarm` signal
-    const swarmRow = container.querySelector<HTMLButtonElement>(
-      `[data-background-task-row="${swarmWorkerId}"] button`,
+    // 1. Swarm worker appears in Running list via `Run swarm` signal, WITHOUT a non-functional Stop square
+    const swarmRowContainer = container.querySelector<HTMLElement>(
+      `[data-background-task-row="${swarmWorkerId}"]`,
     );
+    expect(swarmRowContainer).not.toBeNull();
+    expect(swarmRowContainer?.querySelector('[data-background-task-stop]')).toBeNull();
+    // Meanwhile Claude Code subagent WITH `taskId` still renders its Stop button:
+    expect(container.querySelector('[data-background-task-stop="cc-sub-1"]')).not.toBeNull();
+
+    const swarmRow = swarmRowContainer?.querySelector<HTMLButtonElement>('button') ?? null;
     expect(swarmRow).not.toBeNull();
     expect(swarmRow?.textContent).toContain('det-1');
     expect(swarmRow?.textContent).toContain('牛末诱多与高位派发');

@@ -675,7 +675,7 @@ export function listSessionTasks(input: {
       );
       items.push({
         key: record.childConversationId,
-        taskId: record.childConversationId,
+        ...(record.toolUseId ? { taskId: record.childConversationId } : {}),
         kind: 'agent',
         title: deriveTitle('agent', undefined, undefined, record.title),
         status: record.status,

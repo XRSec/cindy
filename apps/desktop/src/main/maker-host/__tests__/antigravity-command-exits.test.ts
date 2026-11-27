@@ -714,6 +714,55 @@ describe('watchAntigravityCommandExits subagent & mailbox integration', () => {
         }),
       );
       await expect(hasActiveAntigravitySwarmWork(root, parentConv)).resolves.toBe(false);
+
+      // Simulate a stale early 429 error in parent mailbox at 09:37:29Z (10m after start),
+      // followed by a second wake bout (`10:30:00Z` -> `10:42:00Z`) and `[done]` board post!
+      const parentMailbox = path.join(parentState, 'messages');
+      await fs.promises.mkdir(parentMailbox, { recursive: true });
+      const errMsgId = '1ec9b057-b422-4aad-bbc7-8ae4ef385f71';
+      await fs.promises.writeFile(
+        path.join(parentMailbox, `${errMsgId}.json`),
+        JSON.stringify({
+          id: errMsgId,
+          recipient: parentConv,
+          sender: 'system',
+          timestamp: '2026-11-27T09:37:29Z',
+          content: `The subagent Swarm Worker (det-1) (worker) with id "${workerRunning}" encountered an error: RESOURCE_EXHAUSTED (code 429)`,
+        }),
+      );
+      await fs.promises.appendFile(
+        path.join(runningLogs, 'transcript_full.jsonl'),
+        [
+          JSON.stringify({
+            step_index: 5,
+            type: 'SYSTEM_MESSAGE',
+            created_at: '2026-11-27T10:30:00Z',
+            content: '[swarm] new board message #25',
+          }),
+          JSON.stringify({
+            step_index: 6,
+            type: 'PLANNER_RESPONSE',
+            created_at: '2026-11-27T10:42:00Z',
+            model: 'gemini-pro-orchestrator',
+            input_tokens: 1000,
+            output_tokens: 200,
+            tool_calls: [
+              {
+                name: 'post_message',
+                args: { text: '@coordinator [done] Stage 2 complete' },
+              },
+            ],
+          }),
+        ].join('\n') + '\n',
+      );
+      // When det-1 is parked (`completed`), stale 09:37 429 error is ignored and activeDurationMs excludes the 59m sleep gap!
+      // Bout 1: 09:28:10Z -> 09:28:12Z (2s); Bout 2: 10:30:00Z -> 10:42:00Z (12m = 720s) => total active = 722_000ms.
+      const settledList = await readAntigravitySubagentsFromBrain(root, parentConv, workerRunning);
+      expect(settledList[0]).toMatchObject({
+        status: 'completed',
+        durationMs: 722_000,
+      });
+      expect(settledList[0]?.finalReport).not.toContain('RESOURCE_EXHAUSTED');
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true });
     }

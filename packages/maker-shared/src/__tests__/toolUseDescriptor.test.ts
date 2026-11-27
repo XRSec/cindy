@@ -825,6 +825,23 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
     });
 
     expect(
+      describeToolUse('post_message', {
+        text: '主工作区 `/Users/xr/IDEA.localized/gate` 已同步 `infra` 的 `e39df8c`：\n1. @det-2 研发空头\n2. @det-3 研发顺势\n3. @det-5 测试高频\n4. @skeptic 双盲测（忽略 `@cindy/maker-core` 与 `a@b.com`）',
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'post_message',
+      tool: 'post_message',
+      toolLabel: 'post message · @det-2 @det-3 @det-5…',
+      detail: truncateToolText(
+        '主工作区 /Users/xr/IDEA.localized/gate 已同步 infra 的 e39df8c： 1. @det-2 研发空头 2. @det-3 研发顺势 3. @det-5 测试高频 4. @skeptic 双盲测（忽略 @cindy/maker-core 与 a@b.com）',
+        80,
+      ),
+      markdownBody:
+        '主工作区 `/Users/xr/IDEA.localized/gate` 已同步 `infra` 的 `e39df8c`：\n1. @det-2 研发空头\n2. @det-3 研发顺势\n3. @det-5 测试高频\n4. @skeptic 双盲测（忽略 `@cindy/maker-core` 与 `a@b.com`）',
+    });
+
+    expect(
       describeToolUse('Run run_workflow', {
         Description: 'Multi-angle codebase review',
         ScriptPath: '/workspace/scratch/review_fanout.py',

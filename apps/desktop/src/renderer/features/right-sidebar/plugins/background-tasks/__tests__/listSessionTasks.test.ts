@@ -940,9 +940,9 @@ describe('listSessionTasks Antigravity 支持', () => {
     });
 
     expect(running).toHaveLength(1);
+    expect(running[0].taskId).toBeUndefined();
     expect(running[0]).toMatchObject({
       key: '11111111-2222-4333-8444-aaaaaaaaaaaa',
-      taskId: '11111111-2222-4333-8444-aaaaaaaaaaaa',
       kind: 'agent',
       provider: 'antigravity',
       title: '牛末诱多与高位派发',

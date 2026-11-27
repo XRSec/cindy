@@ -721,8 +721,9 @@ export function describeToolUse(rawToolName: string, rawInput: unknown): ToolUse
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
-const LEADING_SWARM_MENTIONS_RE = /^(?:@[a-z0-9][a-z0-9_-]*\s*)+/i;
-const SINGLE_SWARM_MENTION_RE = /@[a-z0-9][a-z0-9_-]*/gi;
+const LEADING_SWARM_MENTIONS_RE = /^(?:@[a-z][a-z0-9_-]{0,23}(?![a-z0-9_./@-])\s*)+/i;
+const BODY_SWARM_MENTION_RE =
+  /(?:^|[\s(（\[,，;；:：>*-])(@[a-z][a-z0-9_-]{0,23})(?![a-z0-9_./@-])/gi;
 
 function extractSwarmBoardCursorParts(
   toolName: 'read_board' | 'swarm_wait',
@@ -848,13 +849,23 @@ function antigravityCollabDescriptor(
       if (rawMsg) {
         const leadingMatch = LEADING_SWARM_MENTIONS_RE.exec(rawMsg);
         if (leadingMatch) {
-          SINGLE_SWARM_MENTION_RE.lastIndex = 0;
-          const mentions = leadingMatch[0].match(SINGLE_SWARM_MENTION_RE) ?? [];
-          if (mentions.length > 0) {
-            mentionsTag = `${mentions.slice(0, 3).join(' ')}${mentions.length > 3 ? '…' : ''}`;
-            const stripped = rawMsg.slice(leadingMatch[0].length).replace(/^[\s：:]+/, '').trim();
-            if (stripped) previewSource = stripped;
+          const stripped = rawMsg.slice(leadingMatch[0].length).replace(/^[\s：:]+/, '').trim();
+          if (stripped) previewSource = stripped;
+        }
+        const seenMentions = new Set<string>();
+        const orderedMentions: string[] = [];
+        BODY_SWARM_MENTION_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = BODY_SWARM_MENTION_RE.exec(rawMsg)) !== null) {
+          const token = m[1];
+          const lower = token.toLowerCase();
+          if (!seenMentions.has(lower)) {
+            seenMentions.add(lower);
+            orderedMentions.push(token);
           }
+        }
+        if (orderedMentions.length > 0) {
+          mentionsTag = `${orderedMentions.slice(0, 3).join(' ')}${orderedMentions.length > 3 ? '…' : ''}`;
         }
       }
       qualifier = [channelTag, mentionsTag].filter((part): part is string => Boolean(part)).join(' · ') || undefined;

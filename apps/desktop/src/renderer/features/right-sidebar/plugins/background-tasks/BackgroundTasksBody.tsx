@@ -242,7 +242,7 @@ function workflowAgentCounts(
 }
 
 function resolveStoppableTaskId(item: SessionTaskItem): string | undefined {
-  return item.update?.taskId ?? item.taskId ?? item.childConversationId;
+  return item.update?.taskId ?? item.taskId;
 }
 
 function canStopItem(item: SessionTaskItem, sessionId: string | null): boolean {
@@ -494,6 +494,8 @@ function TaskRow({
   const stoppableId = resolveStoppableTaskId(item);
   const isStopping = Boolean(stoppableId && stoppingTaskIds.has(stoppableId));
   const canLocateInChat = Boolean(sessionId) && Boolean(item.toolCallClientId) && !isSidebarWindow();
+  const canStop = canStopItem(item, sessionId) && Boolean(stoppableId);
+  const hasRowActions = isBash || Boolean(canLocateInChat && sessionId && item.toolCallClientId) || canStop;
 
   const handleRowClick = useCallback(() => {
     if (isBash) {
@@ -587,15 +589,17 @@ function TaskRow({
             )}
           </span>
         </button>
-        <div className="flex shrink-0 items-center gap-0.5 pt-1">
-          {isBash && <ExpandDetailDrawerButton itemKey={item.key} onOpenDetail={onOpenDetail} />}
-          {canLocateInChat && sessionId && item.toolCallClientId && (
-            <LocateInChatButton sessionId={sessionId} toolCallClientId={item.toolCallClientId} />
-          )}
-          {canStopItem(item, sessionId) && stoppableId && (
-            <StopButton taskId={stoppableId} stopping={isStopping} onStop={onStopTask} />
-          )}
-        </div>
+        {hasRowActions && (
+          <div className="flex shrink-0 items-center gap-0.5 pr-1 pt-1">
+            {isBash && <ExpandDetailDrawerButton itemKey={item.key} onOpenDetail={onOpenDetail} />}
+            {canLocateInChat && sessionId && item.toolCallClientId && (
+              <LocateInChatButton sessionId={sessionId} toolCallClientId={item.toolCallClientId} />
+            )}
+            {canStop && stoppableId && (
+              <StopButton taskId={stoppableId} stopping={isStopping} onStop={onStopTask} />
+            )}
+          </div>
+        )}
       </div>
 
       {isBash && (
