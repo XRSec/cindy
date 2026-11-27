@@ -2,7 +2,7 @@ import { groupWorkRuns } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { describeToolUse } from './toolUseDescriptor.js';
 import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './messageRender.js';
-import { isAgentTaskToolName } from './agentTask.js';
+import { isAgentTaskToolName, isAntigravityWorkflowToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
 import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
 import type { HistoryMessageSource, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
@@ -27,7 +27,7 @@ function historyRowsHash(rows: readonly HistoryMessageSource[]): number {
 
 /** A tool can carry a durable card/interaction even before its result exists. */
 export function isHistoryDetailTool(name: string): boolean {
-  return !!name && !isAgentTaskToolName(name) && !isAgentPlanToolName(name)
+  return !!name && !isAgentTaskToolName(name) && !isAntigravityWorkflowToolName(name) && !isAgentPlanToolName(name)
     && !isOrcaCommunicationTool(name)
     && !['AskUserQuestion', 'ExitPlanMode', 'Workflow', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(name)
     && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(name);

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { buildSubagentRunStatusIndex } from '@cindy/maker-shared/agent-task';
+import { buildAgentTaskCardModel, buildSubagentRunStatusIndex } from '@cindy/maker-shared/agent-task';
 
 import { buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
@@ -71,6 +71,17 @@ describe('buildRenderItems — durable Subagent status', () => {
 
   it('without the durable record an unknown receipt still reads as finished work (fallback path)', () => {
     const { items } = buildRenderItems(messages, taskUpdates);
-    expect(topLevelAgentTask(groupWorkRuns(items, false))).toBeUndefined();
+    const card = topLevelAgentTask(groupWorkRuns(items, false));
+    expect(card).toMatchObject({ type: 'agent_task' });
+    expect(card?.durableStatus).toBeUndefined();
+    expect(
+      buildAgentTaskCardModel({
+        toolName: card?.toolCall?.toolName,
+        toolInput: card?.toolCall?.toolInput,
+        update: card?.update,
+        result: card?.result,
+        durableStatus: card?.durableStatus,
+      }).status,
+    ).toBe('completed');
   });
 });

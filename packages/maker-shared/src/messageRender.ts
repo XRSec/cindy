@@ -8,6 +8,7 @@ import {
   deriveAgentTaskStatus,
   findAgentTaskUpdate,
   isAgentTaskToolName,
+  isAntigravityWorkflowToolName,
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
 } from './agentTask';
@@ -389,7 +390,11 @@ function buildLinearItems<
         continue;
       }
       const toolName = toolNameOf(message.source);
-      if (isAgentTaskToolName(toolName)) {
+      if (
+        isAgentTaskToolName(toolName)
+        || toolName === 'Workflow'
+        || isAntigravityWorkflowToolName(toolName)
+      ) {
         flushTools();
         const toolUseId = message.source.toolUseId ?? null;
         const clientId = message.source.clientId ?? message.source.id ?? null;
@@ -1004,12 +1009,24 @@ function samePlanSnapshot(left: unknown[], right: unknown[]): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+const ANTIGRAVITY_UPDATE_STEPS_TOOL_RE = /^(?:Run\s+)?(?:default_api:)?update_steps$/i;
+
+export function isAntigravityUpdateStepsToolName(toolName: string | undefined): boolean {
+  return typeof toolName === 'string' && ANTIGRAVITY_UPDATE_STEPS_TOOL_RE.test(toolName.trim());
+}
+
 export function isAgentPlanToolName(toolName: string | undefined): boolean {
-  return toolName === 'TodoWrite' || toolName === 'update_plan' || Boolean(toolName && TASK_PLAN_TOOL_NAMES.has(toolName));
+  return (
+    toolName === 'TodoWrite'
+    || toolName === 'update_plan'
+    || isAntigravityUpdateStepsToolName(toolName)
+    || Boolean(toolName && TASK_PLAN_TOOL_NAMES.has(toolName))
+  );
 }
 
 export function extractPlanTodos(toolName: string | undefined, toolInput: unknown): MessageRenderTodoItem[] | null {
   if (toolName === 'TodoWrite') return extractTodos(toolInput);
+  if (isAntigravityUpdateStepsToolName(toolName)) return extractAntigravitySteps(toolInput);
   if (toolName !== 'update_plan') return null;
 
   const input = readRecord(toolInput);
@@ -1050,10 +1067,52 @@ export function extractTodos(toolInput: unknown): MessageRenderTodoItem[] | null
   return out.length > 0 ? out : null;
 }
 
+function extractAntigravitySteps(toolInput: unknown): MessageRenderTodoItem[] | null {
+  const input = readRecord(toolInput);
+  const rawSteps = Array.isArray(input?.steps)
+    ? input.steps
+    : Array.isArray(input?.todos)
+      ? input.todos
+      : null;
+  if (!rawSteps || rawSteps.length === 0) return null;
+
+  const out = rawSteps
+    .map((step): MessageRenderTodoItem | null => {
+      const record = readRecord(step);
+      if (!record) return null;
+      const rawContent =
+        typeof record.title === 'string'
+          ? record.title
+          : typeof record.content === 'string'
+            ? record.content
+            : typeof record.step === 'string'
+              ? record.step
+              : '';
+      const content = rawContent.trim();
+      if (!content) return null;
+      const rawStatus = typeof record.status === 'string' ? record.status.toLowerCase() : '';
+      const status: MessageRenderTodoItem['status'] =
+        rawStatus === 'done' || rawStatus === 'completed'
+          ? 'completed'
+          : rawStatus === 'in_progress' || rawStatus === 'inprogress' || rawStatus === 'running'
+            ? 'in_progress'
+            : 'pending';
+      return { content, status };
+    })
+    .filter((item): item is MessageRenderTodoItem => item !== null);
+  return out.length > 0 ? out : null;
+}
+
 function isExplicitPlanClearEvent(message: MessageRenderSourceMessageLike): boolean {
   const toolName = toolNameOf(message);
   const input = readRecord(toolInputOf(message));
   if (toolName === 'TodoWrite') return Array.isArray(input?.todos) && input.todos.length === 0;
+  if (isAntigravityUpdateStepsToolName(toolName)) {
+    return (
+      (Array.isArray(input?.steps) && input.steps.length === 0) ||
+      (Array.isArray(input?.todos) && input.todos.length === 0)
+    );
+  }
   if (toolName === 'update_plan') {
     return (
       (Array.isArray(input?.items) && input.items.length === 0) ||
@@ -1270,7 +1329,7 @@ function isAgentPlanToolResult(
 }
 
 function agentPlanSource(toolName: string | undefined): MessageRenderTodoSource | null {
-  if (toolName === 'TodoWrite') return 'todo';
+  if (toolName === 'TodoWrite' || isAntigravityUpdateStepsToolName(toolName)) return 'todo';
   if (toolName === 'update_plan') return 'codex';
   if (toolName && TASK_PLAN_TOOL_NAMES.has(toolName)) return 'task';
   return null;
@@ -1579,7 +1638,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
       isCompactBoundary: isCompactBoundaryItem,
       isActivity: isWorkActivityItem,
       isArchivable: (item): item is MessageRenderWorkChildItem<TMessage> =>
-        !isRunningAgentTaskItem(item) && !isDeliveryProseItem(item) && isWorkChild(item),
+        !isPinnedAgentTaskItem(item) && !isDeliveryProseItem(item) && isWorkChild(item),
       startTimestamp: itemTimestamp,
       endTimestamp: itemEndTimestamp,
       boundaryTimestamp,
@@ -1722,11 +1781,24 @@ function isWorkChild<
   );
 }
 
+/**
+ * 子 Agent 与 Workflow 卡永远平铺在主消息流中,不折进「工作过程」组;
+ * 普通后台命令(taskType === 'local_bash')仅在运行中保持平铺可见,完成后随工作组归档。
+ */
+function isPinnedAgentTaskItem<
+  TMessage extends MessageRenderNormalizedMessage,
+>(item: MessageRenderItem<TMessage>): boolean {
+  return (
+    item.type === 'agent_task'
+    && (item.update?.taskType !== 'local_bash' || isRunningAgentTaskItem(item))
+  );
+}
+
 /** Normal progress stays visible; proven failed sampling output uses the existing fold. */
 function isWorkActivityItem<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage>,
 ): item is Exclude<MessageRenderWorkChildItem<TMessage>, MessageRenderWorkGroupItem<TMessage>> {
-  return !isRunningAgentTaskItem(item)
+  return !isPinnedAgentTaskItem(item)
     && (item.type === 'thinking' || item.type === 'tool_group' || item.type === 'agent_task' ||
       (item.type === 'message' && item.message.kind === 'assistant' && item.message.failedSamplingAttempt === true));
 }
@@ -2063,6 +2135,8 @@ function readRecord(value: unknown): Record<string, unknown> | null {
  */
 export function extractTodosFromSourceMessage(message: MessageRenderSourceMessageLike): MessageRenderTodoItem[] | null {
   const input = readRecord(readRecord(message.content)?.input);
+  const byTool = extractPlanTodos(toolNameOf(message), input);
+  if (byTool) return byTool;
   const todos = input?.todos;
   if (!Array.isArray(todos) || todos.length === 0) return null;
 

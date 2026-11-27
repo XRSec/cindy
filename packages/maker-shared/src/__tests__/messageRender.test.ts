@@ -647,9 +647,9 @@ describe('message render shared model', () => {
       taskUpdates,
     );
 
-    // Exactly one card inside the completed work group (no duplicate from the orphan sweep).
-    expect(items.map((item) => item.type)).toEqual(['work_group']);
-    const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
+    // Subagent cards stay flat in the main stream even after completion (no duplicate from the orphan sweep).
+    expect(items.map((item) => item.type)).toEqual(['agent_task']);
+    const task = expectType(items[0], 'agent_task');
     expect(task.toolCall?.source.id).toBe('task-tool');
     expect(task.update?.status).toBe('completed');
     expect(task.update?.summary).toBe('Done auditing');
@@ -732,8 +732,8 @@ describe('message render shared model', () => {
       taskUpdates,
     );
 
-    expect(items.map((item) => item.type)).toEqual(['work_group']);
-    const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
+    expect(items.map((item) => item.type)).toEqual(['agent_task']);
+    const task = expectType(items[0], 'agent_task');
     expect(task.update?.usage?.totalTokens).toBe(500);
   });
 
@@ -855,8 +855,8 @@ describe('message render shared model', () => {
     expect(expectType(items[1], 'work_group').children.map((child) => child.type)).toEqual(['thinking']);
   });
 
-  it('folds a finished agent_task into the work group (update status or paired result both count)', () => {
-    const build = (patch: {
+  it('keeps finished subagent cards flat while folding finished local_bash background tasks into the work group', () => {
+    const buildSubagent = (patch: {
       update?: AgentTaskUpdate;
       secondaryBody?: string;
     }) => {
@@ -878,8 +878,8 @@ describe('message render shared model', () => {
       ], {}, taskUpdates);
     };
 
-    // 终态 update(completed)→ 折叠进组。
-    const byUpdate = build({
+    // 子 Agent 卡片(无论 live update completed 还是历史配对结果)一律保留在主消息流平铺,不随工作组折叠。
+    const byUpdate = buildSubagent({
       update: {
         provider: 'claude-code',
         taskId: 'task-done',
@@ -887,16 +887,85 @@ describe('message render shared model', () => {
         status: 'completed',
       },
     });
-    expect(byUpdate.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
-    expect(expectType(byUpdate[1], 'work_group').children.map((child) => child.type)).toEqual(['agent_task']);
+    expect(byUpdate.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
 
-    // 无 live update 但有配对工具结果(重连后的历史会话)→ 同样视为完成、折叠进组。
-    const byResult = build({ secondaryBody: 'sub agent final report' });
-    expect(byResult.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
+    const byResult = buildSubagent({ secondaryBody: 'sub agent final report' });
+    expect(byResult.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
 
-    // 无 update 且无配对结果 → 与卡片显示口径一致视为 running,保持平铺。
-    const stillRunning = build({});
+    const stillRunning = buildSubagent({});
     expect(stillRunning.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
+
+    // 普通后台命令(taskType === 'local_bash')运行中平铺,完成后折进 work_group。
+    const runningBash = buildMessageRenderItems(
+      [
+        message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
+        message({ kind: 'assistant', source: source('final', 'done', 5), body: 'done', label: 'assistant' }),
+      ],
+      { renderOrphanTaskUpdates: true },
+      new Map<string, AgentTaskUpdate>([[
+        'bash-1',
+        {
+          provider: 'claude-code',
+          taskId: 'bash-1',
+          taskType: 'local_bash',
+          status: 'running',
+          createdAt: new Date(1_700_000_002_000).toISOString(),
+        },
+      ]]),
+    );
+    expect(runningBash.some((item) => item.type === 'agent_task')).toBe(true);
+
+    const completedBash = buildMessageRenderItems(
+      [
+        message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
+        message({ kind: 'assistant', source: source('final', 'done', 5), body: 'done', label: 'assistant', turnCompleted: true }),
+      ],
+      { renderOrphanTaskUpdates: true },
+      new Map<string, AgentTaskUpdate>([[
+        'bash-1',
+        {
+          provider: 'claude-code',
+          taskId: 'bash-1',
+          taskType: 'local_bash',
+          status: 'completed',
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 2)).toISOString(),
+          updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 4)).toISOString(),
+        },
+      ]]),
+    );
+    expect(completedBash.some((item) => item.type === 'agent_task')).toBe(false);
+    const bashGroup = completedBash.find((item) => item.type === 'work_group');
+    expect(bashGroup && expectType(bashGroup, 'work_group').children.map((child) => child.type)).toEqual(['agent_task']);
+  });
+
+  it('treats Antigravity update_steps as a native plan card that never folds into work_group', () => {
+    const planCall = source(
+      'ag-plan-1',
+      {
+        toolName: 'default_api:update_steps',
+        input: {
+          steps: [
+            { title: 'Update Go, Lite, and Installer agents', status: 'in_progress' },
+            { title: 'Add server origin-secret and cache headers', status: 'pending' },
+          ],
+        },
+      },
+      3,
+    );
+    const items = buildMessageRenderItems([
+      message({ kind: 'user', source: source('user', 'go', 1), body: 'go', label: 'user' }),
+      message({ kind: 'tool', source: source('read-1', { toolName: 'read_file', input: { Path: '/a.go' } }, 2), body: 'read_file', label: 'read_file' }),
+      message({ kind: 'tool', source: planCall, body: 'update_steps', label: 'update_steps' }),
+      message({ kind: 'tool', source: source('edit-1', { toolName: 'edit_file', input: { Path: '/b.ts' } }, 4), body: 'edit_file', label: 'edit_file' }),
+      message({ kind: 'assistant', source: source('final', 'All done.', 6), body: 'All done.', label: 'assistant' }),
+    ]);
+
+    expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'todo', 'work_group', 'message']);
+    const todo = expectType(items[2], 'todo');
+    expect(todo.todos).toEqual([
+      { content: 'Update Go, Lite, and Installer agents', status: 'in_progress' },
+      { content: 'Add server origin-secret and cache headers', status: 'pending' },
+    ]);
   });
 
   it('formats work durations with the desktop convention', () => {

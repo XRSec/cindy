@@ -221,13 +221,13 @@ function isRunningAgentTask(it: RenderItem): boolean {
   return status === 'running';
 }
 
-/** workflow 卡永远平铺,完成后也不折进工作组:它是后台任务面板的常驻入口,
- *  折叠掉等于把入口藏起来(产品拍板 2026-07-27:完成后保留痕迹、可点击进
- *  面板详情;对齐官方——原版完成的 workflow 行留在对话里)。 */
-function isWorkflowTaskItem(it: RenderItem): boolean {
+/** 子 Agent 与 Workflow 卡永远平铺在主消息流中,完成后也不折进工作组:
+ *  它们是独立子会话/编排的常驻入口;普通后台命令(taskType === 'local_bash')
+ *  仅在运行中保持平铺可见,完成后随「已工作 Xs」工作组归档。 */
+function isPinnedAgentTask(it: RenderItem): boolean {
   return (
     it.type === 'agent_task' &&
-    (it.update?.taskType === 'local_workflow' || it.toolCall?.toolName === 'Workflow')
+    (it.update?.taskType !== 'local_bash' || isRunningAgentTask(it))
   );
 }
 
@@ -235,9 +235,8 @@ function isWorkflowTaskItem(it: RenderItem): boolean {
  * sampling output uses the existing work fold even before a retry succeeds. */
 function isWorkActivityItem(it: RenderItem): it is WorkChildItem {
   return (
-    !isRunningAgentTask(it) &&
-    // workflow 卡三条分组路径(answered/legacy/active)统一平铺,见 isWorkflowTaskItem。
-    !isWorkflowTaskItem(it) &&
+    // 子 Agent 与 Workflow 卡三条分组路径(answered/legacy/active)统一平铺,见 isPinnedAgentTask。
+    !isPinnedAgentTask(it) &&
     (it.type === 'tool_segment' ||
       it.type === 'agent_task' ||
       (it.type === 'message' && (it.message.role === 'thinking' ||
@@ -555,8 +554,7 @@ export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean):
     isCompactBoundary: isCompactBoundaryItem,
     isActivity: isWorkActivityItem,
     isArchivable: (item): item is WorkChildItem =>
-      !isRunningAgentTask(item) &&
-      !isWorkflowTaskItem(item) &&
+      !isPinnedAgentTask(item) &&
       !isDeliveryProseItem(item) &&
       isWorkChild(item),
     startTimestamp: renderItemStartMs,

@@ -16,7 +16,6 @@ export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConv
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import {
   describeToolUse,
-  normalizeAntigravityToolName,
   sourcePathCandidatesFromDescriptor,
 } from '@cindy/maker-shared/tool-use-descriptor';
 import {
@@ -1869,53 +1868,9 @@ export function buildRenderItems(
   }
 
   // ── Pass 1: group plan events into timeline cards ──
-  // 分组与 composer 兜底胶囊共用 maker-shared 的同一口径。历史窗口不完整时
-  // Task* 计划先不画半张卡，等更早页补齐后再由同一 stable key 插入。
-  const isAntigravityUpdateSteps = (name: string | undefined): boolean =>
-    typeof name === 'string' && normalizeAntigravityToolName(name) === 'update_steps';
-  const planMessages = messages.some(
-    (m) => m.role === 'tool_use' && isAntigravityUpdateSteps(m.toolName),
-  )
-    ? messages.map((m) => {
-        if (m.role !== 'tool_use' || !isAntigravityUpdateSteps(m.toolName)) return m;
-        const rawInput =
-          m.toolInput && typeof m.toolInput === 'object' && !Array.isArray(m.toolInput)
-            ? (m.toolInput as Record<string, unknown>)
-            : null;
-        const rawSteps = Array.isArray(rawInput?.steps)
-          ? rawInput.steps
-          : Array.isArray(rawInput?.todos)
-            ? rawInput.todos
-            : null;
-        if (!rawSteps) {
-          return { ...m, toolName: 'TodoWrite', toolInput: { todos: [] } };
-        }
-        const todos = rawSteps.flatMap((step) => {
-          if (!step || typeof step !== 'object' || Array.isArray(step)) return [];
-          const s = step as Record<string, unknown>;
-          const contentRaw =
-            typeof s.title === 'string'
-              ? s.title
-              : typeof s.content === 'string'
-                ? s.content
-                : typeof s.step === 'string'
-                  ? s.step
-                  : '';
-          const content = contentRaw.trim();
-          if (!content) return [];
-          const rawStatus = typeof s.status === 'string' ? s.status.toLowerCase() : '';
-          const status: 'pending' | 'in_progress' | 'completed' =
-            rawStatus === 'done' || rawStatus === 'completed'
-              ? 'completed'
-              : rawStatus === 'in_progress' || rawStatus === 'inprogress' || rawStatus === 'running'
-                ? 'in_progress'
-                : 'pending';
-          return [{ content, status }];
-        });
-        return { ...m, toolName: 'TodoWrite', toolInput: { todos } };
-      })
-    : messages;
-  const planInsertAt = findMessageTodoInsertions(planMessages, {
+  // 分组与 composer 兜底胶囊共用 maker-shared 的同一口径(含 TodoWrite / update_plan / update_steps / Task*)。
+  // 历史窗口不完整时 Task* 计划先不画半张卡，等更早页补齐后再由同一 stable key 插入。
+  const planInsertAt = findMessageTodoInsertions(messages, {
     taskHistoryMayBeIncomplete: opts?.historyWindowIncomplete === true,
   });
   // findMessageTodoInsertions 负责完整历史时间线，不会自行裁掉分页窗口里的半截
@@ -2315,7 +2270,7 @@ export function buildRenderItems(
 
       // Plan tools (TodoWrite / update_plan / update_steps / Task*)由流内计划卡取代。只有
       // session 的最新快照所在行插卡；中间更新只刷新同一 stable-key 卡片。
-      if (isAgentPlanToolName(toolName) || isAntigravityUpdateSteps(toolName)) {
+      if (isAgentPlanToolName(toolName)) {
         const insertion = planInsertAt.get(i);
         // 与悬浮胶囊保持一致：单步清单不占计划 UI；没有可画卡片时也不切开
         // 周围工具段，保留旧的紧凑聚组语义。

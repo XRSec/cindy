@@ -1817,22 +1817,48 @@ describe('groupWorkRuns — work-group collapsing', () => {
     expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
   });
 
-  it('folds agent task tool cards into the worked group before the final answer', () => {
+  it('keeps subagent tool cards flat outside the worked group even after completion', () => {
     const task = mkTool('task1', 'Agent', { description: 'Review auth flow', prompt: 'Check auth' });
-    const items = build([mkUser('u1'), task, mkResult('r1', 'tu-task1', 'done'), mkAssistant('a1', 'ok')], false);
+    const items = build(
+      [mkUser('u1'), mkTool('t0', 'Read'), task, mkResult('r1', 'tu-task1', 'done'), mkTool('t1', 'Bash'), mkAssistant('a1', 'ok')],
+      false,
+    );
+
+    expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'agent_task', 'work_group', 'message']);
+    expect((items[2] as Extract<RenderItem, { type: 'agent_task' }>).toolCall?.clientId).toBe('task1');
+  });
+
+  it('folds completed local_bash background task updates into the worked group while keeping subagent updates flat', () => {
+    const bashUpdates = new Map([
+      [
+        'bash-1',
+        {
+          provider: 'claude-code' as const,
+          taskId: 'bash-1',
+          parentToolUseId: 'tu-b1',
+          taskType: 'local_bash',
+          status: 'completed' as const,
+          title: 'pnpm test',
+          createdAt: '2026-06-24T00:00:02.000Z',
+          updatedAt: '2026-06-24T00:00:04.000Z',
+        },
+      ],
+    ]);
+    const items = build([
+      withTs(mkUser('u1'), '2026-06-24T00:00:01.000Z'),
+      withTs(mkTool('b1', 'Bash'), '2026-06-24T00:00:01.500Z'),
+      withTs(mkAssistant('a1', 'done'), '2026-06-24T00:00:05.000Z'),
+    ], false, bashUpdates);
 
     expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
     const group = items[1] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.key).toBe('work-task1');
-    expect(group.children.map((c) => c.type)).toEqual(['agent_task']);
-  });
+    expect(group.children.map((c) => c.type)).toEqual(['tool_segment', 'agent_task']);
 
-  it('folds orphan agent task updates into the worked group before the final answer', () => {
-    const updates = new Map([
+    const subagentUpdates = new Map([
       [
         'task-1',
         {
-          provider: 'claude-code' as const,
+          provider: 'codex' as const,
           taskId: 'task-1',
           status: 'completed' as const,
           title: 'Inspect files',
@@ -1842,15 +1868,38 @@ describe('groupWorkRuns — work-group collapsing', () => {
         },
       ],
     ]);
-    const items = build([
+    const subagentItems = build([
       withTs(mkUser('u1'), '2026-06-24T00:00:01.000Z'),
       withTs(mkAssistant('a1', 'done'), '2026-06-24T00:00:05.000Z'),
-    ], false, updates);
+    ], false, subagentUpdates);
+    expect(subagentItems.map((it) => it.type)).toEqual(['message', 'agent_task', 'message']);
+  });
 
-    expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
-    const group = items[1] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.key).toBe('work-task-1');
-    expect(group.children.map((c) => c.type)).toEqual(['agent_task']);
+  it('keeps Antigravity update_steps plan cards visible between collapsed work groups', () => {
+    const planCall = mkTool('ag-steps-1', 'default_api:update_steps', {
+      steps: [
+        { title: 'Update Go, Lite, and Installer agents', status: 'in_progress' },
+        { title: 'Add server origin-secret and cache headers', status: 'pending' },
+      ],
+    });
+    const items = build(
+      [
+        mkUser('u1'),
+        mkTool('r1', 'read_file', { Path: '/client_test.go' }),
+        planCall,
+        mkResult('r-steps', 'tu-ag-steps-1', 'OK'),
+        mkTool('e1', 'edit_file', { Path: '/entry-worker.ts' }),
+        mkAssistant('a1', 'Done.'),
+      ],
+      false,
+    );
+    expect(items.map((it) => it.type)).toEqual([
+      'message',
+      'work_group',
+      'agent_plan',
+      'work_group',
+      'message',
+    ]);
   });
 
   it('keeps assistant progress visible and uses it to close the preceding live group', () => {

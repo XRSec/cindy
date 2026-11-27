@@ -149,16 +149,31 @@ describe('运行中子 Agent — 已回答 turn(groupAnsweredTurnItems)', () => 
     expect(workGroups(items).length).toBeGreaterThan(0);
   });
 
-  it('B. status=completed 的子 Agent 仍折进 work_group 归档(不回归)', () => {
+  it('B. status=completed 的子 Agent 仍保持平铺可见,而普通后台命令(local_bash)完成后折进 work_group', () => {
     const messages = answeredTurnMessages();
     const taskUpdates = new Map<string, AgentTaskUpdate>([
       ['tu-task1', mkUpdate('task1', 'completed')],
+      [
+        'tu-b1',
+        {
+          ...mkUpdate('bash-bg-1', 'completed'),
+          parentToolUseId: 'tu-b1',
+          taskType: 'local_bash',
+        },
+      ],
     ]);
 
     const items = groupWorkRuns(buildRenderItems(messages, taskUpdates).items, false);
 
-    expect(findFlatAgentTask(items, 'task1')).toBeUndefined();
-    expect(isFoldedIntoWorkGroup(items, 'task1')).toBe(true);
+    // 子 Agent 即使 completed 也不折进工作组
+    expect(findFlatAgentTask(items, 'task1')).toBeDefined();
+    expect(isFoldedIntoWorkGroup(items, 'task1')).toBe(false);
+    // 普通后台命令(local_bash)完成后照常折进工作组
+    expect(items.some((it) => it.type === 'agent_task' && it.update?.taskId === 'bash-bg-1')).toBe(false);
+    const containsBashTask = (item: RenderItems[number]): boolean =>
+      (item.type === 'agent_task' && item.update?.taskId === 'bash-bg-1') ||
+      (item.type === 'work_group' && item.children.some(containsBashTask));
+    expect(items.some((it) => it.type === 'work_group' && it.children.some(containsBashTask))).toBe(true);
   });
 });
 

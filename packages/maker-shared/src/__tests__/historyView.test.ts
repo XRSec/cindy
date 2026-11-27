@@ -75,6 +75,32 @@ describe('history reading projection', () => {
     const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id);
     expect(visible).toEqual(expect.arrayContaining(['2', '3']));
   });
+  it.each(['update_steps', 'default_api:update_steps', 'Run update_steps', 'run_workflow', 'default_api:run_workflow'])('keeps Antigravity %s cards outside deferred work summaries even after >5 subsequent tools', (toolName) => {
+    const rows: HistoryMessageSource[] = [
+      row(0, 'user', 'Implement plan'),
+      row(1, 'tool_use', { toolName: 'read_file', toolUseId: 'r1', input: { Path: '/client_test.go' } }),
+      { ...row(2, 'tool_result', 'ok'), toolUseId: 'r1' },
+      row(3, 'tool_use', {
+        toolName,
+        toolUseId: 'plan-or-wf',
+        input: toolName.includes('update_steps')
+          ? { steps: [{ title: 'Step 1', status: 'in_progress' }, { title: 'Step 2', status: 'pending' }] }
+          : { Description: 'Parallel audit' },
+      }),
+      { ...row(4, 'tool_result', 'OK'), toolUseId: 'plan-or-wf' },
+    ];
+    for (let index = 0; index < 6; index++) {
+      const idBase = 10 + index * 2;
+      rows.push(row(idBase, 'tool_use', { toolName: 'run_command', toolUseId: `cmd-${index}`, input: { CommandLine: 'echo ok' } }));
+      rows.push({ ...row(idBase + 1, 'tool_result', 'ok'), toolUseId: `cmd-${index}` });
+    }
+    const projected = projectHistoryView(rows, true, true);
+    const visibleIds = projected
+      .flatMap((item) => (item.type === 'messages' ? item.messages : []))
+      .map((message) => message.id);
+    expect(visibleIds).toEqual(expect.arrayContaining(['3', '4']));
+    expect(projected.map((item) => item.type)).toEqual(['messages', 'work', 'messages', 'messages', 'work']);
+  });
   it.each([false, true])('archives interrupted progress in recoverable history ranges (streaming=%s)', (streaming) => {
     const rows = [row(0, 'user', 'Work'), row(1, 'assistant', 'Checking the build'),
       row(2, 'thinking', 'detail'), row(3, 'error', { message: 'Usage limit reached' }),
