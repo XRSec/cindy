@@ -48,6 +48,10 @@ export interface AntigravitySubagentRecord {
   /** Nesting depth relative to session root (`0` = direct child, `1` = grandchild, `2` = great-grandchild). */
   depth?: number;
   toolUseId?: string;
+  /** Parent `run_workflow` task id (`<ownerConvId>/task-<n>`) when spawned by a workflow. */
+  workflowTaskId?: string;
+  /** True when discovered from `.system_generated/swarm/members.json` (even if currently stopped/resting). */
+  isSwarmMember?: boolean;
   title?: string;
   subagentType?: string;
   status: AgentTaskStatus;

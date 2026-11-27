@@ -758,13 +758,19 @@ export function listSessionTasks(input: {
         seenAliasKeys.add(record.childConversationId);
         if (record.toolUseId) seenAliasKeys.add(record.toolUseId);
         registerAliases(record.childConversationId, [record.toolUseId]);
-        if (record.parentConversationId) {
-          rawParentRefByKey.set(record.childConversationId, record.parentConversationId);
+        const directParentRef = record.parentConversationId ?? record.workflowTaskId;
+        if (directParentRef) {
+          rawParentRefByKey.set(record.childConversationId, directParentRef);
         } else if (
           defaultAgWorkflowParent &&
           !record.toolUseId &&
+          !record.isSwarmMember &&
           !record.swarmGroup &&
-          !record.swarmState
+          !record.swarmState &&
+          (record.status === 'running' ||
+            (defaultAgWorkflowParent.startedAtMs !== undefined &&
+              record.startedAtMs !== undefined &&
+              record.startedAtMs >= defaultAgWorkflowParent.startedAtMs))
         ) {
           rawParentRefByKey.set(record.childConversationId, defaultAgWorkflowParent.key);
         }

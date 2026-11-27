@@ -1172,4 +1172,56 @@ describe('listSessionTasks Antigravity 支持', () => {
       runningDescendantCount: 2,
     });
   });
+
+  it('links workflow log children via workflowTaskId and never nests stopped /swarm workers under a new run_workflow', () => {
+    const wfTaskId = `${childUuid}/task-1288`;
+    const wfUpdate: AgentTaskUpdate = {
+      provider: 'antigravity',
+      taskId: wfTaskId,
+      parentToolUseId: 'call-wf-r4',
+      status: 'running',
+      taskType: 'local_workflow',
+      workflowName: '3-tier 6-year full audit',
+    };
+    const yearLeadId = '60647eb5-4ad6-430d-8ca4-33db0cd56229';
+    const stoppedDet4Id = 'b1dca648-36bf-4add-b7e2-ecd3f98307ce';
+    const lists = listSessionTasks({
+      messages: [
+        toolUse('c-wf', 'call-wf-r4', 'Run run_workflow', { Description: '3-tier 6-year full audit' }),
+      ],
+      taskUpdates: aliasedMap(wfUpdate),
+      isSessionStreaming: true,
+      antigravitySubagents: [
+        {
+          childConversationId: yearLeadId,
+          workflowTaskId: wfTaskId,
+          title: '2021 Year Lead',
+          subagentType: 'self',
+          status: 'running',
+        },
+        {
+          childConversationId: stoppedDet4Id,
+          isSwarmMember: true,
+          title: 'det-4 休眠(Stage 1已归档)',
+          status: 'stopped',
+        },
+      ],
+    });
+
+    const tree = buildSessionTaskTreeSections({
+      runningOrdered: sortRunningTasksForPane(lists.running),
+      completedResolved: lists.completed,
+    });
+    expect(tree.runningRows.map((r) => ({ key: r.item.key, depth: r.depth }))).toEqual([
+      { key: wfTaskId, depth: 0 },
+      { key: yearLeadId, depth: 1 },
+    ]);
+    expect(tree.runningRows[0]).toMatchObject({
+      directChildCount: 1,
+      runningDescendantCount: 1,
+    });
+    expect(tree.completedRows.map((r) => ({ key: r.item.key, depth: r.depth }))).toEqual([
+      { key: stoppedDet4Id, depth: 0 },
+    ]);
+  });
 });

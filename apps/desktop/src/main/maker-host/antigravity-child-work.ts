@@ -33,7 +33,8 @@ const MAX_BOARD_HEAD_BYTES = 128 * 1024;
 const MAX_BOARD_TAIL_BYTES = 384 * 1024;
 const MAX_TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024;
 const MAX_TASK_LOG_TAIL_BYTES = 4 * 1024;
-const MAX_SUBAGENTS_PER_SESSION = 64;
+const MAX_WORKFLOW_LOG_READ_BYTES = 512 * 1024;
+const MAX_SUBAGENTS_PER_SESSION = 256;
 const MAX_SUBAGENT_DEPTH = 3;
 const MAX_CHILD_COMMANDS_RETURNED = 8;
 const MAX_STEPS_RETURNED = 120;
@@ -1345,12 +1346,90 @@ function resolveDescriptorStatus(
   return 'running';
 }
 
+interface WorkflowLogSubagentInfo {
+  workflowTaskId: string;
+  title?: string;
+  subagentType?: string;
+  status: AgentTaskStatus;
+  report?: string;
+}
+
+const WORKFLOW_AGENT_LINE_RE =
+  /^- \[agent:([^\]]+)\]\s+(.+?):\s+(running|done|completed|failed|error|stopped|cancelled)\s+\(([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\)(?::\s*(.*))?$/i;
+
+function normalizeWorkflowAgentStatus(raw: string): AgentTaskStatus {
+  const lower = raw.toLowerCase();
+  if (lower === 'running') return 'running';
+  if (lower === 'failed' || lower === 'error') return 'failed';
+  if (lower === 'stopped' || lower === 'cancelled') return 'stopped';
+  return 'completed';
+}
+
+async function readWorkflowLogSubagents(
+  ownerStateDir: string,
+  ownerId: string,
+): Promise<Map<string, WorkflowLogSubagentInfo>> {
+  const result = new Map<string, WorkflowLogSubagentInfo>();
+  const tasksDir = path.join(ownerStateDir, 'tasks');
+  let entries: Array<import('node:fs').Dirent>;
+  try {
+    if ((await fs.realpath(tasksDir)) !== tasksDir) return result;
+    entries = await fs.readdir(tasksDir, { withFileTypes: true });
+  } catch {
+    return result;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const m = entry.name.match(NATIVE_TASK_LOG_FILE);
+    if (!m) continue;
+    const workflowTaskId = `${ownerId}/task-${m[1]}`;
+    let text = '';
+    let handle: fs.FileHandle | undefined;
+    try {
+      handle = await fs.open(
+        path.join(tasksDir, entry.name),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      const st = await handle.stat();
+      if (!st.isFile() || st.nlink !== 1 || st.size <= 0) continue;
+      const start = Math.max(0, st.size - MAX_WORKFLOW_LOG_READ_BYTES);
+      const len = st.size - start;
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await handle.read(buf, 0, len, start);
+      if (bytesRead <= 0) continue;
+      text = buf.subarray(0, bytesRead).toString('utf8');
+    } catch {
+      continue;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+    if (!text.includes('[agent:')) continue;
+    for (const rawLine of text.split(/\r?\n/)) {
+      const match = rawLine.trim().match(WORKFLOW_AGENT_LINE_RE);
+      if (!match) continue;
+      const [, subagentType, label, rawStatus, childId, rawReport] = match;
+      if (!childId || childId.toLowerCase() === ownerId.toLowerCase()) continue;
+      const status = normalizeWorkflowAgentStatus(rawStatus);
+      const report = rawReport?.trim() ? rawReport.trim() : undefined;
+      result.set(childId, {
+        workflowTaskId,
+        ...(label.trim() ? { title: label.trim() } : {}),
+        ...(subagentType.trim() ? { subagentType: subagentType.trim() } : {}),
+        status,
+        ...(report ? { report } : {}),
+      });
+    }
+  }
+  return result;
+}
+
 interface DiscoveredBrainChildCandidate {
   childId: string;
   ownerConversationId: string;
   parentConversationId?: string;
   depth: number;
   desc?: NonNullable<ReturnType<typeof parseAntigravitySubagentDescriptor>>;
+  workflowChild?: WorkflowLogSubagentInfo;
   swarmSnapshot?: SwarmBrainSnapshot | null;
   swarmMember?: SwarmMemberInfo;
   parentOutcomes: Map<string, ParentMailboxOutcome>;
@@ -1411,7 +1490,8 @@ export async function readAntigravitySubagentsFromBrain(
       }
 
       const swarmSnapshot = await readSwarmBrainSnapshot(ownerStateDir, ownerId);
-      if (descriptorsByChildId.size === 0 && !swarmSnapshot) {
+      const workflowLogSubagents = await readWorkflowLogSubagents(ownerStateDir, ownerId);
+      if (descriptorsByChildId.size === 0 && !swarmSnapshot && workflowLogSubagents.size === 0) {
         continue;
       }
 
@@ -1420,6 +1500,9 @@ export async function readAntigravitySubagentsFromBrain(
         for (const childId of swarmSnapshot.membersByChildId.keys()) {
           candidateChildIds.add(childId);
         }
+      }
+      for (const childId of workflowLogSubagents.keys()) {
+        candidateChildIds.add(childId);
       }
 
       const mailboxSummary = await readParentMailboxSummary(parentMailboxDir, ownerId);
@@ -1453,6 +1536,7 @@ export async function readAntigravitySubagentsFromBrain(
           ...(parentConversationId ? { parentConversationId } : {}),
           depth: effectiveDepth,
           desc: descriptorsByChildId.get(childId),
+          workflowChild: workflowLogSubagents.get(childId),
           swarmSnapshot,
           swarmMember,
           parentOutcomes: mailboxSummary.outcomes,
@@ -1482,6 +1566,7 @@ export async function readAntigravitySubagentsFromBrain(
       parentConversationId,
       depth,
       desc,
+      workflowChild,
       swarmSnapshot,
       swarmMember,
       parentOutcomes,
@@ -1525,15 +1610,20 @@ export async function readAntigravitySubagentsFromBrain(
         ? undefined
         : rawParentOutcome;
 
-    let status = resolveDescriptorStatus(
-      desc?.state,
-      parentOutcome,
-      transcript.sentReportToParent,
-      swarmMember,
-      swarmBoard,
-      allStoppedAtMs,
-      transcript.lastStepMs,
-    );
+    let status = workflowChild && !desc?.state && !parentOutcome
+      ? (workflowChild.status === 'running' && allStoppedAtMs !== undefined &&
+          (transcript.lastStepMs === undefined || transcript.lastStepMs + 1_000 <= allStoppedAtMs)
+          ? 'stopped'
+          : workflowChild.status)
+      : resolveDescriptorStatus(
+          desc?.state,
+          parentOutcome,
+          transcript.sentReportToParent,
+          swarmMember,
+          swarmBoard,
+          allStoppedAtMs,
+          transcript.lastStepMs,
+        );
 
     const hardTerminated = status === 'stopped' || status === 'failed';
     const { childCommands, liveOutputLine: cmdLiveOutputLine, latestLogMtimeMs } =
@@ -1626,7 +1716,8 @@ export async function readAntigravitySubagentsFromBrain(
       swarmBoard?.latestPost ??
       transcript.sentReportToParent ??
       transcript.lastBoardPost ??
-      transcript.lastAssistantText;
+      transcript.lastAssistantText ??
+      workflowChild?.report;
     const summaryPreview =
       status === 'running'
         ? liveSummary
@@ -1636,10 +1727,10 @@ export async function readAntigravitySubagentsFromBrain(
     const swarmFallbackTitle = swarmMember
       ? swarmPlanTitle ?? extractShortSwarmBriefTitle(prompt) ?? desc?.title ?? swarmMember.name
       : undefined;
-    const title = swarmFallbackTitle ?? desc?.title ?? spawn.title;
+    const title = swarmFallbackTitle ?? workflowChild?.title ?? desc?.title ?? spawn.title;
     const subagentType = swarmMember
       ? swarmMember.name
-      : desc?.subagentType ?? spawn.subagentType;
+      : workflowChild?.subagentType ?? desc?.subagentType ?? spawn.subagentType;
     const model = swarmMember
       ? swarmMember.model ?? transcript.model
       : transcript.model;
@@ -1649,6 +1740,8 @@ export async function readAntigravitySubagentsFromBrain(
       ...(parentConversationId ? { parentConversationId } : {}),
       ...(depth > 0 ? { depth } : {}),
       ...(depth === 0 && spawn.toolUseId ? { toolUseId: spawn.toolUseId } : {}),
+      ...(workflowChild?.workflowTaskId ? { workflowTaskId: workflowChild.workflowTaskId } : {}),
+      ...(swarmMember ? { isSwarmMember: true } : {}),
       ...(title ? { title } : {}),
       ...(subagentType ? { subagentType } : {}),
       status,
