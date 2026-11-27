@@ -730,7 +730,6 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       toolName: 'manage_subagents',
       tool: 'manage_subagents',
       toolLabel: 'manage subagents · kill · code-reviewer',
-      detail: 'code-reviewer',
     });
 
     expect(
@@ -741,6 +740,7 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       tool: 'send_message',
       toolLabel: 'send message · peer-agent',
       detail: 'All tests green',
+      markdownBody: 'All tests green',
     });
 
     expect(
@@ -783,15 +783,45 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       toolName: 'swarm_wait',
       tool: 'swarm_wait',
       toolLabel: 'swarm wait · #13+',
-      detail: '#13+',
+    });
+
+    expect(describeToolUse('swarm_wait', { since: 41, mentions_only: false })).toEqual({
+      kind: 'collab',
+      toolName: 'swarm_wait',
+      tool: 'swarm_wait',
+      toolLabel: 'swarm wait · #41+ · all',
+    });
+
+    expect(
+      describeToolUse('read_board', { channel: 'main', seqs: [38, 39], status: true }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'read_board',
+      tool: 'read_board',
+      toolLabel: 'read board · #main · status · #38,39',
     });
 
     expect(describeToolUse('post_message', { message: '@coordinator [done] M1 complete' })).toEqual({
       kind: 'collab',
       toolName: 'post_message',
       tool: 'post_message',
-      toolLabel: 'post message',
-      detail: '@coordinator [done] M1 complete',
+      toolLabel: 'post message · @coordinator',
+      detail: '[done] M1 complete',
+      markdownBody: '@coordinator [done] M1 complete',
+    });
+
+    expect(
+      describeToolUse('post_message', {
+        channel: 'main',
+        text: '@skeptic @infra 请执行 **Round 1** `tree-round1.json` 盲测',
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'post_message',
+      tool: 'post_message',
+      toolLabel: 'post message · #main · @skeptic @infra',
+      detail: '请执行 Round 1 tree-round1.json 盲测',
+      markdownBody: '@skeptic @infra 请执行 **Round 1** `tree-round1.json` 盲测',
     });
 
     expect(

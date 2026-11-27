@@ -479,4 +479,34 @@ describe('createPiIdleReleaseWatcher', () => {
       sqlite.close();
     }
   });
+
+  it('skips idle release when hasLiveBackgroundWork returns true or rejects (e.g. active /swarm workers)', async () => {
+    const closeSession = vi.fn(async () => true);
+    const liveWork = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('probe error'))
+      .mockResolvedValueOnce(false);
+    const { watcher } = createDeps({
+      closeSession,
+      getSession: vi.fn((id) => ({
+        id,
+        isTurnRunning: () => false,
+        listBackgroundTasks: () => [],
+        hasLiveBackgroundWork: liveWork,
+        countPendingWakeContinuations: () => 0,
+        manageAsyncUserQuestions: () => ({ questions: [] }),
+        closeIfIdle: async () => true,
+      })),
+    });
+
+    await watcher.scanNow();
+    expect(closeSession).not.toHaveBeenCalled();
+
+    await watcher.scanNow();
+    expect(closeSession).not.toHaveBeenCalled();
+
+    await watcher.scanNow();
+    expect(closeSession).toHaveBeenCalledOnce();
+  });
 });

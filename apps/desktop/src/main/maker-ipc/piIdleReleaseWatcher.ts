@@ -70,6 +70,7 @@ export interface PiIdleReleaseSession {
   readonly id: string;
   isTurnRunning(): boolean;
   listBackgroundTasks(): readonly unknown[];
+  hasLiveBackgroundWork?(): Promise<boolean>;
   countPendingWakeContinuations(): number;
   manageAsyncUserQuestions: Session['manageAsyncUserQuestions'];
   closeIfIdle(): Promise<boolean>;
@@ -200,6 +201,15 @@ export function createPiIdleReleaseWatcher(
             if (session.listBackgroundTasks().length > 0) return;
             if (session.countPendingWakeContinuations() > 0) return;
             if (deps.hasScheduledAutoResume(candidate.id)) return;
+            if (session.hasLiveBackgroundWork) {
+              let hasLiveWork = false;
+              try {
+                hasLiveWork = await session.hasLiveBackgroundWork();
+              } catch {
+                hasLiveWork = true;
+              }
+              if (hasLiveWork) return;
+            }
             if (await deps.hasPendingInput(candidate.id)) return;
 
             // 候选是扫描开始时的快照：等锁期间用户可能已经发过消息、跑完一轮。

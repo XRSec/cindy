@@ -41,6 +41,8 @@ const SYSTEM_PATH_BLOCKLIST = buildSystemPathBlocklist();
 const OPEN_NO_FOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 const ANTIGRAVITY_TASK_LOG_PATH_RE =
   /[\\/]\.gemini[\\/]antigravity-cli[\\/]brain[\\/][a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[\\/]\.system_generated[\\/]tasks[\\/]task-\d+\.log$/i;
+const ANTIGRAVITY_NATIVE_TASK_ID_RE =
+  /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/task-(\d+)$/i;
 
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
@@ -163,21 +165,80 @@ export async function readBackgroundTaskOutputTail(
 
 /** 会话侧的后台任务登记(活跃本地会话才有);SSH 远程工作区会话不提供。 */
 export interface BackgroundTaskOutputSource {
-  listBackgroundTasks(): ReadonlyArray<{ taskId: string; outputFile?: string }>;
+  listBackgroundTasks(): ReadonlyArray<{
+    taskId: string;
+    toolUseId?: string;
+    outputFile?: string;
+  }>;
+}
+
+export interface SessionBackgroundTaskOutputFallbackOptions {
+  /** Candidate `.gemini` profile directories for Antigravity native task log derivation. */
+  fallbackGeminiDirs?: readonly string[];
+  /** Root Antigravity conversation UUID owning the session; prevents cross-session derivation. */
+  expectedConversationId?: string;
+}
+
+function deriveAntigravityTaskLogCandidates(
+  nativeTaskId: string,
+  options?: SessionBackgroundTaskOutputFallbackOptions,
+): string[] {
+  const dirs = options?.fallbackGeminiDirs;
+  if (!dirs || dirs.length === 0) return [];
+  const match = ANTIGRAVITY_NATIVE_TASK_ID_RE.exec(nativeTaskId.trim());
+  if (!match?.[1] || !match[2]) return [];
+  const convId = match[1];
+  if (
+    options?.expectedConversationId &&
+    convId.toLowerCase() !== options.expectedConversationId.toLowerCase()
+  ) {
+    return [];
+  }
+  const stepIdx = match[2];
+  return dirs
+    .filter((dir) => typeof dir === 'string' && path.isAbsolute(dir))
+    .map((dir) =>
+      path.join(
+        dir,
+        'antigravity-cli',
+        'brain',
+        convId,
+        '.system_generated',
+        'tasks',
+        `task-${stepIdx}.log`,
+      ),
+    );
 }
 
 /**
- * 按 (会话, 任务) 读取运行中后台命令的输出尾部。路径只取自会话的任务登记,调用方
- * 无法指定;会话不可用、任务已终态或没有登记输出文件 → unavailable。
+ * 按 (会话, 任务) 读取运行中后台命令的输出尾部。路径只取自会话的任务登记(或在未携带
+ * `file://` 回执时按会话绑定的 Antigravity `<convId>/task-<n>` 推导),调用方无法指定任意路径;
+ * 会话不可用、任务已终态或没有可用输出文件 → unavailable。
  */
 export async function readSessionBackgroundTaskOutputTail(
   source: BackgroundTaskOutputSource | undefined,
   taskId: unknown,
+  fallbackOptions?: SessionBackgroundTaskOutputFallbackOptions,
 ): Promise<BackgroundTaskOutputTailReadResult> {
   if (typeof taskId !== 'string' || !taskId) return { ok: false, reason: 'forbidden' };
-  const outputFile = source
+  const matchedTask = source
     ?.listBackgroundTasks()
-    .find((task) => task.taskId === taskId)?.outputFile;
-  if (!outputFile) return { ok: false, reason: 'unavailable' };
-  return readBackgroundTaskOutputTail(outputFile);
+    .find(
+      (task) =>
+        task.taskId === taskId ||
+        (typeof task.toolUseId === 'string' && task.toolUseId.length > 0 && task.toolUseId === taskId),
+    );
+  if (!matchedTask) return { ok: false, reason: 'unavailable' };
+  if (matchedTask.outputFile) {
+    return readBackgroundTaskOutputTail(matchedTask.outputFile);
+  }
+  const candidates = deriveAntigravityTaskLogCandidates(matchedTask.taskId, fallbackOptions);
+  if (candidates.length === 0) return { ok: false, reason: 'unavailable' };
+  let lastResult: BackgroundTaskOutputTailReadResult = { ok: false, reason: 'unavailable' };
+  for (const candidate of candidates) {
+    const res = await readBackgroundTaskOutputTail(candidate);
+    if (res.ok) return res;
+    lastResult = res;
+  }
+  return lastResult;
 }

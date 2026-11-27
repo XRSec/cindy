@@ -203,4 +203,56 @@ describe('readSessionBackgroundTaskOutputTail', () => {
       reason: 'forbidden',
     });
   });
+
+  it('matches by fallback toolUseId and derives Antigravity task-<n>.log within the bound conversation', async () => {
+    const convId = '403037ff-c37a-4af3-9b18-64c078cc3eae';
+    const otherConvId = '11111111-2222-3333-4444-555555555555';
+    const geminiDir = path.join(dir, '.gemini');
+    const tasksDir = path.join(
+      geminiDir,
+      'antigravity-cli',
+      'brain',
+      convId,
+      '.system_generated',
+      'tasks',
+    );
+    await fs.mkdir(tasksDir, { recursive: true });
+    const logFile = path.join(tasksDir, 'task-17.log');
+    await fs.writeFile(logFile, 'epoch 1/10 loss=0.312\nepoch 2/10 loss=0.204\n');
+
+    const source = {
+      listBackgroundTasks: () => [
+        {
+          taskId: `${convId}/task-17`,
+          toolUseId: 'call_bg_17',
+        },
+        {
+          taskId: `${otherConvId}/task-99`,
+          toolUseId: 'call_other_99',
+        },
+      ],
+    };
+
+    // Lookup via original toolUseId resolves to `<convId>/task-17` and derives `task-17.log`.
+    expect(
+      await readSessionBackgroundTaskOutputTail(source, 'call_bg_17', {
+        fallbackGeminiDirs: [geminiDir],
+        expectedConversationId: convId,
+      }),
+    ).toMatchObject({
+      ok: true,
+      text: 'epoch 1/10 loss=0.312\nepoch 2/10 loss=0.204\n',
+    });
+
+    // Cross-session conversation ID mismatch is rejected as unavailable.
+    expect(
+      await readSessionBackgroundTaskOutputTail(source, 'call_other_99', {
+        fallbackGeminiDirs: [geminiDir],
+        expectedConversationId: convId,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+  });
 });

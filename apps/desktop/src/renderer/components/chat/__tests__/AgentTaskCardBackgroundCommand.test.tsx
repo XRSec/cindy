@@ -28,7 +28,9 @@ const {
   storeListeners,
 } = vi.hoisted(() => ({
   readTailMock: vi.fn(),
-  getAgSubagentsMock: vi.fn(async () => ({ subagents: [] as unknown[] })),
+  getAgSubagentsMock: vi.fn<
+    (_sessionId: string, _focusId?: string | null) => Promise<{ subagents: unknown[] }>
+  >(async () => ({ subagents: [] })),
   remoteState: { value: false },
   stopTaskMock: vi.fn(async () => ({ ok: true as const })),
   storeSnapshotState: {

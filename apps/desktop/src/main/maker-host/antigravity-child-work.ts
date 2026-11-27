@@ -1132,6 +1132,64 @@ export async function readAntigravitySubagentsFromBrain(
   return records;
 }
 
+export async function hasActiveAntigravitySwarmWork(
+  geminiDir: string,
+  rootConversationId: string,
+): Promise<boolean> {
+  if (!NATIVE_CONVERSATION_ID.test(rootConversationId)) return false;
+  let realGeminiDir: string;
+  try {
+    realGeminiDir = await fs.realpath(geminiDir);
+  } catch {
+    return false;
+  }
+  const rootStateDir = path.join(
+    realGeminiDir,
+    'antigravity-cli',
+    'brain',
+    rootConversationId,
+    '.system_generated',
+  );
+  const membersPath = path.join(rootStateDir, 'swarm', 'members.json');
+  let membersMtimeMs: number;
+  try {
+    const handle = await fs.open(
+      membersPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const st = await handle.stat();
+      if (!st.isFile() || st.nlink !== 1 || st.size <= 0 || st.size > MAX_JSON_FILE_BYTES) {
+        return false;
+      }
+      membersMtimeMs = st.mtimeMs;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+
+  const [swarmSnapshot, parentMailbox] = await Promise.all([
+    readSwarmBrainSnapshot(rootStateDir, rootConversationId),
+    readParentMailboxSummary(path.join(rootStateDir, 'messages'), rootConversationId),
+  ]);
+  if (!swarmSnapshot || swarmSnapshot.membersByChildId.size === 0) return false;
+  if (
+    parentMailbox.allStoppedAtMs !== undefined &&
+    membersMtimeMs + 1_000 < parentMailbox.allStoppedAtMs
+  ) {
+    return false;
+  }
+  for (const member of swarmSnapshot.membersByChildId.values()) {
+    if (member.killed) continue;
+    const desired = member.desiredState?.toUpperCase() ?? 'RUNNING';
+    if (desired !== 'RUNNING') continue;
+    if (member.wakeMode === 'working') return true;
+  }
+  return false;
+}
+
 export async function readAntigravitySubagentsForSession(
   userData: string,
   dataOwnerId: string | null | undefined,

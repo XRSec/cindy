@@ -9,7 +9,10 @@ import {
   parseAntigravitySubagentDescriptor,
   watchAntigravityCommandExits,
 } from '../antigravity-command-exits.js';
-import { readAntigravitySubagentsFromBrain } from '../antigravity-child-work.js';
+import {
+  hasActiveAntigravitySwarmWork,
+  readAntigravitySubagentsFromBrain,
+} from '../antigravity-child-work.js';
 
 const PARENT_ID = '00000000-0000-4000-8000-000000000010';
 const CHILD_ID = '00000000-0000-4000-8000-000000000020';
@@ -675,6 +678,42 @@ describe('watchAntigravityCommandExits subagent & mailbox integration', () => {
           done: false,
         },
       ]);
+      // Active swarm worker (`det-1` with `wake_mode: "working"`) reports live background work.
+      await expect(hasActiveAntigravitySwarmWork(root, parentConv)).resolves.toBe(true);
+
+      // Once all workers park (`wake_mode: "mentions"`), live background work clears.
+      await fs.promises.writeFile(
+        path.join(swarmDir, 'members.json'),
+        JSON.stringify({
+          title: '价格行为因果归因舰队',
+          members: {
+            coordinator: {
+              conversation_id: parentConv,
+              role: 'coordinator',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              killed: false,
+            },
+            'det-1': {
+              conversation_id: workerRunning,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              killed: false,
+            },
+            monitor: {
+              conversation_id: workerParked,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              killed: false,
+            },
+          },
+        }),
+      );
+      await expect(hasActiveAntigravitySwarmWork(root, parentConv)).resolves.toBe(false);
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true });
     }

@@ -659,7 +659,10 @@ import {
 import { broadcastSubagentRunsChanged } from '../localDb/ipc/subagentRuns.js';
 import { resolveGhostFsSessionSnapshot } from './ghostFsSessionSnapshot.js';
 import { clearSubagentObservationRewindState } from '../subagentObservationRewindFence.js';
-import { readAntigravitySubagentsForSession } from '../maker-host/antigravity-child-work.js';
+import {
+  readAntigravitySubagentsForSession,
+  resolveAntigravitySessionPaths,
+} from '../maker-host/antigravity-child-work.js';
 import {
   applyAgentSwitchToSessionRow,
   applyAgentSwitchResumeFallbackAtomically,
@@ -7352,7 +7355,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         const active = maker.listActiveSessions().find((x) => x.id === sessionId);
         const live = active && !active.remoteHostId ? maker.getSession(sessionId) : undefined;
-        return await readSessionBackgroundTaskOutputTail(live, taskId);
+        const agPaths =
+          active && !active.remoteHostId && active.agentKind === 'antigravity'
+            ? resolveAntigravitySessionPaths(
+                app.getPath('userData'),
+                getActiveAppSession().dataOwnerId,
+                active.sdkSessionId ?? null,
+              )
+            : null;
+        return await readSessionBackgroundTaskOutputTail(
+          live,
+          taskId,
+          agPaths
+            ? {
+                fallbackGeminiDirs: agPaths.candidateGeminiDirs,
+                expectedConversationId: agPaths.rootConversationId,
+              }
+            : undefined,
+        );
       } catch {
         return { ok: false, reason: 'read_failed' } as const;
       }

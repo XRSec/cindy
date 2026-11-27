@@ -24,7 +24,29 @@ const SUBAGENT_ID_EXTRACTION_RE =
   /(?:Conversation\s*ID|conversationId|conversation_id)["\s:=]+([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i;
 const BACKGROUND_TASK_ID_RE =
   /Tool is running as a background task with task id:\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s.,;)]+))/i;
+const NATIVE_TASK_ID_STEP_RE =
+  /^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\/task-(\d+)$/i;
 const FILE_URI_RE = /file:\/\/[^\s"'`<>]+/gi;
+
+export function deriveAntigravityNativeTaskLogPath(
+  geminiDir: string | undefined,
+  nativeTaskId: string | undefined,
+): string | undefined {
+  if (typeof geminiDir !== 'string' || typeof nativeTaskId !== 'string') return undefined;
+  const trimmedDir = geminiDir.trim();
+  if (!trimmedDir || !path.isAbsolute(trimmedDir)) return undefined;
+  const match = NATIVE_TASK_ID_STEP_RE.exec(nativeTaskId.trim());
+  if (!match?.[1] || !match[2]) return undefined;
+  return path.join(
+    trimmedDir,
+    'antigravity-cli',
+    'brain',
+    match[1],
+    '.system_generated',
+    'tasks',
+    `task-${match[2]}.log`,
+  );
+}
 
 const ANTIGRAVITY_EXIT_META_SYMBOL = Symbol.for('cindy.antigravityExitMeta');
 const EARLY_OUTCOME_CACHE_LIMIT = 64;
@@ -302,6 +324,7 @@ export interface AntigravityTaskTrackerDeps {
   emitTaskUpdate: (data: Record<string, unknown>, background: boolean) => void;
   ensureNativeWatcher?: () => void;
   onActiveTasksDrained?: () => void;
+  geminiDir?: () => string | undefined;
   foregroundShellPromoteMs?: number;
   now?: () => number;
 }
@@ -612,10 +635,14 @@ export class AntigravityTaskTracker {
       entry.nativeTaskId = bgOut.nativeTaskId;
       entry.taskId = bgOut.nativeTaskId;
       entry.nativeBackgrounded = true;
-      if (bgOut.outputFile) entry.outputFile = bgOut.outputFile;
+      const derivedLog =
+        bgOut.outputFile ??
+        deriveAntigravityNativeTaskLogPath(this.deps.geminiDir?.(), bgOut.nativeTaskId);
+      const outChanged = Boolean(derivedLog && derivedLog !== entry.outputFile);
+      if (derivedLog) entry.outputFile = derivedLog;
       if (!entry.promoted) {
         this.promoteEntry(entry, background);
-      } else if (idChanged || metaChanged || bgOut.outputFile) {
+      } else if (idChanged || metaChanged || outChanged) {
         this.emitRunningUpdate(entry, background);
       }
       this.deps.ensureNativeWatcher?.();
@@ -730,7 +757,14 @@ export class AntigravityTaskTracker {
         entry.nativeTaskId = bgOut.nativeTaskId;
         entry.taskId = bgOut.nativeTaskId;
       }
-      if (bgOut.outputFile) entry.outputFile = bgOut.outputFile;
+      if (bgOut.outputFile) {
+        entry.outputFile = bgOut.outputFile;
+      } else if (!entry.outputFile && entry.nativeTaskId) {
+        entry.outputFile = deriveAntigravityNativeTaskLogPath(
+          this.deps.geminiDir?.(),
+          entry.nativeTaskId,
+        );
+      }
       entry.nativeBackgrounded = true;
       entry.background = true;
       if (this.consumeEarlyExitIfPresent(entry, background)) {
@@ -888,7 +922,14 @@ export class AntigravityTaskTracker {
       entry.nativeTaskId = exit.taskId;
       entry.taskId = exit.taskId;
     }
-    if (commandMeta.outputFile) entry.outputFile = commandMeta.outputFile;
+    if (commandMeta.outputFile) {
+      entry.outputFile = commandMeta.outputFile;
+    } else if (!entry.outputFile && entry.nativeTaskId) {
+      entry.outputFile = deriveAntigravityNativeTaskLogPath(
+        this.deps.geminiDir?.(),
+        entry.nativeTaskId,
+      );
+    }
     if (entry.promoted) {
       this.settleEntry(
         entry,

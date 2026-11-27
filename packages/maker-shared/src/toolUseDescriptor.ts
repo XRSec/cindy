@@ -245,6 +245,7 @@ export type ToolUseDescriptor =
       tool: string;
       toolLabel: string;
       detail?: string;
+      markdownBody?: string;
       sessionHandoff?: SessionHandoffDescriptor;
     }
   | { kind: 'generic'; toolName: string; detail?: string };
@@ -720,6 +721,38 @@ export function describeToolUse(rawToolName: string, rawInput: unknown): ToolUse
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
+const LEADING_SWARM_MENTIONS_RE = /^(?:@[a-z0-9][a-z0-9_-]*\s*)+/i;
+const SINGLE_SWARM_MENTION_RE = /@[a-z0-9][a-z0-9_-]*/gi;
+
+function extractSwarmBoardCursorParts(
+  toolName: 'read_board' | 'swarm_wait',
+  inp: Record<string, unknown> | null,
+): string | undefined {
+  if (!inp) return undefined;
+  const parts: string[] = [];
+  const channel = readNonEmptyString(inp.channel);
+  if (channel) {
+    parts.push(`#${channel.replace(/^#+/, '')}`);
+  }
+  if (toolName === 'read_board' && inp.status === true) {
+    parts.push('status');
+  }
+  if (typeof inp.since === 'number' && Number.isFinite(inp.since)) {
+    parts.push(`#${inp.since}+`);
+  } else if (Array.isArray(inp.seqs)) {
+    const seqs = inp.seqs.filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v),
+    );
+    if (seqs.length > 0) {
+      parts.push(`#${seqs.slice(0, 4).join(',')}${seqs.length > 4 ? '…' : ''}`);
+    }
+  }
+  if (toolName === 'swarm_wait' && inp.mentions_only === false) {
+    parts.push('all');
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
 function antigravityCollabDescriptor(
   toolName:
     | 'define_subagent'
@@ -737,6 +770,7 @@ function antigravityCollabDescriptor(
   const baseLabel = humanizeToolToken(toolName);
   let qualifier: string | undefined;
   let detailRaw: string | undefined;
+  let markdownBody: string | undefined;
   switch (toolName) {
     case 'define_subagent': {
       qualifier = readNonEmptyString(inp?.Name)
@@ -745,8 +779,7 @@ function antigravityCollabDescriptor(
         ?? readNonEmptyString(inp?.name);
       detailRaw = readNonEmptyString(inp?.Description)
         ?? readNonEmptyString(inp?.toolSummary)
-        ?? readNonEmptyString(inp?.description)
-        ?? qualifier;
+        ?? readNonEmptyString(inp?.description);
       break;
     }
     case 'manage_subagents': {
@@ -756,22 +789,22 @@ function antigravityCollabDescriptor(
         ?? readNonEmptyString(inp?.ConversationId)
         ?? readNonEmptyString(inp?.SubagentId);
       qualifier = action && target ? `${action} · ${target}` : (action ?? target);
-      detailRaw = readNonEmptyString(inp?.toolSummary) ?? target ?? action;
+      detailRaw = readNonEmptyString(inp?.toolSummary);
       break;
     }
     case 'send_message': {
       qualifier = readNonEmptyString(inp?.Recipient) ?? readNonEmptyString(inp?.recipient);
-      detailRaw = readNonEmptyString(inp?.Message)
-        ?? readNonEmptyString(inp?.message)
-        ?? readNonEmptyString(inp?.toolSummary)
-        ?? qualifier;
+      const rawMsg = readNonEmptyString(inp?.Message) ?? readNonEmptyString(inp?.message);
+      markdownBody = rawMsg;
+      detailRaw = (rawMsg ? cleanMarkdownPreview(rawMsg, DETAIL_MAX_CHARS) : undefined)
+        ?? readNonEmptyString(inp?.toolSummary);
       break;
     }
     case 'manage_task': {
       const action = readNonEmptyString(inp?.Action) ?? readNonEmptyString(inp?.action);
       const taskId = readNonEmptyString(inp?.TaskId) ?? readNonEmptyString(inp?.taskId);
       qualifier = action;
-      detailRaw = taskId ?? readNonEmptyString(inp?.toolSummary) ?? action;
+      detailRaw = taskId ?? readNonEmptyString(inp?.toolSummary);
       break;
     }
     case 'schedule': {
@@ -782,8 +815,7 @@ function antigravityCollabDescriptor(
       qualifier = cron ?? dur;
       detailRaw = readNonEmptyString(inp?.Prompt)
         ?? readNonEmptyString(inp?.toolSummary)
-        ?? readNonEmptyString(inp?.prompt)
-        ?? qualifier;
+        ?? readNonEmptyString(inp?.prompt);
       break;
     }
     case 'swarm': {
@@ -796,29 +828,44 @@ function antigravityCollabDescriptor(
           : undefined;
       const target = name && fanoutCount ? `${name}-1..${name}-${fanoutCount}` : name;
       qualifier = action && target ? `${action} · ${target}` : (action ?? target);
+      const rawBrief = readNonEmptyString(inp?.brief);
       detailRaw = readNonEmptyString(inp?.title)
-        ?? readNonEmptyString(inp?.brief)
+        ?? (rawBrief ? cleanMarkdownPreview(rawBrief, DETAIL_MAX_CHARS) : undefined)
         ?? readNonEmptyString(inp?.model)
-        ?? readNonEmptyString(inp?.toolSummary)
-        ?? target
-        ?? action;
+        ?? readNonEmptyString(inp?.toolSummary);
       break;
     }
     case 'post_message': {
-      detailRaw = readNonEmptyString(inp?.message)
-        ?? readNonEmptyString(inp?.text)
+      const rawMsg = readNonEmptyString(inp?.text)
+        ?? readNonEmptyString(inp?.message)
         ?? readNonEmptyString(inp?.content)
-        ?? readNonEmptyString(inp?.Message)
+        ?? readNonEmptyString(inp?.Message);
+      markdownBody = rawMsg;
+      const channel = readNonEmptyString(inp?.channel);
+      const channelTag = channel ? `#${channel.replace(/^#+/, '')}` : undefined;
+      let mentionsTag: string | undefined;
+      let previewSource = rawMsg;
+      if (rawMsg) {
+        const leadingMatch = LEADING_SWARM_MENTIONS_RE.exec(rawMsg);
+        if (leadingMatch) {
+          SINGLE_SWARM_MENTION_RE.lastIndex = 0;
+          const mentions = leadingMatch[0].match(SINGLE_SWARM_MENTION_RE) ?? [];
+          if (mentions.length > 0) {
+            mentionsTag = `${mentions.slice(0, 3).join(' ')}${mentions.length > 3 ? '…' : ''}`;
+            const stripped = rawMsg.slice(leadingMatch[0].length).replace(/^[\s：:]+/, '').trim();
+            if (stripped) previewSource = stripped;
+          }
+        }
+      }
+      qualifier = [channelTag, mentionsTag].filter((part): part is string => Boolean(part)).join(' · ') || undefined;
+      detailRaw = (previewSource ? cleanMarkdownPreview(previewSource, DETAIL_MAX_CHARS) : undefined)
         ?? readNonEmptyString(inp?.toolSummary);
       break;
     }
     case 'read_board':
     case 'swarm_wait': {
-      const since = typeof inp?.since === 'number' && Number.isFinite(inp.since)
-        ? `#${inp.since}+`
-        : undefined;
-      qualifier = since;
-      detailRaw = readNonEmptyString(inp?.toolSummary) ?? since;
+      qualifier = extractSwarmBoardCursorParts(toolName, inp);
+      detailRaw = readNonEmptyString(inp?.toolSummary);
       break;
     }
     case 'run_workflow': {
@@ -830,7 +877,7 @@ function antigravityCollabDescriptor(
         ?? readNonEmptyString(inp?.description)
         ?? readNonEmptyString(inp?.toolSummary);
       qualifier = scriptName;
-      detailRaw = desc ?? scriptName;
+      detailRaw = desc;
       break;
     }
   }
@@ -844,6 +891,7 @@ function antigravityCollabDescriptor(
     tool: toolName,
     toolLabel,
     ...(detail ? { detail } : {}),
+    ...(markdownBody ? { markdownBody } : {}),
   };
 }
 

@@ -1321,6 +1321,8 @@ export function AgentActionRow({
     return { ...resolved, intent: intentOverride };
   }, [toolName, message.toolInput, intentOverride, descriptorOverride]);
   const sessionHandoff = descriptor.kind === 'collab' ? descriptor.sessionHandoff : undefined;
+  const collabMarkdownBody =
+    descriptor.kind === 'collab' && !sessionHandoff ? descriptor.markdownBody : undefined;
   const handoffReceipt = useMemo(
     () => (sessionHandoff && sanitizedResultText ? parseSessionHandoffReceipt(sanitizedResultText) : null),
     [sessionHandoff, sanitizedResultText],
@@ -1549,12 +1551,16 @@ export function AgentActionRow({
         : '',
     [isInlineExpand, isDedicatedTextInput, unwrappedCall],
   );
+  const COLLAB_MARKDOWN_BODY_KEYS = new Set(['text', 'message', 'content', 'Message']);
   const kvInputEntries = useMemo(
-    () =>
-      isInlineExpand && !isDedicatedTextInput && !sessionHandoff
-        ? structuredInputEntries(unwrappedCall.effectiveInput)
-        : [],
-    [isInlineExpand, isDedicatedTextInput, sessionHandoff, unwrappedCall],
+    () => {
+      if (!isInlineExpand || isDedicatedTextInput || sessionHandoff) return [];
+      const all = structuredInputEntries(unwrappedCall.effectiveInput);
+      return collabMarkdownBody
+        ? all.filter((entry) => !COLLAB_MARKDOWN_BODY_KEYS.has(entry.key))
+        : all;
+    },
+    [collabMarkdownBody, isInlineExpand, isDedicatedTextInput, sessionHandoff, unwrappedCall],
   );
   const formattedInlineResult = useMemo(
     () => (userFacingToolResult ? formatStructuredResult(userFacingToolResult) : null),
@@ -1822,6 +1828,29 @@ export function AgentActionRow({
             </>
           ) : (
             <>
+              {collabMarkdownBody && (
+                <div
+                  data-collab-markdown-body="true"
+                  className={cn(
+                    'font-sans max-h-72 overflow-y-auto break-words text-13 leading-[1.54] text-[var(--text-primary)]',
+                    '[&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0',
+                    '[&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-4',
+                    '[&_li]:my-0.5',
+                    '[&_h1]:my-1.5 [&_h1]:text-14 [&_h1]:leading-[1.43] [&_h1]:font-medium',
+                    '[&_h2]:my-1.5 [&_h2]:text-13 [&_h2]:leading-[1.45] [&_h2]:font-medium',
+                    '[&_h3]:my-1 [&_h3]:text-13 [&_h3]:leading-[1.45] [&_h3]:font-medium',
+                    '[&_pre]:my-1.5 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-[var(--bg-sunken)] [&_pre]:p-2',
+                    '[&_code]:font-mono [&_code]:text-12 [&_code]:leading-[1.45]',
+                  )}
+                >
+                  <ReactMarkdown remarkPlugins={HANDOFF_REMARK_PLUGINS}>
+                    {collabMarkdownBody}
+                  </ReactMarkdown>
+                </div>
+              )}
+              {collabMarkdownBody && kvInputEntries.length > 0 && (
+                <div className="my-2 h-px bg-[var(--border-default)]" />
+              )}
               {kvInputEntries.length > 0 && (
                 <div className="space-y-2 font-sans" data-agent-action-kv-inspector="true">
                   {kvInputEntries.map((entry) => (
@@ -1844,7 +1873,7 @@ export function AgentActionRow({
               )}
               {formattedInlineResult && (
                 <>
-                  {kvInputEntries.length > 0 && (
+                  {(Boolean(collabMarkdownBody) || kvInputEntries.length > 0) && (
                     <div className="my-2 h-px bg-[var(--border-default)]" />
                   )}
                   <pre
@@ -1859,7 +1888,7 @@ export function AgentActionRow({
                   </pre>
                 </>
               )}
-              {kvInputEntries.length === 0 && !formattedInlineResult && (
+              {!collabMarkdownBody && kvInputEntries.length === 0 && !formattedInlineResult && (
                 <span className="text-[var(--msg-tool-card-chevron)]">
                   {t('chat.agentActionRow.noContent')}
                 </span>

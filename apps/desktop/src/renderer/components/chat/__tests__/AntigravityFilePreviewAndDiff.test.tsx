@@ -384,4 +384,44 @@ describe('ToolCallCard — Antigravity file chip & diff rendering', () => {
     expect(screen.getByText('const after = true;')).toBeTruthy();
     expect(screen.getByText('/repo/src/component.tsx')).toBeTruthy();
   });
+
+  it('renders swarm_wait without duplicate #N+ detail and expands post_message with GFM Markdown + extra KV fields', () => {
+    const waitMsg = mkTool('c-swarm-wait', 'swarm_wait', { since: 41 });
+    const postMsg = mkTool('c-swarm-post', 'post_message', {
+      channel: 'main',
+      text: '@skeptic 请执行 **Round 1** `tree-round1.json` 联合盲测',
+    });
+
+    const { container } = render(
+      <ChatSessionFileProvider
+        value={{ sessionId: 'sess-swarm', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}
+      >
+        <div>
+          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={waitMsg} />
+          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={postMsg} />
+        </div>
+      </ChatSessionFileProvider>,
+    );
+
+    // 1. `swarm_wait` shows `#41+` once in `swarm wait · #41+` and never repeats `#41+` as a separate detail span.
+    const waitRow = container.querySelector('[data-message-client-id="c-swarm-wait"]')!;
+    expect(waitRow.textContent).toContain('swarm wait · #41+');
+    expect(waitRow.textContent?.match(/#41\+/g)).toHaveLength(1);
+
+    // 2. `post_message` shows `@skeptic` + `#main` in header and expands GFM Markdown (`<strong>` + `<code>`) + `channel` KV without repeating `text`.
+    const postRowBtn = container.querySelector<HTMLButtonElement>(
+      '[data-message-client-id="c-swarm-post"] button',
+    )!;
+    expect(postRowBtn.textContent).toContain('post message · #main · @skeptic');
+    expect(postRowBtn.textContent).toContain('请执行 Round 1 tree-round1.json 联合盲测');
+
+    fireEvent.click(postRowBtn);
+    const mdBody = container.querySelector('[data-collab-markdown-body="true"]');
+    expect(mdBody).not.toBeNull();
+    expect(mdBody?.querySelector('strong')?.textContent).toBe('Round 1');
+    expect(mdBody?.querySelector('code')?.textContent).toBe('tree-round1.json');
+    const kvInspector = container.querySelector('[data-agent-action-kv-inspector="true"]');
+    expect(kvInspector?.textContent).toContain('channel');
+    expect(kvInspector?.textContent).not.toContain('@skeptic');
+  });
 });

@@ -17,6 +17,7 @@ import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
 import { antigravityConnected, setAntigravityState } from './antigravity-state.js';
 
 import { assertVerifiedAntigravityBinary, discoverInstalledAntigravityBinary, supportsAntigravityRuntime } from './antigravity-runtime.js';
+import { hasActiveAntigravitySwarmWork } from './antigravity-child-work.js';
 import { watchAntigravityCommandExits } from './antigravity-command-exits.js';
 import { clearAntigravityProcessActivity } from './claude-session-background-activity.js';
 
@@ -297,13 +298,15 @@ function createAntigravityAgent(
         } };
         transports.set(tracked, binding.id);
         void transport.whenExited?.then(() => transports.delete(tracked));
+        const profileGeminiDir = geminiHome(binding.id);
         const { sessionId, sessionInstanceId } = opts ?? {};
         return {
-          sessionScope, isCurrent: () => isCurrentBinding(binding),
+          sessionScope, geminiDir: profileGeminiDir, isCurrent: () => isCurrentBinding(binding),
           useCachedAuthentication: stableSession && !antigravityNativeResumeId(opts.resumeSessionId, sessionScope) && binding.id !== LEGACY_PROFILE,
           mcpServers: tools?.mcpServers, dispose: tools?.dispose,
           transport: tracked,
-          watchCommandExits: (sessionId, onExit) => watchAntigravityCommandExits(geminiHome(binding.id), sessionId, onExit),
+          watchCommandExits: (nativeSessionId, onExit) => watchAntigravityCommandExits(profileGeminiDir, nativeSessionId, onExit),
+          hasActiveSwarmWork: (nativeSessionId) => hasActiveAntigravitySwarmWork(profileGeminiDir, nativeSessionId),
           canWakeAfterCommandExit: sessionId && sessionInstanceId && canWakeTaskSession
             ? () => canWakeTaskSession(sessionId, sessionInstanceId)
             : undefined,

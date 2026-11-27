@@ -10,7 +10,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AntigravityAgent, attachAntigravityExitMeta, probeAntigravityRuntime, type AntigravityHost } from './antigravity-agent.js';
+import {
+  AntigravityAgent,
+  attachAntigravityExitMeta,
+  deriveAntigravityNativeTaskLogPath,
+  probeAntigravityRuntime,
+  type AntigravityHost,
+} from './antigravity-agent.js';
 import { createConsoleLogger } from '../../interfaces/logger.js';
 import { TASK_SYSTEM_PROMPT } from '../base-agent.js';
 import { AcpSubscriptionSession } from './subscription-session.js';
@@ -2389,4 +2395,190 @@ describe('AntigravityAgent native Cindy contract', () => {
     }
   });
 
+  it('derives Antigravity task-<n>.log path without file:// URI and reports hasLiveBackgroundWork for active /swarm workers', async () => {
+    const convUuid = '403037ff-c37a-4af3-9b18-64c078cc3eae';
+    expect(deriveAntigravityNativeTaskLogPath('/profile/.gemini', `${convUuid}/task-42`)).toBe(
+      join(
+        '/profile/.gemini',
+        'antigravity-cli',
+        'brain',
+        convUuid,
+        '.system_generated',
+        'tasks',
+        'task-42.log',
+      ),
+    );
+    expect(deriveAntigravityNativeTaskLogPath('relative/.gemini', `${convUuid}/task-42`)).toBeUndefined();
+    expect(deriveAntigravityNativeTaskLogPath('/profile/.gemini', 'not-a-uuid/task-42')).toBeUndefined();
+
+    const listeners = new Set<(line: string) => void>();
+    const sent: AcpRecord[] = [];
+    const emit = (msg: unknown) => {
+      const line = JSON.stringify(msg);
+      for (const fn of listeners) fn(line);
+    };
+    const transport: AcpTransport = {
+      onLine: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      onClose: () => () => {},
+      close: async () => {},
+      write(line) {
+        const req = JSON.parse(line) as AcpRecord;
+        sent.push(req);
+        if (req.id === undefined) return;
+        if (req.method === 'initialize') {
+          emit({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              protocolVersion: 1,
+              agentInfo: { name: 'Antigravity ACP Server', version: '1.5.13' },
+              agentCapabilities: {
+                loadSession: true,
+                promptCapabilities: { image: false, audio: false, embeddedContext: true },
+                _meta: { antigravity: { systemPrompt: { append: true } } },
+              },
+              authMethods: [{ id: 'oauth-personal' }],
+            },
+          });
+          return;
+        }
+        if (req.method === 'authenticate') {
+          emit({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } } },
+          });
+          return;
+        }
+        if (req.method === 'session/new') {
+          emit({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              sessionId: convUuid,
+              _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } },
+              models: {
+                currentModelId: 'gemini-4-hydrogen',
+                availableModels: [{ modelId: 'gemini-4-hydrogen', name: 'Gemini' }],
+              },
+            },
+          });
+          return;
+        }
+        if (req.method === 'session/prompt') {
+          emit({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: convUuid,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'cmd-no-uri',
+                title: 'Run run_command',
+                name: 'default_api:run_command',
+                rawInput: { CommandLine: 'python3 train.py', WaitMsBeforeAsync: 500 },
+                status: 'in_progress',
+              },
+            },
+          });
+          emit({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: convUuid,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'cmd-no-uri',
+                status: 'completed',
+                content: [
+                  {
+                    type: 'content',
+                    content: {
+                      type: 'text',
+                      text: `Tool is running as a background task with task id: "${convUuid}/task-9"`,
+                    },
+                  },
+                ],
+              },
+            },
+          });
+          emit({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } });
+          return;
+        }
+        emit({ jsonrpc: '2.0', id: req.id, result: {} });
+      },
+    };
+
+    let swarmActive = false;
+    const hasActiveSwarmWork = vi.fn(async () => swarmActive);
+    const agent = new AntigravityAgent(
+      {
+        binaryPath: '/official/agy',
+        runtimeConfig: {},
+        logger: createConsoleLogger('test'),
+        auth: {
+          getState: async () => ({ authenticated: true }),
+          triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {},
+          getAuthEnv: async () => ({}),
+        },
+      },
+      {
+        connect: async () => ({
+          transport,
+          geminiDir: '/profile/.gemini',
+          hasActiveSwarmWork,
+          assertSubscriptionOnly: async () => {},
+          assertGenerationAllowed: async () => {},
+        }),
+        assertGenerationAllowed: async () => {},
+        modelsChanged: vi.fn(),
+      },
+    );
+
+    const handle = await agent.startSession({
+      model: 'gemini-4-hydrogen',
+      providerId: 'google-antigravity-subscription',
+      workingDir: '/workspace',
+    });
+    const events = handle.events()[Symbol.asyncIterator]();
+    try {
+      // Idle session with no background work, until swarmActive turns true.
+      await expect(handle.hasLiveBackgroundWork?.()).resolves.toBe(false);
+      swarmActive = true;
+      await expect(handle.hasLiveBackgroundWork?.()).resolves.toBe(true);
+      expect(hasActiveSwarmWork).toHaveBeenCalledWith(convUuid);
+      swarmActive = false;
+
+      await handle.send({ type: 'user', content: 'run train' });
+      while (true) {
+        const next = await events.next();
+        if (next.done || next.value.type === 'done') break;
+      }
+
+      const bgTasks = handle.listBackgroundTasks?.() ?? [];
+      expect(bgTasks).toEqual([
+        expect.objectContaining({
+          provider: 'antigravity',
+          taskId: `${convUuid}/task-9`,
+          toolUseId: 'cmd-no-uri',
+          outputFile: join(
+            '/profile/.gemini',
+            'antigravity-cli',
+            'brain',
+            convUuid,
+            '.system_generated',
+            'tasks',
+            'task-9.log',
+          ),
+        }),
+      ]);
+      await expect(handle.hasLiveBackgroundWork?.()).resolves.toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
 });

@@ -17,11 +17,13 @@ import { acpToolDisplayName, renderAcpToolContent } from './translator.js';
 import {
   AntigravityTaskTracker,
   attachAntigravityExitMeta,
+  deriveAntigravityNativeTaskLogPath,
   readAntigravityExitMeta,
   type AntigravityExitMeta,
 } from './antigravity-task-tracker.js';
 export {
   attachAntigravityExitMeta,
+  deriveAntigravityNativeTaskLogPath,
   readAntigravityExitMeta,
   type AntigravityExitMeta,
 };
@@ -60,9 +62,11 @@ interface AntigravityConnection {
   assertGenerationAllowed?(): Promise<void>;
   isCurrent?(): boolean;
   sessionScope?: string;
+  geminiDir?: string;
   useCachedAuthentication?: boolean;
   mcpServers?: AcpRecord[];
   watchCommandExits?(sessionId: string, onExit: (exit: AntigravityCommandExit) => void): () => void;
+  hasActiveSwarmWork?(sessionId: string): Promise<boolean>;
   /** Synchronous host admission check, called again immediately before dispatch. */
   canWakeAfterCommandExit?(): boolean;
   dispose?(): void;
@@ -640,6 +644,7 @@ export class AntigravityAgent extends BaseAgent {
       },
       ensureNativeWatcher,
       onActiveTasksDrained: () => maybeStopCommandWatch(),
+      geminiDir: () => connection.geminiDir,
     });
     const watchCommandCall = (toolUseId: string) => {
       if (!connection.watchCommandExits || watchedCommandCalls.has(toolUseId)) return;
@@ -1383,6 +1388,15 @@ export class AntigravityAgent extends BaseAgent {
       setInteractionResolver(next) { resolver = next; }, events: () => queue,
       isTurnRunning: () => active,
       listBackgroundTasks: () => taskTracker.listBackgroundTasks(),
+      hasLiveBackgroundWork: async () => {
+        if (closed || !usable) return false;
+        if (openTools.size > 0 || taskTracker.hasActiveWatchedWork()) return true;
+        if (Date.now() - lastNativeBackgroundOutputAt <= 15_000) return true;
+        if (id && connection.hasActiveSwarmWork) {
+          return await connection.hasActiveSwarmWork(id);
+        }
+        return false;
+      },
       stopBackgroundTask: async (taskId: string) => {
         if (closed) return;
         const stopped = taskTracker.stopTask(taskId, !active);
