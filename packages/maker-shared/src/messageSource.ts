@@ -58,7 +58,7 @@ export function captureMessageDispatchRoute(actual: MessageRoute, selected?: Mes
 
 export function messageDispatchRouteLabel(route: MessageRoute, pluginEngineName = 'ACP'): string {
   const agent = route.agentKind === 'claude-code' ? 'Claude Code' : route.agentKind === 'codex' ? 'Codex'
-    : route.agentKind === 'pi' ? 'Pi' : pluginEngineName;
+    : route.agentKind === 'pi' ? 'Pi' : route.agentKind === 'antigravity' ? 'Antigravity' : pluginEngineName;
   return [agent, route.providerId, route.model].filter(Boolean).join(' · ');
 }
 
