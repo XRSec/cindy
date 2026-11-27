@@ -79,7 +79,10 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 
-import { QuickSwitcher } from '@/features/cc-agent/QuickSwitcher';
+import {
+  formatQuickSwitcherSubtitlePath,
+  QuickSwitcher,
+} from '@/features/cc-agent/QuickSwitcher';
 import {
   catalogSessionForGrouping,
   clearQuickSwitcherDraft,
@@ -661,5 +664,69 @@ describe('quick switch dialog', () => {
       h.patched.forEach((listener) => listener({ sessionId: 'a', patch: { status: 'deleted' } })),
     );
     expect(screen.getByTestId('focus').textContent).toBe('');
+  });
+
+  it('uses layout horizontal centering without -translate-x-1/2 (preventing -50% vertical jump), fixed palette height, and fixed trailing return-key slot', async () => {
+    const input = setup();
+    await search('Task');
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.className).toContain('modal-panel');
+    expect(dialog.className).toContain('inset-x-0');
+    expect(dialog.className).toContain('mx-auto');
+    expect(dialog.className).toContain('h-[min(500px,72vh)]');
+    expect(dialog.className).not.toContain('-translate-x-1/2');
+
+    const options = screen.getAllByRole('option');
+    expect(options[0]!.getAttribute('aria-selected')).toBe('true');
+    expect(options[1]!.getAttribute('aria-selected')).toBe('false');
+    const selectedTrailingSlot = options[0]!.querySelector('span[aria-hidden="true"].w-3\\.5');
+    const unselectedTrailingSlot = options[1]!.querySelector('span[aria-hidden="true"].w-3\\.5');
+    expect(selectedTrailingSlot?.textContent).toBe('↵');
+    expect(unselectedTrailingSlot).not.toBeNull();
+    expect(unselectedTrailingSlot?.textContent).toBe('');
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(selectedTrailingSlot?.textContent).toBe('');
+    expect(unselectedTrailingSlot?.textContent).toBe('↵');
+  });
+
+  it('shortens home paths to ~ and hides internal Cindy bot storage paths in project subtitles', async () => {
+    const botDir = '/Users/xr/Library/Application Support/Cindy/owners/123a8cb/bots/bot_cem';
+    expect(formatQuickSwitcherSubtitlePath(botDir)).toBeNull();
+    expect(
+      formatQuickSwitcherSubtitlePath(
+        'C:\\Users\\xr\\AppData\\Roaming\\Cindy\\owners\\123a8cb\\bots\\bot_1795749',
+      ),
+    ).toBeNull();
+    expect(formatQuickSwitcherSubtitlePath('/Users/xr/IDEA.localized/Screen-Remote')).toBe(
+      '~/IDEA.localized/Screen-Remote',
+    );
+    expect(formatQuickSwitcherSubtitlePath('/repo')).toBe('/repo');
+
+    h.catalog.mockResolvedValue(
+      page(
+        row('bot1', {
+          title: 'Chat CEM',
+          workingDir: botDir,
+        }),
+        row('proj1', {
+          title: 'Chat Screen',
+          workingDir: '/Users/xr/IDEA.localized/Screen-Remote',
+        }),
+      ),
+    );
+    setup();
+    await search('bot_cem');
+    const botOption = screen.getAllByRole('option')[0]!;
+    expect(botOption.textContent).toContain('bot_cem');
+    expect(botOption.textContent).not.toContain('Application Support');
+    expect(botOption.textContent).not.toContain('Cindy/owners');
+
+    await search('Screen-Remote');
+    const projectOption = screen
+      .getAllByRole('option')
+      .find((el) => el.textContent?.includes('~/IDEA.localized/Screen-Remote'));
+    expect(projectOption).toBeTruthy();
   });
 });

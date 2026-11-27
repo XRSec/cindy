@@ -27,6 +27,8 @@ import {
   CHAT_COLOR_TRANSITION_CLASS,
   CHAT_FOCUS_CLASS,
 } from '@/components/chat/chatChrome';
+import { Badge } from '@/components/ui/badge';
+import { Kbd } from '@/components/ui/kbd';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import {
@@ -121,6 +123,21 @@ function subscribeRunningSessions(listener: () => void): () => void {
 
 function readRunningSessionsSnapshot(): ReadonlyMap<string, { isRunning?: boolean }> {
   return makerChatStore?.getRunningSnapshot ? makerChatStore.getRunningSnapshot() : emptyRunningMap;
+}
+
+const INTERNAL_BOT_WORKDIR_RE = /(?:\/|\\)Cindy(?:\/|\\)owners(?:\/|\\)[^/\\]+(?:\/|\\)bots(?:\/|\\)bot_/i;
+const USER_HOME_PREFIX_RE = /^\/(?:Users|home)\/[^/]+(?=\/|$)/;
+
+/**
+ * Formats project working directories for display inside Quick Switcher subtitles:
+ * - Suppresses internal Cindy Buddy/bot storage directories (`.../Cindy/owners/.../bots/bot_...`)
+ * - Collapses `/Users/<name>/...` and `/home/<name>/...` to `~/...`
+ */
+export function formatQuickSwitcherSubtitlePath(rawPath: string | null | undefined): string | null {
+  const trimmed = rawPath?.trim();
+  if (!trimmed) return null;
+  if (INTERNAL_BOT_WORKDIR_RE.test(trimmed)) return null;
+  return trimmed.replace(USER_HOME_PREFIX_RE, '~');
 }
 
 function HighlightedText({
@@ -686,14 +703,17 @@ function QuickSwitcherBody({
       },
     ];
     if (fallbackProject?.workingDir) {
+      const displayProjectPath = formatQuickSwitcherSubtitlePath(fallbackProject.workingDir);
       list.push({
         id: 'compose-in-project',
         title: t('ccAgent.quickSwitcher.compose.inProject', {
           project: fallbackProject.displayName,
         }),
-        subtitle: t('ccAgent.quickSwitcher.compose.inProjectSubtitle', {
-          path: fallbackProject.workingDir,
-        }),
+        subtitle: displayProjectPath
+          ? t('ccAgent.quickSwitcher.compose.inProjectSubtitle', {
+              path: displayProjectPath,
+            })
+          : '',
         workspace: {
           workingDir: fallbackProject.workingDir,
           remoteHostId: fallbackProject.deviceLinkDeviceId
@@ -1184,7 +1204,7 @@ function QuickSwitcherBody({
             focusInput();
           }
         }}
-        className="modal-panel fixed left-1/2 top-[clamp(3.5rem,18vh,9.5rem)] z-modal flex max-h-[min(640px,74vh)] w-[calc(100vw-32px)] max-w-2xl -translate-x-1/2 flex-col overflow-hidden p-0 text-[var(--text-primary)] outline-none"
+        className="modal-panel fixed inset-x-0 top-[clamp(3.5rem,13vh,7rem)] z-modal mx-auto flex h-[min(500px,72vh)] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden p-0 text-[var(--text-primary)] outline-none"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           focusInput();
@@ -1205,159 +1225,182 @@ function QuickSwitcherBody({
         <Dialog.Title className="sr-only">{t('ccAgent.quickSwitcher.title')}</Dialog.Title>
         <Dialog.Description className="sr-only">{t('ccAgent.quickSwitcher.hint')}</Dialog.Description>
 
-        {/* Top Search / Quick-Compose Bar */}
-        <div className="flex items-start gap-2.5 border-b border-[var(--border-default)] px-4 py-3">
-          <div className="mt-1 shrink-0 text-[var(--text-secondary)]">
-            {mode === 'compose' ? <MessageSquarePlus size={16} /> : <Search size={16} />}
-          </div>
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            {mode === 'search' &&
-              pills.map((pill, index) => (
-                <span
-                  key={`${pill.kind}:${pill.label}`}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-12 leading-[1.33] text-[var(--text-primary)]"
-                >
-                  <span>{pill.label}</span>
+        {/* Unified Header: Search / Quick-Compose Bar + Type Filter Pills */}
+        <div className="shrink-0 border-b border-[var(--border-default)]">
+          <div className="flex min-h-12 items-start gap-3 px-4 pb-2.5 pt-3.5">
+            <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-[var(--text-secondary)]">
+              {mode === 'compose' ? (
+                <MessageSquarePlus size={17} className="text-[var(--text-primary)]" />
+              ) : deepSearchSpinner ? (
+                <Spinner size={16} />
+              ) : (
+                <Search size={17} />
+              )}
+            </div>
+
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              {mode === 'compose' && (
+                <Badge size="sm" tone="neutral">
+                  {t('ccAgent.quickSwitcher.footer.compose')}
+                </Badge>
+              )}
+
+              {mode === 'search' &&
+                pills.map((pill, index) => (
+                  <span
+                    key={`${pill.kind}:${pill.label}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] py-0.5 pl-2.5 pr-1 text-12 font-medium leading-[1.33] text-[var(--text-primary)]"
+                  >
+                    <span>{pill.label}</span>
+                    <button
+                      type="button"
+                      aria-label={t('ccAgent.quickSwitcher.removeFilter', { label: pill.label })}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        ++selectionGeneration.current;
+                        setPills((prev) => prev.filter((_, i) => i !== index));
+                        setArchivedExpanded(false);
+                        chooseKey(null);
+                        focusInput();
+                      }}
+                      className={`inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
+                ))}
+
+              {mode === 'compose' ? (
+                <textarea
+                  id="quick-switcher-input"
+                  ref={(node) => {
+                    inputRef.current = node;
+                  }}
+                  rows={1}
+                  role="combobox"
+                  aria-expanded
+                  aria-controls={listId}
+                  aria-autocomplete="list"
+                  aria-activedescendant={active ? `${listId}-${results.indexOf(active)}` : undefined}
+                  aria-label={t('ccAgent.quickSwitcher.title')}
+                  placeholder={placeholderText}
+                  value={query}
+                  className="max-h-24 min-h-6 min-w-[140px] flex-1 resize-none bg-transparent py-0.5 text-15 leading-[1.4] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
+                  onCompositionStart={() => {
+                    composing.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composing.current = false;
+                    setCommittedQuery(queryRef.current);
+                  }}
+                  onChange={(event) => handleInputChange(event.target.value)}
+                  onKeyDown={handleInputKeyDown}
+                />
+              ) : (
+                <input
+                  id="quick-switcher-input"
+                  ref={(node) => {
+                    inputRef.current = node;
+                  }}
+                  role="combobox"
+                  aria-expanded
+                  aria-controls={listId}
+                  aria-autocomplete="list"
+                  aria-activedescendant={active ? `${listId}-${results.indexOf(active)}` : undefined}
+                  aria-label={t('ccAgent.quickSwitcher.title')}
+                  placeholder={placeholderText}
+                  value={query}
+                  className="min-h-6 min-w-[140px] flex-1 bg-transparent py-0.5 text-15 leading-[1.4] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
+                  onCompositionStart={() => {
+                    composing.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composing.current = false;
+                    const parsed = consumeQuickSwitcherPrefix(queryRef.current, pillsRef.current);
+                    if (parsed.consumed) {
+                      setPills(parsed.pills);
+                      queryRef.current = parsed.query;
+                      setQuery(parsed.query);
+                      setCommittedQuery(parsed.query);
+                    } else {
+                      setCommittedQuery(queryRef.current);
+                    }
+                  }}
+                  onChange={(event) => handleInputChange(event.target.value)}
+                  onKeyDown={handleInputKeyDown}
+                />
+              )}
+            </div>
+
+            <div className="mt-0.5 flex h-5 shrink-0 items-center">
+              {query.length > 0 || pills.length > 0 ? (
+                <Tip text={t('ccAgent.quickSwitcher.clear')} side="bottom">
                   <button
                     type="button"
-                    aria-label={t('ccAgent.quickSwitcher.removeFilter', { label: pill.label })}
+                    aria-label={t('ccAgent.quickSwitcher.clear')}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={clearAllInput}
+                    className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+                  >
+                    <X size={11} strokeWidth={2.25} />
+                  </button>
+                </Tip>
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="hidden select-none items-center gap-1.5 text-11 text-[var(--text-tertiary)] sm:inline-flex"
+                >
+                  <Kbd>Tab</Kbd>
+                  <span>
+                    {t(
+                      mode === 'search'
+                        ? 'ccAgent.quickSwitcher.footer.compose'
+                        : 'ccAgent.quickSwitcher.footer.search',
+                    )}
+                  </span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {mode === 'search' && !isCommandOnly && (
+            <div
+              role="tablist"
+              aria-label={t('ccAgent.quickSwitcher.title')}
+              className="flex items-center gap-1 overflow-x-auto px-4 pb-2.5 pt-0"
+            >
+              {QUICK_SWITCHER_TABS.map((tabId) => {
+                const isSelected = effectiveTab === tabId;
+                return (
+                  <button
+                    key={tabId}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    tabIndex={-1}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
                       ++selectionGeneration.current;
-                      setPills((prev) => prev.filter((_, i) => i !== index));
+                      setPills((prev) => prev.filter((p) => p.kind !== 'type'));
+                      setTab(tabId);
                       setArchivedExpanded(false);
+                      byPointerRef.current = false;
                       chooseKey(null);
                       focusInput();
                     }}
-                    className={`inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+                    className={`shrink-0 cursor-pointer select-none rounded-full px-2.5 py-1 text-12 leading-[1.33] ${
+                      isSelected
+                        ? 'bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]'
+                        : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]'
+                    } ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
                   >
-                    <X size={10} />
+                    {t(`ccAgent.quickSwitcher.tabs.${tabId}`)}
                   </button>
-                </span>
-              ))}
-
-            {mode === 'compose' ? (
-              <textarea
-                id="quick-switcher-input"
-                ref={(node) => {
-                  inputRef.current = node;
-                }}
-                rows={1}
-                role="combobox"
-                aria-expanded
-                aria-controls={listId}
-                aria-autocomplete="list"
-                aria-activedescendant={active ? `${listId}-${results.indexOf(active)}` : undefined}
-                aria-label={t('ccAgent.quickSwitcher.title')}
-                placeholder={placeholderText}
-                value={query}
-                className="max-h-24 min-w-[140px] flex-1 resize-none bg-transparent py-0.5 text-14 leading-[1.43] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
-                onCompositionStart={() => {
-                  composing.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composing.current = false;
-                  setCommittedQuery(queryRef.current);
-                }}
-                onChange={(event) => handleInputChange(event.target.value)}
-                onKeyDown={handleInputKeyDown}
-              />
-            ) : (
-              <input
-                id="quick-switcher-input"
-                ref={(node) => {
-                  inputRef.current = node;
-                }}
-                role="combobox"
-                aria-expanded
-                aria-controls={listId}
-                aria-autocomplete="list"
-                aria-activedescendant={active ? `${listId}-${results.indexOf(active)}` : undefined}
-                aria-label={t('ccAgent.quickSwitcher.title')}
-                placeholder={placeholderText}
-                value={query}
-                className="min-w-[140px] flex-1 bg-transparent py-0.5 text-14 leading-[1.43] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
-                onCompositionStart={() => {
-                  composing.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composing.current = false;
-                  const parsed = consumeQuickSwitcherPrefix(queryRef.current, pillsRef.current);
-                  if (parsed.consumed) {
-                    setPills(parsed.pills);
-                    queryRef.current = parsed.query;
-                    setQuery(parsed.query);
-                    setCommittedQuery(parsed.query);
-                  } else {
-                    setCommittedQuery(queryRef.current);
-                  }
-                }}
-                onChange={(event) => handleInputChange(event.target.value)}
-                onKeyDown={handleInputKeyDown}
-              />
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            {deepSearchSpinner && (
-              <span className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-tertiary)]">
-                <Spinner size={14} />
-              </span>
-            )}
-            {(query.length > 0 || pills.length > 0) && (
-              <Tip text={t('ccAgent.quickSwitcher.clear')} side="bottom">
-                <button
-                  type="button"
-                  aria-label={t('ccAgent.quickSwitcher.clear')}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={clearAllInput}
-                  className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
-                >
-                  <X size={14} />
-                </button>
-              </Tip>
-            )}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
-
-        {/* Horizontal Type Filter Bar */}
-        {mode === 'search' && !isCommandOnly && (
-          <div
-            role="tablist"
-            aria-label={t('ccAgent.quickSwitcher.title')}
-            className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-default)] px-4 py-1.5"
-          >
-            {QUICK_SWITCHER_TABS.map((tabId) => {
-              const isSelected = effectiveTab === tabId;
-              return (
-                <button
-                  key={tabId}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  tabIndex={-1}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    ++selectionGeneration.current;
-                    setPills((prev) => prev.filter((p) => p.kind !== 'type'));
-                    setTab(tabId);
-                    setArchivedExpanded(false);
-                    byPointerRef.current = false;
-                    chooseKey(null);
-                    focusInput();
-                  }}
-                  className={`shrink-0 cursor-pointer select-none rounded-full px-2.5 py-1 text-12 leading-[1.33] ${
-                    isSelected
-                      ? 'bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-                  } ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
-                >
-                  {t(`ccAgent.quickSwitcher.tabs.${tabId}`)}
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         {/* Results List */}
         <div
@@ -1365,7 +1408,7 @@ function QuickSwitcherBody({
           role="listbox"
           aria-label={t('ccAgent.quickSwitcher.title')}
           aria-busy={loading || opening}
-          className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
+          className="min-h-0 flex-1 overflow-y-auto px-2 py-1.5 [scrollbar-gutter:stable]"
         >
           {results.map((result, index) => {
             const prevSection: QuickSwitcherSectionId | undefined = results[index - 1]?.section;
@@ -1387,6 +1430,11 @@ function QuickSwitcherBody({
                     : result.kind === 'archived-toggle'
                       ? Archive
                       : MessageSquare;
+
+            const isTileIcon =
+              result.kind === 'project' ||
+              result.kind === 'action' ||
+              result.kind === 'compose-target';
 
             const timeBucket =
               (result.kind === 'session' || result.kind === 'project') && result.activity > 0
@@ -1424,13 +1472,17 @@ function QuickSwitcherBody({
                 : result.kind === 'compose-target'
                   ? result.target.subtitle
                   : result.kind === 'project'
-                    ? result.project.workingDir
+                    ? formatQuickSwitcherSubtitlePath(result.project.workingDir)
                     : null;
 
             return (
               <div key={result.key}>
                 {showSectionHeader && result.section && (
-                  <div className="select-none px-3 pb-1 pt-2 text-11 font-medium leading-[1.33] text-[var(--text-tertiary)]">
+                  <div
+                    className={`select-none px-2.5 pb-1 ${
+                      index === 0 ? 'pt-1' : 'pt-3'
+                    } text-11 font-medium leading-[1.33] text-[var(--text-tertiary)]`}
+                  >
                     {t(`ccAgent.quickSwitcher.sections.${result.section}`)}
                   </div>
                 )}
@@ -1451,16 +1503,24 @@ function QuickSwitcherBody({
                   }}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => void select(result)}
-                  className={`flex cursor-pointer select-none items-center gap-3 rounded-lg px-3 py-2 ${
+                  className={`flex cursor-pointer select-none items-center gap-3 rounded-[10px] px-2.5 py-2 ${
                     isSelected ? 'bg-[var(--surface-hover)]' : ''
                   } ${CHAT_COLOR_TRANSITION_CLASS}`}
                 >
-                  <div className="relative flex h-5 w-5 shrink-0 items-center justify-center">
-                    <Icon size={16} className="text-[var(--text-secondary)]" />
+                  <div
+                    className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                      isTileIcon
+                        ? 'bg-[var(--surface-chip)] text-[var(--text-primary)]'
+                        : isSelected
+                          ? 'text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)]'
+                    } ${CHAT_COLOR_TRANSITION_CLASS}`}
+                  >
+                    <Icon size={15} strokeWidth={1.85} />
                     {result.kind === 'session' && result.isRunning && (
                       <span
                         aria-hidden="true"
-                        className="session-status-breathing absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-[var(--warning-accent)] ring-2 ring-[var(--confirm-bg)]"
+                        className="session-status-breathing absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full bg-[var(--warning-accent)] ring-2 ring-[var(--confirm-bg)]"
                       />
                     )}
                     {result.kind === 'session' &&
@@ -1468,7 +1528,7 @@ function QuickSwitcherBody({
                       result.session.status === 'archived' && (
                         <span
                           aria-hidden="true"
-                          className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--text-tertiary)] ring-2 ring-[var(--confirm-bg)]"
+                          className="absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--text-tertiary)] ring-2 ring-[var(--confirm-bg)]"
                         />
                       )}
                   </div>
@@ -1481,26 +1541,30 @@ function QuickSwitcherBody({
                     ) : (
                       <>
                         <div className="flex items-center gap-2">
-                          <div className="min-w-0 truncate text-14 leading-[1.43]">
+                          <div
+                            className={`min-w-0 truncate text-14 leading-[1.4] ${
+                              isTileIcon ? 'font-medium' : ''
+                            }`}
+                          >
                             {hasTitleHighlight ? (
                               <HighlightedText
                                 segments={titleSegments}
                                 baseClassName="text-[var(--text-secondary)]"
-                                matchClassName="font-medium text-[var(--text-primary)]"
+                                matchClassName="font-semibold text-[var(--text-primary)]"
                               />
                             ) : (
                               <span className="text-[var(--text-primary)]">{result.title}</span>
                             )}
                           </div>
                           {projectBadge && (
-                            <span className="max-w-[180px] shrink-0 truncate rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 leading-[1.33] text-[var(--text-secondary)]">
+                            <Badge size="xs" tone="neutral" className="max-w-[180px] truncate">
                               {projectBadge}
-                            </span>
+                            </Badge>
                           )}
                           {result.kind === 'session' && result.worktreeBranch && (
-                            <span className="max-w-[140px] shrink-0 truncate rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-11 leading-[1.33] text-[var(--text-tertiary)]">
+                            <Badge size="xs" tone="outline" mono className="max-w-[140px] truncate">
                               {result.worktreeBranch}
-                            </span>
+                            </Badge>
                           )}
                           {result.kind === 'session' && result.session.deviceLinkDeviceName && (
                             <span className="max-w-[120px] shrink-0 truncate text-11 leading-[1.33] text-[var(--text-tertiary)]">
@@ -1509,7 +1573,7 @@ function QuickSwitcherBody({
                           )}
                         </div>
                         {snippetSegments && snippetSegments.length > 0 && (
-                          <div className="mt-0.5 truncate text-12 leading-[1.33] text-[var(--text-tertiary)]">
+                          <div className="mt-0.5 truncate text-12 leading-[1.35] text-[var(--text-tertiary)]">
                             <span>“</span>
                             <HighlightedText
                               segments={snippetSegments}
@@ -1520,7 +1584,7 @@ function QuickSwitcherBody({
                           </div>
                         )}
                         {!snippetSegments && secondarySubtitle && (
-                          <div className="mt-0.5 truncate text-12 leading-[1.33] text-[var(--text-tertiary)]">
+                          <div className="mt-0.5 truncate text-12 leading-[1.35] text-[var(--text-tertiary)]">
                             {secondarySubtitle}
                           </div>
                         )}
@@ -1528,18 +1592,18 @@ function QuickSwitcherBody({
                     )}
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2 text-11 leading-[1.33] text-[var(--text-tertiary)]">
+                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-11 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">
                     {timeBucket && (
-                      <span>{t(`ccAgent.quickSwitcher.time.${timeBucket}`)}</span>
-                    )}
-                    {isSelected && (
-                      <span
-                        aria-hidden="true"
-                        className="text-12 leading-[1.33] text-[var(--text-secondary)]"
-                      >
-                        ↵
+                      <span className={isSelected ? 'text-[var(--text-secondary)]' : undefined}>
+                        {t(`ccAgent.quickSwitcher.time.${timeBucket}`)}
                       </span>
                     )}
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-3.5 shrink-0 text-right text-12 leading-none text-[var(--text-secondary)]"
+                    >
+                      {isSelected ? '↵' : null}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1547,39 +1611,38 @@ function QuickSwitcherBody({
           })}
 
           {results.length === 0 && (
-            <p className="px-3 py-6 text-center text-13 leading-[1.4] text-[var(--text-secondary)]">
-              {t(
-                trimmedCommittedQuery || loading
-                  ? loading
-                    ? 'ccAgent.quickSwitcher.loading'
-                    : 'ccAgent.quickSwitcher.noResults'
-                  : 'ccAgent.quickSwitcher.hint',
-              )}
-            </p>
+            <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2.5 px-6 text-center">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--surface-chip)] text-[var(--text-tertiary)]">
+                {loading ? <Spinner size={16} /> : <Search size={16} />}
+              </div>
+              <p className="max-w-sm text-13 leading-[1.45] text-[var(--text-secondary)]">
+                {t(
+                  trimmedCommittedQuery || loading
+                    ? loading
+                      ? 'ccAgent.quickSwitcher.loading'
+                      : 'ccAgent.quickSwitcher.noResults'
+                    : 'ccAgent.quickSwitcher.hint',
+                )}
+              </p>
+            </div>
           )}
         </div>
 
         {/* Footer Shortcut Bar */}
-        <div className="flex select-none flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-2 text-11 leading-[1.33] text-[var(--text-tertiary)]">
+        <div className="flex shrink-0 select-none items-center justify-between gap-3 border-t border-[var(--border-default)] px-4 py-2 text-11 leading-[1.33] text-[var(--text-tertiary)]">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
-                ↑↓
-              </kbd>
+            <span className="inline-flex items-center gap-1.5">
+              <Kbd>↑↓</Kbd>
               <span>{t('ccAgent.quickSwitcher.footer.select')}</span>
             </span>
             {mode === 'search' && !isCommandOnly && (
-              <span className="inline-flex items-center gap-1">
-                <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
-                  ←→
-                </kbd>
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>←→</Kbd>
                 <span>{t('ccAgent.quickSwitcher.footer.type')}</span>
               </span>
             )}
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
-                Tab
-              </kbd>
+            <span className="inline-flex items-center gap-1.5">
+              <Kbd>Tab</Kbd>
               <span>
                 {t(
                   mode === 'search'
@@ -1588,10 +1651,8 @@ function QuickSwitcherBody({
                 )}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
-                ↵
-              </kbd>
+            <span className="inline-flex items-center gap-1.5">
+              <Kbd>↵</Kbd>
               <span>
                 {t(
                   mode === 'search'
@@ -1600,14 +1661,15 @@ function QuickSwitcherBody({
                 )}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-chip)] px-1 py-0.5 font-sans text-10 leading-[1.2] text-[var(--text-secondary)]">
-                Esc
-              </kbd>
+            <span className="inline-flex items-center gap-1.5">
+              <Kbd>Esc</Kbd>
               <span>{t('ccAgent.quickSwitcher.footer.close')}</span>
             </span>
           </div>
-          <div role="status" className="min-w-0 truncate text-11 leading-[1.33] text-[var(--text-secondary)]">
+          <div
+            role="status"
+            className="min-w-0 truncate text-right text-11 leading-[1.33] text-[var(--text-secondary)]"
+          >
             {statusMessage}
           </div>
         </div>
