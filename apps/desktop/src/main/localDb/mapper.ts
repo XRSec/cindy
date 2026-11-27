@@ -886,6 +886,8 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     workingDir: row.workingDir ?? undefined,
     useWorktree: !!row.useWorktree,
     targetSessionId: row.targetSessionId ?? undefined,
+    targetGroupId: row.targetGroupId ?? undefined,
+    targetGroupThreadRootId: row.targetGroupThreadRootId ?? undefined,
     persistentSession: !!row.persistentSession,
     silentWhenIdle: !!row.silentWhenIdle,
     // preRunHook 与 notify 同模式:DB 拆列,内存合成嵌套对象。command 为空即未启用。
@@ -952,6 +954,8 @@ export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
     workingDir: s.workingDir ?? null,
     useWorktree: s.useWorktree,
     targetSessionId: s.targetSessionId ?? null,
+    targetGroupId: s.targetGroupId ?? null,
+    targetGroupThreadRootId: s.targetGroupThreadRootId ?? null,
     persistentSession: !!s.persistentSession,
     silentWhenIdle: !!s.silentWhenIdle,
     preRunHookCommand: s.preRunHook?.command ?? null,
@@ -1016,6 +1020,8 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'workingDir')) out.workingDir = patch.workingDir ?? null;
   if (hasKey(patch, 'useWorktree')) out.useWorktree = patch.useWorktree as boolean;
   if (hasKey(patch, 'targetSessionId')) out.targetSessionId = patch.targetSessionId ?? null;
+  if (hasKey(patch, 'targetGroupId')) out.targetGroupId = patch.targetGroupId ?? null;
+  if (hasKey(patch, 'targetGroupThreadRootId')) out.targetGroupThreadRootId = patch.targetGroupThreadRootId ?? null;
   if (hasKey(patch, 'persistentSession')) out.persistentSession = !!patch.persistentSession;
   if (hasKey(patch, 'silentWhenIdle')) out.silentWhenIdle = !!patch.silentWhenIdle;
   if (hasKey(patch, 'preRunHook')) {

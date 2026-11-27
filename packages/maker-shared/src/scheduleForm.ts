@@ -73,6 +73,8 @@ export interface MobileScheduleDraft {
   notifyFeishu: boolean;
   notifyWecomGroup?: boolean;
   targetSessionId: string;
+  targetGroupId?: string;
+  targetGroupThreadRootId?: string;
   persistentSession: boolean;
   silentWhenIdle: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
@@ -220,6 +222,8 @@ export function createMobileScheduleDraft(
     notifyFeishu: schedule.notify?.feishu === true,
     ...(schedule.notify?.wecomGroup === true ? { notifyWecomGroup: true } : {}),
     targetSessionId: schedule.targetSessionId ?? '',
+    ...(schedule.targetGroupId ? { targetGroupId: schedule.targetGroupId } : {}),
+    ...(schedule.targetGroupThreadRootId ? { targetGroupThreadRootId: schedule.targetGroupThreadRootId } : {}),
     persistentSession: !!schedule.persistentSession,
     silentWhenIdle: !!schedule.silentWhenIdle,
     ...(schedule.preRunHook === undefined ? {} : { preRunHook: schedule.preRunHook }),
@@ -456,6 +460,10 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     useWorktree: draft.workspaceKind === 'project' && draft.useWorktree,
     persistentSession: draft.persistentSession,
     targetSessionId: targetSessionId || undefined,
+    ...(draft.targetGroupId ? { targetGroupId: draft.targetGroupId } : {}),
+    ...(draft.targetGroupId && draft.targetGroupThreadRootId
+      ? { targetGroupThreadRootId: draft.targetGroupThreadRootId }
+      : {}),
     silentWhenIdle: draft.silentWhenIdle,
     ...(draft.preRunHook === undefined ? {} : { preRunHook: draft.preRunHook }),
     notify: {

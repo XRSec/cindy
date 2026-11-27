@@ -18663,6 +18663,11 @@
         "silentRunTooltip": "When enabled, successful runs do not notify by default. If the task prompt asks to notify under specific conditions, AI will report when those conditions are met. Failures and errors still notify.",
         "finishSendToFeishu": "Send result to Feishu bot",
         "finishSendToWecomGroup": "Send result to WeCom group",
+        "sendToCindyGroup": "Send result to Cindy group",
+        "cindyGroupNone": "None",
+        "cindyGroupThread": "Group topic",
+        "cindyGroupMainTimeline": "Main chat",
+        "cindyGroupUnavailable": "Unavailable group",
         "configWecomGroup": "Configure WeCom group notifications",
         "configFeishu": "Configure Feishu bot"
       },

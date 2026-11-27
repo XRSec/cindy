@@ -18588,6 +18588,11 @@
         "silentRunTooltip": "オンにすると、正常完了時はデフォルトで通知しません。タスク説明で特定条件の通知を求めている場合、AI が条件を満たしたときに自動で上報します。失敗や異常は引き続き通知されます。",
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
+        "sendToCindyGroup": "Cindy グループに送信",
+        "cindyGroupNone": "送信しない",
+        "cindyGroupThread": "スレッド",
+        "cindyGroupMainTimeline": "メインチャット",
+        "cindyGroupUnavailable": "利用できないグループ",
         "configWecomGroup": "WeCom グループ通知を設定",
         "configFeishu": "Feishu Bot を設定"
       },

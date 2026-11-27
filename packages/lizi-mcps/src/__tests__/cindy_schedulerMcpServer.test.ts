@@ -2309,4 +2309,34 @@ describe('multi-PR single-session advisory', () => {
     expect(listFailed.ok).toBe(true);
     expect(listFailed.data.multiPrSessionWarning).toBeUndefined();
   });
+
+  it('passes targetGroupId and targetGroupThreadRootId through schedule_create and schedule_update', async () => {
+    const { registry, scheduler } = await makeServerHarness();
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(((await registry.call(name, args)).content[0] as { text: string }).text);
+
+    const created = await call('schedule_create', {
+      name: 'Group digest',
+      prompt: 'daily summary',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      agentKind: 'claude-code',
+      targetGroupId: 'group-abc',
+      targetGroupThreadRootId: 'root-xyz',
+      notify: { desktop: false, feishu: false },
+    });
+    expect(created.ok).toBe(true);
+    expect(created.data.targetGroupId).toBe('group-abc');
+    expect(created.data.targetGroupThreadRootId).toBe('root-xyz');
+
+    const cleared = await call('schedule_update', {
+      id: created.data.id,
+      targetGroupId: null,
+    });
+    expect(cleared.ok).toBe(true);
+    expect(cleared.data.targetGroupId).toBeUndefined();
+    expect(cleared.data.targetGroupThreadRootId).toBeUndefined();
+    await scheduler.stop();
+  });
 });

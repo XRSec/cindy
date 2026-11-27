@@ -172,10 +172,19 @@ function normalizeScriptConfig(
 /** Plugin-engine route id prefix; same value as maker-core ACP_PLUGIN_PROVIDER_PREFIX. */
 const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 
+function normalizeGroupTargetId(value: string | null | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
 function validateScheduleExecutionShape(
-  schedule: Pick<Schedule, 'primaryHostKey' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual'>,
+  schedule: Pick<Schedule, 'primaryHostKey' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'targetGroupId' | 'targetGroupThreadRootId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual'>,
   opts: { checkAgentPrompt: boolean } = { checkAgentPrompt: true },
 ): void {
+  if (schedule.targetGroupThreadRootId && !schedule.targetGroupId) {
+    throw new Error('targetGroupThreadRootId requires targetGroupId');
+  }
   const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
   if (schedule.primaryHostKey && (modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
     throw new Error('Choose a model on the tidy-up host and run it in its own task.');
@@ -298,6 +307,12 @@ export interface SchedulerOptions {
     targetSessionId: string,
     operation: 'create' | 'update' | 'fire',
     selection: Pick<Schedule, 'modelAgentKind' | 'modelAgentDeviceId' | 'primaryHostKey' | 'model' | 'providerId' | 'effort' | 'source' | 'persistentSession'>,
+  ) => Promise<void>;
+  /** Host-owned validation for a persisted Cindy group delivery target (`targetGroupId` / optional thread). */
+  validateTargetGroup?: (
+    targetGroupId: string,
+    operation: 'create' | 'update' | 'fire',
+    schedule: Pick<Schedule, 'targetGroupId' | 'targetGroupThreadRootId'>,
   ) => Promise<void>;
   /**
    * 被动模式:本实例不参与自动触发 —— start() 不装 tick 时钟、不做僵尸 run 清理
@@ -768,6 +783,7 @@ export class Scheduler extends EventEmitter {
   private readonly isManagedWorkspaceDir?: (dir: string) => boolean;
   private readonly resolvePreRunPlugin?: (pluginId: string) => string;
   private readonly validateTargetSession?: SchedulerOptions['validateTargetSession'];
+  private readonly validateTargetGroup?: SchedulerOptions['validateTargetGroup'];
   private readonly validateModelSelection?: SchedulerOptions['validateModelSelection'];
   private readonly passive: boolean;
   private lastDbSyncAt = 0;
@@ -920,6 +936,7 @@ export class Scheduler extends EventEmitter {
     this.isManagedWorkspaceDir = opts.isManagedWorkspaceDir;
     this.resolvePreRunPlugin = opts.resolvePreRunPlugin;
     this.validateTargetSession = opts.validateTargetSession;
+    this.validateTargetGroup = opts.validateTargetGroup;
     this.validateModelSelection = opts.validateModelSelection;
     this.notifyForcedFailureHook = opts.notifyForcedFailure;
     this.passive = opts.passive ?? false;
@@ -2091,6 +2108,9 @@ export class Scheduler extends EventEmitter {
       if (schedule.targetSessionId) {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
+      if (schedule.targetGroupId) {
+        await this.validateTargetGroup?.(schedule.targetGroupId, 'fire', schedule);
+      }
       assertAgentContext?.();
       const result = await this.runner.fire(schedule, {
         timed: true,
@@ -2605,6 +2625,9 @@ export class Scheduler extends EventEmitter {
       if (targetSessionId) {
         await this.validateTargetSession?.(targetSessionId, 'fire', schedule);
       }
+      if (schedule.targetGroupId) {
+        await this.validateTargetGroup?.(schedule.targetGroupId, 'fire', schedule);
+      }
       assertAgentContext?.();
       const result = await runner.fire(schedule, {
         runId,
@@ -2901,6 +2924,8 @@ export class Scheduler extends EventEmitter {
       // null(JSON 边界的"清空"表达)归一成 undefined,Schedule 内存形态只有两态
       preRunHook: input.preRunHook ?? undefined,
       preRunPlugin: this.resolveNewPreRunPlugin(normalizePreRunPlugin(input.preRunPlugin) ?? undefined),
+      targetGroupId: normalizeGroupTargetId(input.targetGroupId),
+      targetGroupThreadRootId: normalizeGroupTargetId(input.targetGroupThreadRootId),
       agentDeviceId: input.agentDeviceId ?? undefined,
       modelGroup: normalizeScheduleModelGroup(input.modelGroup),
       executionMode: input.executionMode ?? 'agent',
@@ -2919,6 +2944,9 @@ export class Scheduler extends EventEmitter {
     validateScheduleExecutionShape(schedule);
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
+    }
+    if (schedule.targetGroupId) {
+      await this.validateTargetGroup?.(schedule.targetGroupId, 'create', schedule);
     }
     await this.validateModelSelection?.(schedule);
     const inserted = await this.storage.insert(schedule);
@@ -2982,8 +3010,25 @@ export class Scheduler extends EventEmitter {
     if (Object.prototype.hasOwnProperty.call(patch, 'preRunHook') && patch.preRunHook === null) {
       updates.preRunHook = undefined;
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'targetGroupId')) {
+      updates.targetGroupId = normalizeGroupTargetId(patch.targetGroupId);
+      if (!updates.targetGroupId) {
+        updates.targetGroupThreadRootId = undefined;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'targetGroupThreadRootId')) {
+      updates.targetGroupThreadRootId = normalizeGroupTargetId(patch.targetGroupThreadRootId);
+    }
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
+    if (
+      Object.prototype.hasOwnProperty.call(patch, 'targetGroupId') &&
+      updates.targetGroupId &&
+      updates.targetGroupId !== existing.targetGroupId &&
+      !Object.prototype.hasOwnProperty.call(patch, 'targetGroupThreadRootId')
+    ) {
+      updates.targetGroupThreadRootId = undefined;
+    }
     if (Object.prototype.hasOwnProperty.call(patch, 'primaryHostKey') && patch.primaryHostKey !== existing.primaryHostKey) {
       throw new Error('The automation binding cannot be changed');
     }
@@ -3063,6 +3108,9 @@ export class Scheduler extends EventEmitter {
     );
     if (candidate.targetSessionId) {
       await this.validateTargetSession?.(candidate.targetSessionId, 'update', candidate);
+    }
+    if (candidate.targetGroupId) {
+      await this.validateTargetGroup?.(candidate.targetGroupId, 'update', candidate);
     }
     await this.validateModelSelection?.(candidate, existing);
     // 到期但尚未执行的 Once 可以通过修改截止时间恢复；已经消费的 Once 保持终态。

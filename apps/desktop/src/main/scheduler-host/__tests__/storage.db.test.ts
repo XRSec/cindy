@@ -173,6 +173,8 @@ const SCHEDULER_DDL = [
       workspace_kind TEXT NOT NULL DEFAULT 'project',
       use_worktree INTEGER NOT NULL DEFAULT 0,
       target_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+      target_group_id TEXT,
+      target_group_thread_root_id TEXT,
       persistent_session INTEGER NOT NULL DEFAULT 0,
       silent_when_idle INTEGER NOT NULL DEFAULT 0,
       pre_run_hook_command TEXT,

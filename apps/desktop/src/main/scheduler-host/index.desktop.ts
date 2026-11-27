@@ -21,6 +21,7 @@ import {
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
+  getBotGroupChatService,
   applyPiImModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
   prepareScheduledModelPreferencesUnderLock,
@@ -54,6 +55,7 @@ import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { ScriptScheduleRunner } from './script-runner.desktop';
 import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desktop';
 import { DesktopNotifier } from './notifier.desktop';
+import { deliverScheduleToCindyGroup, validateCindyGroupTarget } from './groupDelivery.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { wecomGroupNotificationService } from '../wecomGroupNotification';
 import { withTeammateHomeGuard } from './teammateHomeGuard.js';
@@ -92,6 +94,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       isRunAlertShownElsewhere: (run) =>
         getAgentIslandService()?.ownsTaskAlert(run.status === 'failed' ? 'error' : 'done') === true,
       wecomGroupPublisher: wecomGroupNotificationService,
+      cindyGroupPublisher: (schedule, run, text) =>
+        deliverScheduleToCindyGroup(getBotGroupChatService(), schedule, run, text, deps.logger),
     });
     const promptRunner = new MakerScheduleRunner({
       projectForNewTask,
@@ -200,6 +204,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
+  validateTargetGroup: (deps) => (targetGroupId, operation, schedule) =>
+    validateCindyGroupTarget(getBotGroupChatService(), targetGroupId, operation, schedule.targetGroupThreadRootId, deps.logger),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   onStarted(scheduler, deps, passive) {

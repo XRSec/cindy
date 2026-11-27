@@ -355,6 +355,10 @@ export interface Schedule {
   useWorktree: boolean;
   /** Script mode: lifecycle owner and sole dispatch target; no agent turn is started by the runner. */
   targetSessionId?: string;
+  /** Optional Cindy group chat id (`bot_groups` / chatServer room) to deliver run results to. */
+  targetGroupId?: string;
+  /** Optional thread/topic root message id within `targetGroupId`. */
+  targetGroupThreadRootId?: string;
   /**
    * 持续会话模式：true → runner 在第一次 fire 成功创建 session 后自动把 sessionId
    * 回写到本字段 `targetSessionId`，后续 fire 都走 heartbeat resume 同一 session，
@@ -540,6 +544,10 @@ export interface CreateScheduleInput {
   inheritedProjectDir?: string;
   useWorktree: boolean;
   targetSessionId?: string;
+  /** Optional Cindy group chat id (`bot_groups` / chatServer room); null clears on update. */
+  targetGroupId?: string | null;
+  /** Optional thread/topic root message id within `targetGroupId`; null clears on update. */
+  targetGroupThreadRootId?: string | null;
   /** 默认 false。详见 Schedule.persistentSession。 */
   persistentSession?: boolean;
   /** 仅明确判定为检查型的创建入口显式设 true；未分类 agent 与 script 缺省 false。存量与显式选择保持不变。 */

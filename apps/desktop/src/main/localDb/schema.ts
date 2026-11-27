@@ -1569,6 +1569,8 @@ export const schedules = sqliteTable(
     targetSessionId: text('target_session_id').references((): AnySQLiteColumn => sessions.id, {
       onDelete: 'set null',
     }),
+    targetGroupId: text('target_group_id'),
+    targetGroupThreadRootId: text('target_group_thread_root_id'),
     /**
      * 持续会话开关。true → runner 第一次 fire 后把新建 session 的 id 回写到
      * `target_session_id`，后续 fire 自动走 heartbeat resume；详见

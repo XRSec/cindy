@@ -3358,6 +3358,9 @@ interface EnableOrcaOptions {
 let orcaCollabServiceHolder: OrcaCollabService | null = null;
 let botDirectMessageServiceHolder: BotDirectMessageService | null = null;
 let botGroupChatServiceHolder: BotGroupChatService | null = null;
+export function getBotGroupChatService(): BotGroupChatService | null {
+  return botGroupChatServiceHolder;
+}
 /**
  * Settle a pending account / endpoint switch before using the companion runtime: the lazy Chat
  * Server wrapper rebinds only when touched. (The home registry itself is owner-scoped.)

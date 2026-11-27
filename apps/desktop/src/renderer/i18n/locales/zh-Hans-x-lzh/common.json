@@ -18588,6 +18588,11 @@
         "silentRunTooltip": "启之，则事成默不告。若任务所述有当告之情，AI 遇之自报；败与异常仍告。",
         "finishSendToFeishu": "毕则遣至飞书机器人",
         "finishSendToWecomGroup": "毕则遣至企业微信群",
+        "sendToCindyGroup": "毕则遣至 Cindy 群议",
+        "cindyGroupNone": "不遣",
+        "cindyGroupThread": "群议题",
+        "cindyGroupMainTimeline": "主群议",
+        "cindyGroupUnavailable": "不可用群议",
         "configWecomGroup": "设企微群之告",
         "configFeishu": "设飞书机器人"
       },

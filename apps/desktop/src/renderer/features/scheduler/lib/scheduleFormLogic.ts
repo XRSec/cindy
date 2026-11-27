@@ -251,6 +251,10 @@ export interface ScheduleFormState {
   useWorktree: boolean;
   /** 非空 → heartbeat 模式;'__pending__' = bound 态已选中但还没挑会话的占位 */
   targetSessionId: string;
+  /** 可选：运行结果直发到的 Cindy 群聊 id；空字符串/undefined 表示不发送。 */
+  targetGroupId?: string;
+  /** 可选：当设置了 targetGroupId 时，回复到群聊内指定话题 root message id；空字符串/undefined 表示主群聊。 */
+  targetGroupThreadRootId?: string;
   /**
    * 持续会话:true → runner 首次 fire 完把新建 sessionId 回写 targetSessionId,
    * 后续每次 fire 都在同一 session 中接着跑;归档后恢复原任务，删除/丢失后重建续绑。
@@ -878,6 +882,11 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
     persistentSession: !isScript && form.persistentSession,
     silentWhenIdle: !isScript && form.silentWhenIdle,
     targetSessionId: hasRealBinding(form) ? form.targetSessionId.trim() : undefined,
+    targetGroupId: form.targetGroupId?.trim() || undefined,
+    targetGroupThreadRootId:
+      form.targetGroupId?.trim() && form.targetGroupThreadRootId?.trim()
+        ? form.targetGroupThreadRootId.trim()
+        : undefined,
     ...(form.prEnabled === undefined ? {} : { prTrigger: form.prEnabled
       ? { url: form.prUrl?.trim() ?? '', change: form.prChange ?? 'any' } : null }),
     preRunHook: buildPreRunHook(form),

@@ -20,6 +20,7 @@ export interface ScheduleNotifierDeps {
    */
   isRunAlertShownElsewhere: (run: ScheduleRun) => boolean;
   wecomGroupPublisher?: WecomGroupNotificationPublisher;
+  cindyGroupPublisher?: (schedule: Schedule, run: ScheduleRun, text: string) => Promise<void>;
 }
 
 export interface ScheduleNotifierRuntime {
@@ -75,6 +76,13 @@ export class ScheduleNotifier implements Notifier {
         await this.deps.wecomGroupPublisher.publishMarkdown(renderExternalMessage(schedule, run));
       } catch (err) {
         this.deps.logger.warn?.('WeCom group notify failed', err);
+      }
+    }
+    if (schedule.targetGroupId && this.deps.cindyGroupPublisher) {
+      try {
+        await this.deps.cindyGroupPublisher(schedule, run, renderExternalMessage(schedule, run));
+      } catch (err) {
+        this.deps.logger.warn?.('Cindy group notify failed', err);
       }
     }
     // 手机推送只跟随个人通知通道:desktop / feishu 全关表示用户不想被这个调度

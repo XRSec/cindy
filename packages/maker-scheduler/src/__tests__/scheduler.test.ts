@@ -690,6 +690,7 @@ function makeHarness(opts?: {
     operation: 'create' | 'update' | 'fire',
     selection: Pick<Schedule, 'modelAgentKind'>,
   ) => Promise<void>;
+  validateTargetGroup?: SchedulerOptions['validateTargetGroup'];
   /** 传入共享 storage / clock 模拟"两个 app 实例共用同一 DB"的双开场景。 */
   storage?: InMemoryStorage;
   clock?: FakeClock;
@@ -726,6 +727,7 @@ function makeHarness(opts?: {
     tickIntervalMs: 60_000_000, // effectively disabled; tests call tick() manually
     isManagedWorkspaceDir: opts?.isManagedWorkspaceDir,
     validateTargetSession: opts?.validateTargetSession,
+    validateTargetGroup: opts?.validateTargetGroup,
     validateModelSelection: opts?.validateModelSelection,
     passive: opts?.passive,
     maxConcurrentRuns: opts?.maxConcurrentRuns,
@@ -9758,6 +9760,41 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
     expect(h.storage.runs.get(r6.runId)?.readAt).toBeUndefined();
     expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+});
+
+describe('targetGroupId and targetGroupThreadRootId', () => {
+  it('validates group target on create, update, and fire, and clears thread root when group changes or clears', async () => {
+    const validateTargetGroup = vi.fn(async () => {});
+    const h = makeHarness({ validateTargetGroup });
+
+    await expect(
+      h.scheduler.create({ ...baseInput, targetGroupThreadRootId: 'root-only' }),
+    ).rejects.toThrow('targetGroupThreadRootId requires targetGroupId');
+
+    const created = await h.scheduler.create({
+      ...baseInput,
+      targetGroupId: ' group-1 ',
+      targetGroupThreadRootId: ' root-1 ',
+    });
+    expect(created.targetGroupId).toBe('group-1');
+    expect(created.targetGroupThreadRootId).toBe('root-1');
+    expect(validateTargetGroup).toHaveBeenCalledWith('group-1', 'create', expect.objectContaining({ targetGroupId: 'group-1', targetGroupThreadRootId: 'root-1' }));
+
+    await h.scheduler.runNow(created.id);
+    expect(validateTargetGroup).toHaveBeenCalledWith('group-1', 'fire', expect.objectContaining({ targetGroupId: 'group-1' }));
+
+    // Changing group clears previous thread root unless specified in the same patch
+    const switched = await h.scheduler.update(created.id, { targetGroupId: 'group-2' });
+    expect(switched.targetGroupId).toBe('group-2');
+    expect(switched.targetGroupThreadRootId).toBeUndefined();
+
+    // Clearing group with null clears both
+    const cleared = await h.scheduler.update(created.id, { targetGroupId: null });
+    expect(cleared.targetGroupId).toBeUndefined();
+    expect(cleared.targetGroupThreadRootId).toBeUndefined();
 
     await h.scheduler.stop();
   });

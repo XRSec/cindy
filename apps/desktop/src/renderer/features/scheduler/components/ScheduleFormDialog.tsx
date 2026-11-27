@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
@@ -756,6 +757,38 @@ export function ScheduleFormDialog({
   const feishuBotReady = useFeishuBot().status === 'connected';
   const wecomGroupSettings = useWecomGroupNotificationSettings();
   const wecomGroupReady = wecomGroupSettings.configured && wecomGroupSettings.enabled;
+  const [cindyGroups, setCindyGroups] = useState<Array<{ id: string; name: string }>>([]);
+  const [cindyGroupThreads, setCindyGroupThreads] = useState<Array<{ rootId: string; label: string }>>([]);
+  useEffect(() => {
+    if (!open || isProjectAutomationMode) return;
+    let cancelled = false;
+    void window.electronAPI?.maker?.listBotGroups?.().then((res) => {
+      if (cancelled || !res?.ok) return;
+      setCindyGroups(
+        res.groups
+          .filter((g) => !g.archived && !g.dissolvedAt)
+          .map((g) => ({ id: g.id, name: g.name })),
+      );
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, isProjectAutomationMode]);
+  useEffect(() => {
+    const groupId = form.targetGroupId?.trim() ?? '';
+    if (!open || !groupId || isProjectAutomationMode) {
+      setCindyGroupThreads([]);
+      return;
+    }
+    let cancelled = false;
+    void window.electronAPI?.maker?.getBotGroup?.(groupId).then((res) => {
+      if (cancelled || !res?.ok) return;
+      const threads = (res.group.threads ?? []).map((th) => ({
+        rootId: th.rootId,
+        label: th.rootText?.trim() || th.rootId.slice(0, 8),
+      }));
+      setCindyGroupThreads(threads);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, form.targetGroupId, isProjectAutomationMode]);
   const navigate = useNavigate();
   const openReferencedSession = useCallback(
     async (sessionId: string) => {
@@ -2195,6 +2228,60 @@ export function ScheduleFormDialog({
                         <p className="pl-[calc(4.5rem+0.625rem)] text-xs leading-[1.45] text-[var(--text-secondary)]">
                           {t('scheduler.editor.fields.silentRunTooltip')}
                         </p>
+                        {!isProjectAutomationMode && (cindyGroups.length > 0 || (form.targetGroupId?.trim() ?? '') !== '') && (
+                          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                            <span className={cn(FIELD_LABEL, 'flex min-h-[32px] items-center')}>
+                              {t('scheduler.editor.fields.sendToCindyGroup')}
+                            </span>
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                              <Select
+                                size="compact"
+                                width="sm"
+                                label={t('scheduler.editor.fields.sendToCindyGroup')}
+                                value={form.targetGroupId?.trim() || '__none__'}
+                                options={[
+                                  { value: '__none__', label: t('scheduler.editor.fields.cindyGroupNone') },
+                                  ...cindyGroups.map((g) => ({ value: g.id, label: g.name })),
+                                  ...(form.targetGroupId?.trim() && !cindyGroups.some((g) => g.id === form.targetGroupId?.trim())
+                                    ? [{
+                                        value: form.targetGroupId.trim(),
+                                        label: `${t('scheduler.editor.fields.cindyGroupUnavailable')} (${form.targetGroupId.trim().slice(0, 8)})`,
+                                      }]
+                                    : []),
+                                ]}
+                                onValueChange={(next) => {
+                                  const nextGroupId = next === '__none__' ? '' : next;
+                                  setField('targetGroupId', nextGroupId);
+                                  if (nextGroupId !== (form.targetGroupId?.trim() ?? '')) {
+                                    setField('targetGroupThreadRootId', '');
+                                  }
+                                }}
+                              />
+                              {form.targetGroupId?.trim() && (cindyGroupThreads.length > 0 || (form.targetGroupThreadRootId?.trim() ?? '') !== '') && (
+                                <Select
+                                  size="compact"
+                                  width="sm"
+                                  label={t('scheduler.editor.fields.cindyGroupThread')}
+                                  value={form.targetGroupThreadRootId?.trim() || '__main__'}
+                                  options={[
+                                    { value: '__main__', label: t('scheduler.editor.fields.cindyGroupMainTimeline') },
+                                    ...cindyGroupThreads.map((th) => ({ value: th.rootId, label: th.label })),
+                                    ...(form.targetGroupThreadRootId?.trim()
+                                      && !cindyGroupThreads.some((th) => th.rootId === form.targetGroupThreadRootId?.trim())
+                                      ? [{
+                                          value: form.targetGroupThreadRootId.trim(),
+                                          label: form.targetGroupThreadRootId.trim().slice(0, 8),
+                                        }]
+                                      : []),
+                                  ]}
+                                  onValueChange={(next) =>
+                                    setField('targetGroupThreadRootId', next === '__main__' ? '' : next)
+                                  }
+                                />
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </section>
                     )}
                   </div>

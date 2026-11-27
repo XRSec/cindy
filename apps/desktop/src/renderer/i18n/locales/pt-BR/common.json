@@ -18841,6 +18841,11 @@
         "silentRunTooltip": "Quando ativada, execuções bem-sucedidas não notificam por padrão. Se o prompt da tarefa pedir aviso em condições específicas, a IA avisará quando elas forem atendidas. Falhas e erros continuam sendo notificados.",
         "finishSendToFeishu": "Enviar ao FeishuBot ao concluir",
         "finishSendToWecomGroup": "Enviar resultado ao grupo do WeCom",
+        "sendToCindyGroup": "Enviar para grupo do Cindy",
+        "cindyGroupNone": "Nenhum",
+        "cindyGroupThread": "Tópico do grupo",
+        "cindyGroupMainTimeline": "Chat principal",
+        "cindyGroupUnavailable": "Grupo indisponível",
         "configWecomGroup": "Configurar notificações do grupo do WeCom",
         "configFeishu": "Configurar FeishuBot"
       },

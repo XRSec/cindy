@@ -91,6 +91,18 @@ export function registerScheduleUpdateTool(
         .nullable()
         .optional()
         .describe('显式绑定到某条已存 session。跟进**当前对话**请改用 bindToCurrentSession,不要自己查 / 抄 session id。传 null = 解绑；省略 = 不修改。script 模式同样可绑定，绑定为生命周期归属及唯一投递目标，归档或删除后停止。'),
+      targetGroupId: z
+        .string()
+        .min(1)
+        .nullable()
+        .optional()
+        .describe('可选：将运行结果直发到指定的 Cindy 群聊 id。传 null = 取消群聊投递（同时清空 targetGroupThreadRootId）；省略 = 不修改。'),
+      targetGroupThreadRootId: z
+        .string()
+        .min(1)
+        .nullable()
+        .optional()
+        .describe('可选：指定 targetGroupId 群聊内的话题 root message id。传 null = 回到主群聊；省略 = 不修改（若本次换了 targetGroupId 则自动清空）。'),
       bindToCurrentSession: z
         .boolean()
         .optional()

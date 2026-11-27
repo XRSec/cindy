@@ -18588,6 +18588,11 @@
         "silentRunTooltip": "开启后，任务成功完成时默认不提醒。若任务说明中要求在特定情况提醒，AI 会在满足条件时主动上报；失败和异常仍会提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
+        "sendToCindyGroup": "发送到 Cindy 群聊",
+        "cindyGroupNone": "不发送",
+        "cindyGroupThread": "群聊话题",
+        "cindyGroupMainTimeline": "主群聊",
+        "cindyGroupUnavailable": "不可用群聊",
         "configWecomGroup": "配置企业微信群通知",
         "configFeishu": "配置飞书机器人"
       },

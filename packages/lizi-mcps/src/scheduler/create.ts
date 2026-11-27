@@ -150,6 +150,16 @@ export function registerScheduleCreateTool(
         .string()
         .optional()
         .describe('heartbeat 模式：把 prompt 注入到已存 session（id 必须存在且 status=active）。跟进**当前对话**请改用 bindToCurrentSession,不要自己查 / 抄 session id。'),
+      targetGroupId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('可选：将每轮运行结果直发到指定的 Cindy 群聊（bot_groups / 群聊 id）；创建时会校验群存在且当前账号为群成员。'),
+      targetGroupThreadRootId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('可选：当设置了 targetGroupId 时，将运行结果回复到该群聊内指定话题（thread root message id）；未设则发到群主时间线。'),
       bindToCurrentSession: z
         .boolean()
         .optional()

@@ -3,7 +3,7 @@ import { primaryHostTargetIsRemote, withPluginAutomationHost } from './pluginAut
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
-import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type Notifier } from '@cindy/maker-scheduler';
+import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type Notifier, type SchedulerOptions } from '@cindy/maker-scheduler';
 import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
@@ -62,6 +62,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
+  validateTargetGroup?: (deps: Deps) => SchedulerOptions['validateTargetGroup'];
   beforeReset(): Promise<void>;
 }
 
@@ -220,6 +221,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         } : null, selection.modelAgentKind, selection.modelAgentDeviceId === undefined
           ? undefined : selection.modelAgentDeviceId || null, selection.providerId);
       },
+      ...(runtime.validateTargetGroup ? { validateTargetGroup: runtime.validateTargetGroup(deps) } : {}),
       // 卡死收口的通知出口。通知投递平时住在两个 runner 里(它们各自持 notifier),而
       // 卡死收口刻意绕过 runner —— 要么它压根不返回、要么它把守卫 abort 当普通中断处理。
       // 没有这条线,用户配了桌面/飞书通知也只会看到一个未读红点(PR #944 review P1)。

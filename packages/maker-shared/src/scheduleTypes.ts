@@ -50,6 +50,8 @@ export interface RemoteScheduleWriteInput {
   workingDir?: string;
   useWorktree: boolean;
   targetSessionId?: string;
+  targetGroupId?: string | null;
+  targetGroupThreadRootId?: string | null;
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
@@ -130,6 +132,8 @@ export interface RemoteSchedule {
   workingDir?: string;
   useWorktree?: boolean;
   targetSessionId?: string;
+  targetGroupId?: string;
+  targetGroupThreadRootId?: string;
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
