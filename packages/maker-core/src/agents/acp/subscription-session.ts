@@ -344,7 +344,7 @@ export class AcpSubscriptionSession {
       const completion = this.client.request(
         'session/prompt',
         { sessionId: this.sessionId, prompt: typeof content === 'string' ? [{ type: 'text', text: content }] : content },
-        60 * 60_000,
+        { timeoutMs: null },
         () => { sent = true; lifecycle?.sent(); },
         outcome => {
           // The next frame in the same stdout chunk can already be background work.

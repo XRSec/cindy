@@ -1199,11 +1199,19 @@ describe('production Session event pipeline', () => {
     }
   });
 
+  // Unit: handleSessionEvent -> recordSessionAntigravityTurnUsage;
+  // Bug: Antigravity wrote untagged model keys (billed as actual-cost), ignored turn-start model capture,
+  // lacked generation deduplication and background/recovery/remote/zero-token guards;
+  // Minimal failing input: Antigravity turn start/done with mid-turn DB model change, duplicate generation, background/recovery/zero done.
   it('records Antigravity done token usage into daily model usage and message details', async () => {
     const h = harness();
     Object.defineProperty(h.session, 'agentKind', { value: 'antigravity' });
-    effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('agy-msg-1');
+    h.deps.readSessionModelForUsage
+      .mockResolvedValueOnce('gemini-4-carbon')
+      .mockResolvedValue('gemini-4-hydrogen');
+    effects.fn('consumeLastAssistantPersistId').mockReturnValue('agy-msg-1');
     try {
+      h.emit(event('status', { isRunning: true }, { source: 'antigravity' }));
       h.emit(event('done', {
         usage: {
           tokenUsage: 150,
@@ -1214,12 +1222,14 @@ describe('production Session event pipeline', () => {
           outputTokens: 50,
           cacheReadTokens: 20,
         },
-      }, { source: 'antigravity' }));
+      }, { source: 'antigravity', sessionTurnGeneration: 1 }));
       await microtasks();
       await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(1);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
         sessionId: 'task',
         agentKind: 'antigravity',
+        model: 'gemini-4-carbon#billing=subscription',
         inputTokensDelta: 80,
         outputTokensDelta: 50,
         cacheReadTokensDelta: 20,
@@ -1229,7 +1239,30 @@ describe('production Session event pipeline', () => {
         sessionId: 'task',
         clientId: 'agy-msg-1',
       }));
-      expect(effects.fn('rebroadcastTodaySpend')).toHaveBeenCalled();
+      expect(effects.fn('rebroadcastTodaySpend')).toHaveBeenCalledTimes(1);
+
+      // Duplicate generation, background, runtimeRecovery, and zero-token turns must NOT record.
+      h.emit(event('done', { usage: { tokenUsage: 150, inputTokens: 80, outputTokens: 50 } }, { source: 'antigravity', sessionTurnGeneration: 1 }));
+      h.emit(event('done', { usage: { tokenUsage: 99, inputTokens: 99 } }, { source: 'antigravity', turnScope: 'background', sessionTurnGeneration: 2 }));
+      h.emit(event('done', { usage: { tokenUsage: 99, inputTokens: 99 } }, { source: 'antigravity', runtimeRecovery: true, sessionTurnGeneration: 3 }));
+      h.emit(event('done', { usage: { tokenUsage: 0, contextTokens: 100, contextWindow: 1000, costUsd: 0 } }, { source: 'antigravity', sessionTurnGeneration: 4 }));
+      await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(1);
+
+      // Explicit done.data.usageModel overrides DB fallback on the next turn generation.
+      h.emit(event('done', {
+        usageModel: 'gemini-4-argon',
+        usage: { tokenUsage: 60, inputTokens: 40, outputTokens: 20 },
+      }, { source: 'antigravity', sessionTurnGeneration: 5 }));
+      await microtasks();
+      await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        agentKind: 'antigravity',
+        model: 'gemini-4-argon#billing=subscription',
+        inputTokensDelta: 40,
+        outputTokensDelta: 20,
+      }));
     } finally {
       await h.dispose();
     }

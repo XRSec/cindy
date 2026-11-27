@@ -190,7 +190,7 @@ function subscriptionQuote(
 
 function modelRow(
   day: string,
-  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp',
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'antigravity' | 'acp',
   model: string,
   money: RegionalMoney,
   tokens: {
@@ -1421,4 +1421,82 @@ it('keeps auxiliary sources across devices while counting their shared model onc
   expect(history.models).toEqual([expect.objectContaining({ agentKind: 'auxiliary', inputTokens: 35,
     estimatedMoney: null, money: expect.objectContaining({ amount: 0 }) })]);
   expect(history.modelDaily.map(row => row.source).sort()).toEqual(['title', 'voice-refinement']);
+});
+
+// Unit: readUsageHistoryWith + combineUsageDeviceRows + antigravitySubscriptionUsageModelKey;
+// Bug: antigravity lacked #billing=subscription classification, fell back to claude-code lookup,
+// and left legacy untagged rows split from #billing=subscription rows across models and days;
+// Minimal failing input: same-day & cross-day legacy + tagged antigravity rows alongside pricing refresh in flight.
+it('classifies tagged and legacy antigravity rows as subscription estimates without treating them as actual spend', async () => {
+  const { antigravitySubscriptionUsageModelKey } = await import('../usageHistory');
+  const taggedModel = antigravitySubscriptionUsageModelKey('gpt-5.5');
+  expect(taggedModel).toBe('gpt-5.5#billing=subscription');
+
+  const mergedDevices = combineUsageDeviceRows([
+    {
+      spendDays: [],
+      modelRows: [modelRow(TODAY, 'antigravity', taggedModel, actual(0), { inputTokens: 500_000, outputTokens: 250_000 })],
+      sessionRows: [],
+      tasks: [],
+    },
+    {
+      spendDays: [],
+      modelRows: [modelRow(TODAY, 'antigravity', 'gpt-5.5', actual(0), { inputTokens: 500_000, outputTokens: 250_000 })],
+      sessionRows: [],
+      tasks: [],
+    },
+  ]);
+  expect(mergedDevices.modelRows).toEqual([
+    expect.objectContaining({
+      agentKind: 'antigravity',
+      model: taggedModel,
+      inputTokens: 1_000_000,
+      outputTokens: 500_000,
+    }),
+  ]);
+
+  const history = await readUsageHistoryWith(makeDeps({
+    isModelPricingRefreshInFlight: () => true,
+    getModelUsageSince: async () => [
+      modelRow(TODAY, 'antigravity', taggedModel, actual(0), { inputTokens: 500_000, outputTokens: 250_000 }),
+      modelRow(TODAY, 'antigravity', 'gpt-5.5', actual(0), { inputTokens: 500_000, outputTokens: 250_000 }),
+      modelRow('2026-06-10', 'antigravity', 'gpt-5.5', actual(0), { inputTokens: 1_000_000, outputTokens: 500_000 }),
+      modelRow(TODAY, 'antigravity', 'claude-sonnet-5', actual(0), { inputTokens: 1_000_000, outputTokens: 100_000 }),
+    ],
+  }));
+
+  expect(history.totals.todayTokens).toBe(2_600_000);
+  expect(history.totals.last30Days.amount).toBe(0);
+  expect(history.totals.last30DaysEstimatedValue.amount).toBe(15);
+  expect(history.estimatesPending).toBe(false);
+  const gptModels = history.models.filter(m => m.agentKind === 'antigravity' && m.model === 'gpt-5.5');
+  expect(gptModels).toHaveLength(1);
+  expect(gptModels[0]).toMatchObject({
+    agentKind: 'antigravity',
+    model: 'gpt-5.5',
+    inputTokens: 2_000_000,
+    outputTokens: 1_000_000,
+    money: { amount: 0, kind: 'actual-cost' },
+    estimatedMoney: { amount: 12, kind: 'value-estimate' },
+  });
+  expect(history.models.find(m => m.model === 'claude-sonnet-5')).toMatchObject({
+    agentKind: 'antigravity',
+    money: { amount: 0, kind: 'actual-cost' },
+    estimatedMoney: { amount: 3, kind: 'value-estimate' },
+  });
+  const gptTodayDaily = history.modelDaily.filter(d => d.day === TODAY && d.agentKind === 'antigravity' && d.model === 'gpt-5.5');
+  expect(gptTodayDaily).toHaveLength(1);
+  expect(gptTodayDaily[0]).toMatchObject({
+    agentKind: 'antigravity',
+    tokens: 1_500_000,
+    inputTokens: 1_000_000,
+    outputTokens: 500_000,
+    apiMoney: { amount: 0 },
+    subscriptionEstimateMoney: { amount: 6, kind: 'value-estimate' },
+  });
+  expect(history.modelDaily.find(d => d.model === 'claude-sonnet-5')).toMatchObject({
+    agentKind: 'antigravity',
+    apiMoney: { amount: 0 },
+    subscriptionEstimateMoney: { amount: 3, kind: 'value-estimate' },
+  });
 });

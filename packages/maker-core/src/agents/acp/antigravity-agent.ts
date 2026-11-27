@@ -990,6 +990,7 @@ export class AntigravityAgent extends BaseAgent {
       controller: AbortController;
       epoch: number;
       wake?: CommandWake;
+      model?: string;
       cancelledByCaller: boolean;
       settled: boolean;
       pendingLegs: number;
@@ -1013,19 +1014,55 @@ export class AntigravityAgent extends BaseAgent {
       const u = record(result.usage);
       const nonNeg = (v: unknown): number | undefined =>
         typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
-      const inputTokens = nonNeg(u.inputTokens);
-      const baseOutputTokens = nonNeg(u.outputTokens);
+      const rawInput = nonNeg(u.inputTokens);
+      const baseOutput = nonNeg(u.outputTokens);
       const thoughtTokens = nonNeg(u.thoughtTokens);
-      const outputTokens = baseOutputTokens !== undefined
-        ? baseOutputTokens + (thoughtTokens ?? 0)
+      const rawCacheRead = nonNeg(u.cachedReadTokens) ?? nonNeg(u.cacheReadTokens);
+      const rawCacheCreate = nonNeg(u.cachedWriteTokens) ?? nonNeg(u.cacheCreateTokens);
+      const rawTotal = nonNeg(u.totalTokens);
+      if (
+        rawInput === undefined &&
+        baseOutput === undefined &&
+        thoughtTokens === undefined &&
+        rawCacheRead === undefined &&
+        rawCacheCreate === undefined &&
+        rawTotal === undefined
+      ) {
+        return {};
+      }
+      // `agy` PromptResponse.usage typically folds `thoughtTokens` into `outputTokens`
+      // already. Only add `thoughtTokens` when `totalTokens` proves they are disjoint
+      // (both when `inputTokens` excludes cache and when `inputTokens` includes cache).
+      const cached = (rawCacheRead ?? 0) + (rawCacheCreate ?? 0);
+      const thoughtSeparate =
+        baseOutput !== undefined &&
+        thoughtTokens !== undefined &&
+        thoughtTokens > 0 &&
+        rawTotal !== undefined &&
+        rawInput !== undefined &&
+        (
+          rawInput + baseOutput + thoughtTokens + cached === rawTotal ||
+          (cached > 0 && rawInput + baseOutput + thoughtTokens === rawTotal)
+        );
+      const outputTokens = baseOutput !== undefined
+        ? (thoughtSeparate ? baseOutput + thoughtTokens : baseOutput)
         : thoughtTokens;
-      const cacheReadTokens = nonNeg(u.cachedReadTokens) ?? nonNeg(u.cacheReadTokens);
-      const cacheCreateTokens = nonNeg(u.cachedWriteTokens) ?? nonNeg(u.cacheCreateTokens);
-      const totalTokens = nonNeg(u.totalTokens) ?? (
+      const cacheReadTokens = rawCacheRead ?? (rawInput !== undefined || outputTokens !== undefined ? 0 : undefined);
+      const cacheCreateTokens = rawCacheCreate ?? (rawInput !== undefined || outputTokens !== undefined ? 0 : undefined);
+      const normalizedCached = (cacheReadTokens ?? 0) + (cacheCreateTokens ?? 0);
+      const inputIncludesCache =
+        rawInput !== undefined &&
+        outputTokens !== undefined &&
+        normalizedCached > 0 &&
+        rawTotal !== undefined &&
+        rawTotal === rawInput + outputTokens;
+      const inputTokens = rawInput !== undefined
+        ? (inputIncludesCache ? Math.max(0, rawInput - normalizedCached) : rawInput)
+        : undefined;
+      const totalTokens =
         inputTokens !== undefined || outputTokens !== undefined || cacheReadTokens !== undefined || cacheCreateTokens !== undefined
           ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreateTokens ?? 0)
-          : undefined
-      );
+          : rawTotal;
       return { inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens, totalTokens };
     };
     const mergeUsageTotals = (a: TurnUsageTotals, b: TurnUsageTotals): TurnUsageTotals => ({
@@ -1063,6 +1100,13 @@ export class AntigravityAgent extends BaseAgent {
       };
       const claimTurn = () => {
         turnController = controller; active = true; activeTurn = turn; currentText = '';
+        turn.model = session.currentModel ?? lastModel ?? opts.model;
+        usage = {
+          tokenUsage: 0,
+          contextTokens: usage.contextTokens,
+          contextWindow: usage.contextWindow,
+          costUsd: usage.costUsd,
+        };
         cancelTurn = cancelled;
       };
       const cancelled = () => {
@@ -1139,17 +1183,34 @@ export class AntigravityAgent extends BaseAgent {
           return;
         }
         const mergedUsage = turn.accumulatedUsage;
-        if (mergedUsage.totalTokens !== undefined) usage = { ...usage, tokenUsage: mergedUsage.totalTokens };
-        if (mergedUsage.inputTokens !== undefined) usage = { ...usage, inputTokens: mergedUsage.inputTokens };
-        if (mergedUsage.outputTokens !== undefined) usage = { ...usage, outputTokens: mergedUsage.outputTokens };
-        if (mergedUsage.cacheReadTokens !== undefined) usage = { ...usage, cacheReadTokens: mergedUsage.cacheReadTokens };
-        if (mergedUsage.cacheCreateTokens !== undefined) usage = { ...usage, cacheCreateTokens: mergedUsage.cacheCreateTokens };
+        const hasTurnUsage =
+          mergedUsage.totalTokens !== undefined ||
+          mergedUsage.inputTokens !== undefined ||
+          mergedUsage.outputTokens !== undefined ||
+          mergedUsage.cacheReadTokens !== undefined ||
+          mergedUsage.cacheCreateTokens !== undefined;
+        const turnSnapshot: UsageSnapshot = {
+          tokenUsage: hasTurnUsage ? (mergedUsage.totalTokens ?? 0) : 0,
+          contextTokens: usage.contextTokens,
+          contextWindow: usage.contextWindow,
+          costUsd: usage.costUsd,
+          ...(hasTurnUsage
+            ? {
+                inputTokens: mergedUsage.inputTokens ?? 0,
+                outputTokens: mergedUsage.outputTokens ?? 0,
+                cacheReadTokens: mergedUsage.cacheReadTokens ?? 0,
+                cacheCreateTokens: mergedUsage.cacheCreateTokens ?? 0,
+              }
+            : {}),
+        };
+        usage = turnSnapshot;
         emit('done', {
           stopReason: cancelledOutcome ? 'cancelled' : result.stopReason,
           result: text,
           status: cancelledOutcome ? 'cancelled' : 'completed',
           ...(cancelledOutcome ? { cancelled: true } : {}),
-          usage,
+          ...(turn.model ? { usageModel: turn.model } : {}),
+          usage: turnSnapshot,
         });
         if (!terminalFailureOrCancel) {
           taskTracker.onTurnEnd(false);

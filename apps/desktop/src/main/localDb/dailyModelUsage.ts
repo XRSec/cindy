@@ -109,7 +109,7 @@ export async function getModelUsageSince(sinceDayKey: string): Promise<DailyMode
   );
   return [
     ...rows.map((row) => {
-      const isSubscriptionValue = row.model.endsWith('#billing=subscription');
+      const isSubscriptionValue = row.model.endsWith('#billing=subscription') || row.agentKind === 'antigravity';
       const isExplicitUnpricedSubscription =
         isSubscriptionValue && row.costAmount === 0 && Boolean(row.costIsApproximate);
       const legacy = legacyUsdMoney(row.costUsd);

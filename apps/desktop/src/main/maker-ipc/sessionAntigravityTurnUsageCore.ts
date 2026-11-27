@@ -2,7 +2,8 @@ import type { AgentEvent, Session, UsageSnapshot } from '@cindy/maker-core';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import type { RegionalMoney } from '../../shared/regionalMoney.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricingCore.js';
-import { getSubscriptionValuePriceFor } from '../usage/usageModelKeys.js';
+import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
+import { antigravitySubscriptionUsageModelKey, getSubscriptionValuePriceFor } from '../usage/usageModelKeys.js';
 import { computePriceQuoteTurnMoney, normalizeModelIdForPricing } from '../usage/turnCostCalculator.js';
 import {
   rebroadcastTodaySpend,
@@ -13,6 +14,7 @@ import {
 } from './turnUsagePorts.js';
 
 const ANTIGRAVITY_PROVIDER_ID = 'google-antigravity-subscription';
+const lastRecordedGeneration = new WeakMap<Session, number>();
 
 export interface RecordSessionAntigravityTurnUsageDeps {
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
@@ -35,7 +37,19 @@ export function recordSessionAntigravityTurnUsage(
   turnAssistantPersistId: string | undefined,
 ): void {
   if (event.type !== 'done' || event.source !== 'antigravity') return;
-  const raw = (event.data as { usage?: UsageSnapshot } | undefined)?.usage;
+  if (
+    event.turnScope === 'background' ||
+    event.runtimeRecovery ||
+    session.remoteHostId ||
+    session.agentDeviceId
+  ) {
+    return;
+  }
+  const pendingModelPromise = deps.turnModelPromiseBySession.get(session.id);
+  deps.turnModelPromiseBySession.delete(session.id);
+
+  const data = event.data as { usage?: UsageSnapshot; usageModel?: unknown } | undefined;
+  const raw = data?.usage;
   if (!raw || typeof raw !== 'object') return;
 
   const inputTokens = nonNegInt(raw.inputTokens);
@@ -48,12 +62,21 @@ export function recordSessionAntigravityTurnUsage(
   const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheCreateTokens;
   if (totalTokens <= 0) return;
 
+  const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
+  if (generation <= (lastRecordedGeneration.get(session) ?? -1)) return;
+  lastRecordedGeneration.set(session, generation);
+
+  if (!mayRecordTurnUsage()) return;
+
+  const explicitUsageModel =
+    typeof data?.usageModel === 'string' && data.usageModel.trim() ? data.usageModel.trim() : '';
   const recordedAt = Date.now();
-  const modelPromise =
-    deps.turnModelPromiseBySession.get(session.id) ?? deps.readSessionModelForUsage(session.id);
-  deps.turnModelPromiseBySession.delete(session.id);
+  const modelPromise = explicitUsageModel
+    ? Promise.resolve(explicitUsageModel)
+    : (pendingModelPromise ?? deps.readSessionModelForUsage(session.id));
 
   void modelPromise.catch(() => session.model).then(async (resolvedModel) => {
+    if (!mayRecordTurnUsage()) return;
     const turnModel = resolvedModel || session.model || '';
     const normalizedModel = normalizeModelIdForPricing(turnModel);
     const pricing = getReferenceModelPricing();
@@ -73,7 +96,7 @@ export function recordSessionAntigravityTurnUsage(
     await Promise.resolve(recordModelTurnUsage({
       sessionId: session.id,
       agentKind: 'antigravity',
-      model: normalizedModel || 'antigravity',
+      model: antigravitySubscriptionUsageModelKey(normalizedModel || 'antigravity'),
       recordedAt,
       attribution: { billingSource: 'subscription', provider: ANTIGRAVITY_PROVIDER_ID },
       money,
@@ -81,8 +104,11 @@ export function recordSessionAntigravityTurnUsage(
       outputTokensDelta: outputTokens,
       cacheReadTokensDelta: cacheReadTokens,
       cacheCreateTokensDelta: cacheCreateTokens,
-    })).finally(() => rebroadcastTodaySpend());
+    })).finally(() => {
+      if (mayRecordTurnUsage()) void rebroadcastTodaySpend();
+    });
 
+    if (!mayRecordTurnUsage()) return;
     void Promise.resolve(recordSessionTurnTokens(session.id, totalTokens)).catch(() => {});
 
     if (computed && computed.amount > 0) {

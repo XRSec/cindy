@@ -799,4 +799,39 @@ describe('incremental task metadata delta sync', () => {
     expect(retainedGen4.tasks).toEqual([]);
     expect(retainedGen4.tasksDelta).toEqual({ removedTaskIds: [] });
   });
+
+  // Unit: readUsageDeviceRows -> decodeUsageDeviceRowsResponse -> sanitizeUsageDeviceRows;
+  // Bug: usageDeviceRows.isAgentKind omitted 'antigravity', dropping all peer-device antigravity usage rows on sync and cache load;
+  // Minimal failing input: peer modelRows payload containing agentKind='antigravity'.
+  it('preserves antigravity model usage rows across device sync and cache sanitization', async () => {
+    const agyRow = {
+      day: '2026-11-24',
+      agentKind: 'antigravity',
+      model: 'gemini-4-hydrogen#billing=subscription',
+      money: { amount: 0, currency: 'USD' as const, approximate: true, kind: 'value-estimate' as const, estimateReasons: ['subscription-value' as const] },
+      inputTokens: 400,
+      outputTokens: 100,
+      cacheReadTokens: 2000,
+      cacheCreateTokens: 0,
+    };
+    const decoded = await decodeUsageDeviceRowsResponse(
+      await readUsageDeviceRows(
+        {
+          getAllSpendDays: async () => [],
+          getModelUsageSince: async () => [agyRow],
+          getSessionUsageSince: async () => ({ rows: [], tasks: [] }),
+          remoteVisibleTaskIds: async (ids) => new Set(ids),
+          todayKey: () => '2026-11-24',
+        },
+        { sinceDay: null },
+      ),
+    );
+    expect(decoded).toMatchObject({
+      kind: 'rows',
+      rows: {
+        modelRows: [expect.objectContaining({ agentKind: 'antigravity', model: 'gemini-4-hydrogen#billing=subscription', inputTokens: 400, cacheReadTokens: 2000 })],
+      },
+    });
+    expect(sanitizeUsageDeviceRows({ spendDays: [], modelRows: [agyRow] })?.modelRows).toHaveLength(1);
+  });
 });

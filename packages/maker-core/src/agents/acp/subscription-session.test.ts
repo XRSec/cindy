@@ -1017,6 +1017,70 @@ describe('AntigravityAgent native Cindy contract', () => {
     }
   });
 
+  // Unit: AcpSubscriptionSession.dispatchPrompt + AcpClient.request;
+  // Bug: dispatchPrompt hardcoded a 60-minute wall-clock timeout (60 * 60_000), killing active >60m turns with AcpError(-32002);
+  // Minimal failing input: long-running session/prompt active beyond 60 * 60_000 ms (and idleTimeoutMs with maxTimeoutMs=null past 5 min).
+  it('keeps long-running Antigravity session/prompt turns alive past 60 minutes without -32002 timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = setup(false, true);
+      await h.session.initialize();
+      await h.session.authenticate();
+      const sid = await h.session.open();
+
+      const { completion } = await h.session.dispatchPrompt('long swarm turn');
+      const promptReq = h.sent.find(r => r.method === 'session/prompt');
+      expect(typeof promptReq?.id).toBe('number');
+      let settled = false;
+      void completion.then(() => { settled = true; }, () => { settled = true; });
+
+      for (let i = 0; i < 9; i++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        h.inbound({
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '.' } } },
+        });
+      }
+      // Also survive a >60 min quiet window (e.g. pending permission approval) without -32002.
+      await vi.advanceTimersByTimeAsync(75 * 60_000);
+      expect(settled).toBe(false);
+
+      h.inbound({ id: promptReq!.id, result: { stopReason: 'end_turn' } });
+      await expect(completion).resolves.toEqual({ stopReason: 'end_turn' });
+
+      // An unbounded prompt must still fail immediately with -32001 when the transport disconnects.
+      const { completion: interrupted } = await h.session.dispatchPrompt('disconnect mid-turn');
+      const interruptedAssertion = expect(interrupted).rejects.toThrow('ACP 请求失败 (-32001)');
+      h.disconnect();
+      await interruptedAssertion;
+
+      // AcpClient with { idleTimeoutMs, maxTimeoutMs: null } survives past the 5-minute default cap when lines keep arriving.
+      const received = new Set<(line: string) => void>();
+      const transport: AcpTransport = {
+        write: () => {},
+        onLine: fn => { received.add(fn); return () => { received.delete(fn); }; },
+        onClose: () => () => {},
+        close: async () => {},
+      };
+      const client = new AcpClient(transport);
+      const keepAliveReq = client.request('session/load', { sessionId: 's-long' }, { idleTimeoutMs: 60_000, maxTimeoutMs: null });
+      for (let i = 0; i < 10; i++) {
+        await vi.advanceTimersByTimeAsync(40_000);
+        for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {} }));
+      }
+      for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { keptAlive: true } }));
+      await expect(keepAliveReq).resolves.toEqual({ keptAlive: true });
+
+      const idleExpiredReq = client.request('session/load', { sessionId: 's-idle' }, { idleTimeoutMs: 100, maxTimeoutMs: null });
+      const idleExpiredAssertion = expect(idleExpiredReq).rejects.toThrow('ACP 请求失败 (-32002)');
+      await vi.advanceTimersByTimeAsync(110);
+      await idleExpiredAssertion;
+      await client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('surfaces agy.security.warning and interaction_* metadata on permission requests and fails on empty refusal', async () => {
     const h = setup(false, true);
     await h.session.close();
@@ -2193,6 +2257,135 @@ describe('AntigravityAgent native Cindy contract', () => {
     } finally {
       await handle.close();
       vi.useRealTimers();
+    }
+  });
+
+  // Unit: AntigravityAgent.startSession + send -> done.data.usage;
+  // Bug: parseResultUsage unconditionally added thoughtTokens onto outputTokens, did not normalize input-includes-cache,
+  // and carried over previous-turn tokenUsage/inputTokens/cacheReadTokens when a later turn omitted usage or fields;
+  // Minimal failing input: real agy PromptResponse.usage with thoughtTokens + input-includes-cache + follow-up turn without usage/cachedReadTokens.
+  it('normalizes Antigravity turn usage without double-counting or carrying over prior-turn counters', async () => {
+    const received = new Set<(line: string) => void>();
+    const notify = (update: Record<string, unknown>) => {
+      for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-usage', update } }));
+    };
+    const reply = (id: number, result?: Record<string, unknown>) => {
+      for (const fn of received) fn(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    };
+    let promptCount = 0;
+    const transport: AcpTransport = {
+      onLine: fn => { received.add(fn); return () => { received.delete(fn); }; },
+      onClose: () => () => {},
+      close: async () => {},
+      write(line) {
+        const req = JSON.parse(line) as { id?: number; method: string };
+        if (req.id === undefined) return;
+        if (req.method === 'initialize') {
+          queueMicrotask(() => reply(req.id!, {
+            protocolVersion: 1,
+            agentInfo: { name: 'Antigravity ACP Server', version: '1.5.16' },
+            agentCapabilities: { loadSession: true, promptCapabilities: {} },
+            authMethods: [{ id: 'oauth-personal' }],
+          }));
+          return;
+        }
+        if (req.method === 'authenticate') { queueMicrotask(() => reply(req.id!, {})); return; }
+        if (req.method === 'session/new') {
+          queueMicrotask(() => reply(req.id!, {
+            sessionId: 'sess-usage',
+            configOptions: [{ id: 'model', category: 'model', currentValue: 'gemini-4-hydrogen', options: [{ value: 'gemini-4-hydrogen', name: 'Hydrogen' }] }],
+            _meta: { antigravity: { tier: { id: 'g1-pro-tier', name: 'Google AI Pro' } } },
+          }));
+          return;
+        }
+        if (req.method === 'session/prompt') {
+          promptCount += 1;
+          const turn = promptCount;
+          queueMicrotask(() => {
+            if (turn === 1) {
+              notify({ sessionUpdate: 'usage_update', used: 12000, size: 1000000 });
+              // Real agy payload: outputTokens already includes thoughtTokens (2161 + 15 + 9459 === 11635).
+              reply(req.id!, {
+                stopReason: 'end_turn',
+                usage: { inputTokens: 2161, outputTokens: 15, cachedReadTokens: 9459, cachedWriteTokens: 0, thoughtTokens: 12, totalTokens: 11635 },
+              });
+            } else if (turn === 2) {
+              // Input-includes-cache form (11620 + 15 === 11635) should subtract cached tokens.
+              reply(req.id!, {
+                stopReason: 'end_turn',
+                usage: { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, totalTokens: 11635 },
+              });
+            } else if (turn === 3) {
+              // Turn with no usage report must emit zeroed turn tokens, never carry over turn 2.
+              reply(req.id!, { stopReason: 'end_turn' });
+            } else if (turn === 4) {
+              // Turn omitting cachedReadTokens must zero cacheReadTokens instead of keeping 9459.
+              reply(req.id!, {
+                stopReason: 'end_turn',
+                usage: { inputTokens: 100, outputTokens: 20 },
+              });
+            } else {
+              // Combined input-includes-cache + disjoint thoughtTokens must both normalize cleanly.
+              reply(req.id!, {
+                stopReason: 'end_turn',
+                usage: { inputTokens: 11620, outputTokens: 15, thoughtTokens: 12, cachedReadTokens: 9459, totalTokens: 11647 },
+              });
+            }
+          });
+          return;
+        }
+        queueMicrotask(() => reply(req.id!, {}));
+      },
+    };
+
+    const agent = new AntigravityAgent({
+      binaryPath: '/official/agy',
+      runtimeConfig: {},
+      logger: createConsoleLogger('test'),
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+    }, {
+      connect: async () => ({ transport, assertSubscriptionOnly: async () => {}, assertGenerationAllowed: async () => {} }),
+      assertGenerationAllowed: async () => {},
+      modelsChanged: vi.fn(),
+    });
+
+    const handle = await agent.startSession({ model: 'gemini-4-hydrogen', providerId: 'google-antigravity-subscription', workingDir: '/workspace' });
+    const events = handle.events()[Symbol.asyncIterator]();
+    const nextDone = async () => {
+      while (true) {
+        const next = await events.next();
+        if (next.done) throw new Error('stream ended unexpectedly');
+        if (next.value.type === 'done') return next.value.data as Record<string, unknown>;
+      }
+    };
+    try {
+      await handle.send({ type: 'user', content: 'turn 1' });
+      expect(await nextDone()).toMatchObject({
+        usageModel: 'gemini-4-hydrogen',
+        usage: { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreateTokens: 0, tokenUsage: 11635, contextTokens: 12000, contextWindow: 1000000 },
+      });
+
+      await handle.send({ type: 'user', content: 'turn 2' });
+      expect(await nextDone()).toMatchObject({
+        usageModel: 'gemini-4-hydrogen',
+        usage: { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreateTokens: 0, tokenUsage: 11635, contextTokens: 12000, contextWindow: 1000000 },
+      });
+
+      await handle.send({ type: 'user', content: 'turn 3' });
+      const turn3 = await nextDone();
+      expect(turn3.usage).toEqual({ tokenUsage: 0, contextTokens: 12000, contextWindow: 1000000, costUsd: 0 });
+
+      await handle.send({ type: 'user', content: 'turn 4' });
+      expect(await nextDone()).toMatchObject({
+        usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheCreateTokens: 0, tokenUsage: 120, contextTokens: 12000, contextWindow: 1000000 },
+      });
+
+      await handle.send({ type: 'user', content: 'turn 5' });
+      expect(await nextDone()).toMatchObject({
+        usage: { inputTokens: 2161, outputTokens: 27, cacheReadTokens: 9459, cacheCreateTokens: 0, tokenUsage: 11647, contextTokens: 12000, contextWindow: 1000000 },
+      });
+    } finally {
+      await handle.close();
     }
   });
 

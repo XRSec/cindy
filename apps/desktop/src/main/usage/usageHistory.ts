@@ -51,11 +51,13 @@ import {
 } from './peerUsageSync';
 import type { UsageDeviceRows } from './usageDeviceRows';
 import {
+  antigravitySubscriptionUsageModelKey,
   displayModelName,
   getSubscriptionValuePriceFor,
   isSubscriptionUsageModel,
 } from './usageModelKeys.js';
 export {
+  antigravitySubscriptionUsageModelKey,
   claudeSubscriptionUsageModelKey,
   codexApiUsageModelKey,
   codexSubscriptionUsageModelKey,
@@ -229,6 +231,26 @@ export function usageTaskKey(deviceId: string, sessionId: string): string {
  * 保持与单机库一致的「每键一行」形状 —— 下游 modelDaily 与柱图按行取值, 不能出现重复键。
  * 日账按天拼接各设备的多币种金额, 折叠仍由聚合链路按账本币种完成。
  */
+function canonicalUsageRowModel(agentKind: string, model: string): string {
+  return agentKind === 'antigravity' ? antigravitySubscriptionUsageModelKey(model) : model;
+}
+
+function mergeDailyModelRowInto(
+  target: DailyModelUsageRow,
+  source: DailyModelUsageRow,
+  currency: MoneyCurrency,
+): void {
+  target.money =
+    addCompatibleRegionalMoney([target.money, source.money], currency) ?? target.money;
+  if (source.requestCount !== undefined) {
+    target.requestCount = (target.requestCount ?? 0) + source.requestCount;
+  }
+  target.inputTokens += source.inputTokens;
+  target.outputTokens += source.outputTokens;
+  target.cacheReadTokens += source.cacheReadTokens;
+  target.cacheCreateTokens += source.cacheCreateTokens;
+}
+
 export function combineUsageDeviceRows(sources: readonly UsageDeviceRows[]): UsageDeviceRows {
   const spendByDay = new Map<string, RegionalMoney[]>();
   const modelByKey = new Map<string, DailyModelUsageRow>();
@@ -239,19 +261,14 @@ export function combineUsageDeviceRows(sources: readonly UsageDeviceRows[]): Usa
       spendByDay.set(row.day, monies);
     }
     for (const row of source.modelRows) {
-      const key = [row.day, row.agentKind, row.model, row.money.currency, row.money.kind, row.source ?? '', row.providerId ?? ''].join('\u0000');
+      const canonicalModel = canonicalUsageRowModel(row.agentKind, row.model);
+      const key = [row.day, row.agentKind, canonicalModel, row.money.currency, row.money.kind, row.source ?? '', row.providerId ?? ''].join('\u0000');
       const existing = modelByKey.get(key);
       if (!existing) {
-        modelByKey.set(key, { ...row });
+        modelByKey.set(key, { ...row, model: canonicalModel });
         continue;
       }
-      existing.money =
-        addCompatibleRegionalMoney([existing.money, row.money], row.money.currency) ?? existing.money;
-      if (row.requestCount !== undefined) existing.requestCount = (existing.requestCount ?? 0) + row.requestCount;
-      existing.inputTokens += row.inputTokens;
-      existing.outputTokens += row.outputTokens;
-      existing.cacheReadTokens += row.cacheReadTokens;
-      existing.cacheCreateTokens += row.cacheCreateTokens;
+      mergeDailyModelRowInto(existing, row, row.money.currency);
     }
   }
   return {
@@ -665,9 +682,11 @@ export async function readUsageHistoryWith(
     if (heatmapCutoff && row.day < heatmapCutoff && modelCutoff && row.day < modelCutoff) continue;
     for (const money of row.monies) if (money.amount > 0) available.add(money.currency);
   }
+  const isSubscriptionRow = (row: { agentKind: string; model: string }): boolean =>
+    isSubscriptionUsageModel(row.model) || row.agentKind === 'antigravity';
   const pricedModels = rawModels.map(row => {
     let money = row.money;
-    if (row.agentKind !== 'acp' && (!modelCutoff || row.day >= modelCutoff) && isSubscriptionUsageModel(row.model) && money.kind !== 'value-estimate' && money.amount === 0) {
+    if (row.agentKind !== 'acp' && (!modelCutoff || row.day >= modelCutoff) && isSubscriptionRow(row) && money.kind !== 'value-estimate' && money.amount === 0) {
       const quote = getSubscriptionValuePriceFor(usageAgentKind(row.agentKind), displayModelName(row.model), pricing, row.day, priceOverrides);
       money = computePriceQuoteTurnMoney(row, quote) ?? money;
     }
@@ -712,10 +731,25 @@ export async function readUsageHistoryWith(
     allDays.map((row) => [row.day, row.money.amount]),
   );
 
-  const allModelRows = pricedModels.map((row) => ({
-    ...row,
-    money: keepCompatibleMoney(row.money),
-  }));
+  const allModelRows: DailyModelUsageRow[] = [];
+  const antigravityRowByKey = new Map<string, DailyModelUsageRow>();
+  for (const priced of pricedModels) {
+    const row: DailyModelUsageRow = { ...priced, money: keepCompatibleMoney(priced.money) };
+    if (row.agentKind !== 'antigravity') {
+      allModelRows.push(row);
+      continue;
+    }
+    const canonicalModel = canonicalUsageRowModel(row.agentKind, row.model);
+    const key = [row.day, canonicalModel, row.money.currency, row.money.kind, row.source ?? '', row.providerId ?? ''].join('\u0000');
+    const existing = antigravityRowByKey.get(key);
+    if (!existing) {
+      const merged: DailyModelUsageRow = { ...row, model: canonicalModel };
+      antigravityRowByKey.set(key, merged);
+      allModelRows.push(merged);
+      continue;
+    }
+    mergeDailyModelRowInto(existing, row, ledgerCurrency);
+  }
   const modelRows = modelCutoff === null
     ? allModelRows
     : allModelRows.filter((r) => r.day >= modelCutoff);
@@ -749,10 +783,10 @@ export async function readUsageHistoryWith(
   // 避免历史重合并按 model-day 逐行 stat 覆盖文件。
   const hasMissingPendingSubscriptionPrice = modelRows.some((r) =>
     r.agentKind !== 'acp' &&
-    isSubscriptionUsageModel(r.model) &&
+    isSubscriptionRow(r) &&
     r.money.kind !== 'value-estimate' &&
     !getSubscriptionValuePriceFor(
-      r.agentKind === 'codex' ? 'codex' : r.agentKind === 'pi' ? 'pi' : 'claude-code',
+      usageAgentKind(r.agentKind),
       displayModelName(r.model),
       pricing,
       r.day,
@@ -775,9 +809,9 @@ export async function readUsageHistoryWith(
   for (const row of modelRows) {
     const agentKind = usageAgentKind(row.agentKind);
     // claude 订阅行同样带 #billing= 后缀, 展示名统一剥后缀; key 保留原始 model
-    // (api / subscription 两个计费维度分行聚合)。
+    // (api / subscription 两个计费维度分行聚合; antigravity 统一归并到订阅 canonical key)。
     const model = agentKind === 'acp' ? row.model : displayModelName(row.model);
-    const key = `${agentKind}\u0000${row.model}`;
+    const key = `${agentKind}\u0000${canonicalUsageRowModel(agentKind, row.model)}`;
     let agg = byKey.get(key);
     if (!agg) {
       agg = {
@@ -802,7 +836,7 @@ export async function readUsageHistoryWith(
     agg.outputTokens += row.outputTokens;
     agg.cacheReadTokens += row.cacheReadTokens;
     agg.cacheCreateTokens += row.cacheCreateTokens;
-    if (isSubscriptionUsageModel(row.model)) {
+    if (isSubscriptionRow(row)) {
       const estimate = row.money.kind === 'value-estimate' ? row.money : null;
       if (estimate?.amount) {
         const estimates = subscriptionEstimatesByKey.get(key) ?? [];
@@ -827,7 +861,7 @@ export async function readUsageHistoryWith(
     const agentKind = usageAgentKind(row.agentKind);
     const model = agentKind === 'acp' ? row.model : displayModelName(row.model);
     const apiMoney = row.money.kind === 'actual-cost' ? row.money : zeroActual();
-    const subscriptionEstimateMoney = isSubscriptionUsageModel(row.model) && row.money.kind === 'value-estimate'
+    const subscriptionEstimateMoney = isSubscriptionRow(row) && row.money.kind === 'value-estimate'
       ? row.money : zeroEstimate();
     const money = apiMoney.amount > 0 ? apiMoney : subscriptionEstimateMoney;
     return {

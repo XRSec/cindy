@@ -20,9 +20,9 @@ export class AcpError extends Error {
   }
 }
 export type AcpRequestTimeout = number | {
-  timeoutMs?: number;
+  timeoutMs?: number | null;
   idleTimeoutMs?: number;
-  maxTimeoutMs?: number;
+  maxTimeoutMs?: number | null;
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -34,7 +34,7 @@ export class AcpClient {
   private pending = new Map<number, {
     resolve: (v: AcpRecord) => void;
     reject: (e: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
+    timer?: ReturnType<typeof setTimeout>;
     idleTimer?: ReturnType<typeof setTimeout>;
     resetIdle?: () => void;
     onResponse?: (response: AcpResponse) => void;
@@ -57,10 +57,12 @@ export class AcpClient {
     const id = ++this.nextId;
     const opts = typeof timeout === 'number' ? { timeoutMs: timeout } : timeout;
     const idleMs = opts.idleTimeoutMs;
-    const hardMs = idleMs !== undefined ? (opts.maxTimeoutMs ?? DEFAULT_IDLE_MAX_TIMEOUT_MS) : (opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+    const hardMs = idleMs !== undefined
+      ? (opts.maxTimeoutMs === undefined ? DEFAULT_IDLE_MAX_TIMEOUT_MS : opts.maxTimeoutMs)
+      : (opts.timeoutMs === undefined ? DEFAULT_REQUEST_TIMEOUT_MS : opts.timeoutMs);
     return new Promise((resolve, reject) => {
-      const clearTimers = (entry: { timer: ReturnType<typeof setTimeout>; idleTimer?: ReturnType<typeof setTimeout> }) => {
-        clearTimeout(entry.timer);
+      const clearTimers = (entry: { timer?: ReturnType<typeof setTimeout>; idleTimer?: ReturnType<typeof setTimeout> }) => {
+        if (entry.timer) clearTimeout(entry.timer);
         if (entry.idleTimer) clearTimeout(entry.idleTimer);
       };
       const failTimeout = () => {
@@ -70,11 +72,12 @@ export class AcpClient {
         this.pending.delete(id);
         reject(new AcpError(-32002));
       };
-      const timer = setTimeout(failTimeout, hardMs);
+      const timer = hardMs !== null ? setTimeout(failTimeout, hardMs) : undefined;
+      timer?.unref?.();
       const entry: {
         resolve: (v: AcpRecord) => void;
         reject: (e: Error) => void;
-        timer: ReturnType<typeof setTimeout>;
+        timer?: ReturnType<typeof setTimeout>;
         idleTimer?: ReturnType<typeof setTimeout>;
         resetIdle?: () => void;
         onResponse?: (response: AcpResponse) => void;
@@ -83,6 +86,7 @@ export class AcpClient {
         entry.resetIdle = () => {
           if (entry.idleTimer) clearTimeout(entry.idleTimer);
           entry.idleTimer = setTimeout(failTimeout, idleMs);
+          entry.idleTimer.unref?.();
         };
         entry.resetIdle();
       }
@@ -120,7 +124,7 @@ export class AcpClient {
     }
     if (typeof msg.id !== 'number') return;
     const pending = this.pending.get(msg.id); if (!pending) return;
-    clearTimeout(pending.timer); if (pending.idleTimer) clearTimeout(pending.idleTimer); this.pending.delete(msg.id);
+    if (pending.timer) clearTimeout(pending.timer); if (pending.idleTimer) clearTimeout(pending.idleTimer); this.pending.delete(msg.id);
     if (msg.error) {
       const error = record(msg.error);
       const quota = typeof error.message === 'string' && /quota|resource.exhausted|rate.limit/i.test(error.message);
@@ -137,7 +141,7 @@ export class AcpClient {
   private ended(notify = true): void {
     if (this.closed) return;
     this.closed = true; this.cancelPermissions();
-    for (const p of this.pending.values()) { clearTimeout(p.timer); if (p.idleTimer) clearTimeout(p.idleTimer); p.reject(new AcpError(-32001)); }
+    for (const p of this.pending.values()) { if (p.timer) clearTimeout(p.timer); if (p.idleTimer) clearTimeout(p.idleTimer); p.reject(new AcpError(-32001)); }
     this.pending.clear();
     if (notify) this.onClose?.();
   }

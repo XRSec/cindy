@@ -187,3 +187,42 @@ it('reads today and history when a window catches up with an earlier stamped pus
     view.unmount();
   } finally { generation.mockRestore(); setDataOwnerGeneration(null); }
 });
+
+// Renderer unit: useUsageHistory localStorage snapshot hydration (readSnapshot);
+// Bug: isAgentKind omitted 'antigravity', silently dropping cached antigravity modelDaily/models on mount;
+// Minimal failing input: persisted homeUsageDashboard.lastPayload.v3 snapshot containing agentKind='antigravity'.
+it('preserves antigravity model rows when hydrating the localStorage snapshot', () => {
+  localStorage.setItem('homeUsageDashboard.lastPayload.v3.antigravity-snapshot', JSON.stringify({
+    ...payload,
+    modelDaily: [{
+      day: '2026-09-26',
+      agentKind: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      money,
+      apiMoney: money,
+      subscriptionEstimateMoney: money,
+      tokens: 1200,
+      inputTokens: 1000,
+      outputTokens: 200,
+    }],
+    models: [{
+      agentKind: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      money,
+      estimatedMoney: null,
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+    }],
+  }));
+  getHistory.mockImplementationOnce(() => new Promise(() => {}));
+  const view = renderHook(() => useUsageHistory({ userId: 'antigravity-snapshot' }));
+  expect(view.result.current.history?.models).toEqual([
+    expect.objectContaining({ agentKind: 'antigravity', model: 'gemini-4-hydrogen', inputTokens: 1000, outputTokens: 200 }),
+  ]);
+  expect(view.result.current.history?.modelDaily).toEqual([
+    expect.objectContaining({ agentKind: 'antigravity', model: 'gemini-4-hydrogen', tokens: 1200 }),
+  ]);
+  view.unmount();
+});

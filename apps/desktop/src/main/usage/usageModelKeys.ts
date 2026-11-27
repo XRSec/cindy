@@ -43,6 +43,11 @@ export function piSubscriptionUsageModelKey(model: string): string {
   return `${displayModelName(model)}#billing=subscription`;
 }
 
+/** Antigravity 个人订阅轮与其它订阅 agent 共用 billing 后缀，但保留独立 agentKind。 */
+export function antigravitySubscriptionUsageModelKey(model: string): string {
+  return `${displayModelName(model)}#billing=subscription`;
+}
+
 /**
  * 订阅行的估算价选取,按 agent 分流:
  *   - codex → 订阅直连(chatgpt/ / xai/)registry 参考价 → OpenAI registry 参考价

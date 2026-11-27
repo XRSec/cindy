@@ -215,7 +215,7 @@ function finiteNumber(value: unknown, fallback = 0): number {
 
 function isAgentKind(value: unknown): value is UsageHistoryModel['agentKind'] {
   return value === 'claude-code' || value === 'codex' || value === 'pi' ||
-    value === 'acp' || value === 'media' || value === 'auxiliary';
+    value === 'antigravity' || value === 'acp' || value === 'media' || value === 'auxiliary';
 }
 
 function parseDevices(value: unknown): UsageHistoryDevice[] | undefined {
