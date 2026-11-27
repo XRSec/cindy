@@ -11405,7 +11405,10 @@
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} tokens",
       "noProgress": "Ainda sem detalhes de progresso",
-      "locateInChat": "Localizar na conversa"
+      "locateInChat": "Localizar na conversa",
+      "waitingWake": "Em espera",
+      "nestedTasks": "Subtarefas",
+      "parentTask": "Tarefa principal: {{title}}"
     },
     "resourceUsage": {
       "sections": {

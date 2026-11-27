@@ -7353,16 +7353,37 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { ok: false, reason: 'forbidden' } as const;
       }
       try {
+        const { dataOwnerId } = getActiveAppSession();
         const active = maker.listActiveSessions().find((x) => x.id === sessionId);
         const live = active && !active.remoteHostId ? maker.getSession(sessionId) : undefined;
-        const agPaths =
+        let agPaths =
           active && !active.remoteHostId && active.agentKind === 'antigravity'
             ? resolveAntigravitySessionPaths(
                 app.getPath('userData'),
-                getActiveAppSession().dataOwnerId,
+                dataOwnerId,
                 active.sdkSessionId ?? null,
               )
             : null;
+        if (!active && !agPaths) {
+          const db = getDbClient().drizzle;
+          const rows = await db
+            .select({
+              agentKind: sessions.agentKind,
+              sdkSessionId: sessions.sdkSessionId,
+              remoteHostId: sessions.remoteHostId,
+            })
+            .from(sessions)
+            .where(eq(sessions.id, sessionId))
+            .limit(1);
+          const row = rows[0];
+          if (row && !row.remoteHostId && row.agentKind === 'antigravity' && row.sdkSessionId) {
+            agPaths = resolveAntigravitySessionPaths(
+              app.getPath('userData'),
+              dataOwnerId,
+              row.sdkSessionId,
+            );
+          }
+        }
         return await readSessionBackgroundTaskOutputTail(
           live,
           taskId,

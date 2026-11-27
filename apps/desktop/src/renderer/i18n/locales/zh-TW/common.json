@@ -11277,7 +11277,10 @@
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
       "noProgress": "暫無進度詳情",
-      "locateInChat": "在對話中定位"
+      "locateInChat": "在對話中定位",
+      "waitingWake": "待命",
+      "nestedTasks": "子任務",
+      "parentTask": "上層任務：{{title}}"
     },
     "resourceUsage": {
       "sections": {

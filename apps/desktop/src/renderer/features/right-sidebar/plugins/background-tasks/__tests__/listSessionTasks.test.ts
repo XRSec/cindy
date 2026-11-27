@@ -12,7 +12,11 @@ import { buildSubagentRunStatusIndex } from '@cindy/maker-shared/agent-task';
 import type { Message } from '@/lib/ccAgent.types';
 import type { AgentTaskUpdate } from '@/lib/makerChatStore';
 
-import { listSessionTasks, sortRunningTasksForPane } from '../listSessionTasks';
+import {
+  buildSessionTaskTreeSections,
+  listSessionTasks,
+  sortRunningTasksForPane,
+} from '../listSessionTasks';
 import { hasAntigravityBrainSignal } from '../useAntigravitySessionSubagents';
 
 // ---------------------------------------------------------------------------
@@ -1035,5 +1039,137 @@ describe('listSessionTasks Antigravity 支持', () => {
         new Map(),
       ),
     ).toBe(true);
+  });
+
+  it('builds 1-layer and 2-layer+ parent-child trees across Claude sidechains, Antigravity nested subagents, child commands, and /swarm thread groups', () => {
+    // 1) Claude 2-layer sidechain (`parentToolUseId`)
+    const parentUpdate = makeUpdate({
+      taskId: 'cc-parent',
+      parentToolUseId: 'toolu-parent',
+      title: 'Lead Researcher',
+      status: 'running',
+    });
+    const childUpdate = makeUpdate({
+      taskId: 'cc-child',
+      parentToolUseId: 'toolu-child',
+      title: 'Nested Verifier',
+      status: 'completed',
+    });
+    const ccChildMsg = {
+      ...toolUse('c-cc-child', 'toolu-child', 'Task', { description: 'Nested Verifier' }),
+      parentToolUseId: 'toolu-parent',
+    } as Message;
+
+    const ccLists = listSessionTasks({
+      messages: [
+        toolUse('c-cc-parent', 'toolu-parent', 'Task', { description: 'Lead Researcher' }),
+        ccChildMsg,
+        toolResult('r-cc-child', 'toolu-child', 'Verified OK'),
+      ],
+      taskUpdates: new Map([...aliasedMap(parentUpdate), ...aliasedMap(childUpdate)]),
+      isSessionStreaming: true,
+    });
+    expect(ccLists.running[0]).toMatchObject({
+      key: 'cc-parent',
+      childCount: 1,
+      runningChildCount: 0,
+    });
+    expect(ccLists.completed[0]).toMatchObject({
+      key: 'cc-child',
+      parentKey: 'cc-parent',
+      depth: 1,
+    });
+
+    const ccTree = buildSessionTaskTreeSections({
+      runningOrdered: sortRunningTasksForPane(ccLists.running),
+      completedResolved: ccLists.completed,
+    });
+    // Completed child stays nested under its still-running parent in the active tree!
+    expect(ccTree.runningRows.map((r) => ({ key: r.item.key, depth: r.depth }))).toEqual([
+      { key: 'cc-parent', depth: 0 },
+      { key: 'cc-child', depth: 1 },
+    ]);
+    expect(ccTree.completedRows).toHaveLength(0);
+
+    // 2) Antigravity 2-layer `/swarm` with thread groups + worker child commands + nested helper subagent
+    const det3Id = '11111111-2222-4333-8444-333333333333';
+    const helperId = '11111111-2222-4333-8444-444444444444';
+    const det2Id = '11111111-2222-4333-8444-222222222222';
+    const agLists = listSessionTasks({
+      messages: [],
+      taskUpdates: undefined,
+      isSessionStreaming: false,
+      antigravitySubagents: [
+        {
+          childConversationId: det3Id,
+          title: '研发牛市顺势枝',
+          subagentType: 'det-3',
+          status: 'running',
+          swarmState: 'working',
+          swarmGroup: { id: 't-r2', title: 'Round 2 定向补短' },
+          liveOutputLine: 'W2 rows 132480 metrics 26496',
+          childCommands: [
+            {
+              taskId: `${det3Id}/task-589`,
+              title: 'Build minute features',
+              command: 'npx tsx build_minute.ts W2',
+              status: 'running',
+              isBackground: true,
+              liveOutputLine: 'W2 rows 132480 metrics 26496',
+            },
+          ],
+        },
+        {
+          childConversationId: helperId,
+          parentConversationId: det3Id,
+          depth: 1,
+          title: 'Ablation Helper',
+          subagentType: 'det-3-helper',
+          status: 'running',
+        },
+        {
+          childConversationId: det2Id,
+          title: '待底座就绪后研发空头',
+          subagentType: 'det-2',
+          status: 'completed',
+          swarmState: 'waiting',
+          swarmGroup: { id: 't-r2', title: 'Round 2 定向补短' },
+        },
+      ],
+    });
+
+    const agTree = buildSessionTaskTreeSections({
+      runningOrdered: sortRunningTasksForPane(agLists.running),
+      completedResolved: agLists.completed,
+    });
+    expect(agTree.runningRows[0].groupHeader).toMatchObject({
+      id: 't-r2',
+      title: 'Round 2 定向补短',
+      runningCount: 1,
+      totalCount: 1,
+    });
+    expect(agTree.runningRows.map((r) => ({ key: r.item.key, depth: r.depth }))).toEqual([
+      { key: det3Id, depth: 0 },
+      { key: `${det3Id}/task-589`, depth: 1 },
+      { key: helperId, depth: 1 },
+    ]);
+    expect(agTree.runningRows[0].item.liveOutputLine).toBe('W2 rows 132480 metrics 26496');
+    expect(agTree.completedRows[0].item).toMatchObject({
+      key: det2Id,
+      swarmState: 'waiting',
+    });
+
+    // Collapse toggle hides children cleanly
+    const collapsedTree = buildSessionTaskTreeSections({
+      runningOrdered: sortRunningTasksForPane(agLists.running),
+      completedResolved: agLists.completed,
+      collapsedParentKeys: new Set([det3Id]),
+    });
+    expect(collapsedTree.runningRows).toHaveLength(1);
+    expect(collapsedTree.runningRows[0]).toMatchObject({
+      collapsed: true,
+      directChildCount: 2,
+      runningDescendantCount: 2,
+    });
   });
 });

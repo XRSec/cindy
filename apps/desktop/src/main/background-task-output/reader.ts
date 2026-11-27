@@ -43,6 +43,10 @@ const ANTIGRAVITY_TASK_LOG_PATH_RE =
   /[\\/]\.gemini[\\/]antigravity-cli[\\/]brain[\\/][a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[\\/]\.system_generated[\\/]tasks[\\/]task-\d+\.log$/i;
 const ANTIGRAVITY_NATIVE_TASK_ID_RE =
   /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/task-(\d+)$/i;
+const ANTIGRAVITY_UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const ANTIGRAVITY_RECEIPT_FILE_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json$/i;
+const MAX_DESCENDANT_DEPTH = 3;
+const MAX_SWARM_MEMBERS_BYTES = 256 * 1024;
 
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
@@ -179,25 +183,109 @@ export interface SessionBackgroundTaskOutputFallbackOptions {
   expectedConversationId?: string;
 }
 
-function deriveAntigravityTaskLogCandidates(
+async function isVerifiedBrainDescendant(
+  geminiDir: string,
+  rootConversationId: string,
+  targetConversationId: string,
+): Promise<boolean> {
+  const rootLower = rootConversationId.toLowerCase();
+  const targetLower = targetConversationId.toLowerCase();
+  if (rootLower === targetLower) return true;
+  if (!ANTIGRAVITY_UUID_RE.test(rootConversationId) || !ANTIGRAVITY_UUID_RE.test(targetConversationId)) {
+    return false;
+  }
+
+  let brainRoot: string;
+  try {
+    const realGemini = await fs.realpath(geminiDir);
+    brainRoot = path.join(realGemini, 'antigravity-cli', 'brain');
+    if ((await fs.realpath(brainRoot)) !== brainRoot) return false;
+  } catch {
+    return false;
+  }
+
+  const visited = new Set<string>([rootLower]);
+  let frontier: string[] = [rootConversationId];
+
+  for (let depth = 0; depth < MAX_DESCENDANT_DEPTH && frontier.length > 0; depth++) {
+    const nextFrontier: string[] = [];
+    for (const parentId of frontier) {
+      const stateDir = path.join(brainRoot, parentId, '.system_generated');
+      // 1. Check `.system_generated/subagents/<childUuid>.json`
+      try {
+        const subagentsDir = path.join(stateDir, 'subagents');
+        if ((await fs.realpath(subagentsDir)) === subagentsDir) {
+          const entries = await fs.readdir(subagentsDir, { withFileTypes: true });
+          for (const entry of entries) {
+            if (!entry.isFile() || !ANTIGRAVITY_RECEIPT_FILE_RE.test(entry.name)) continue;
+            const childId = entry.name.slice(0, -5);
+            const childLower = childId.toLowerCase();
+            if (childLower === targetLower) return true;
+            if (!visited.has(childLower) && visited.size < 96) {
+              visited.add(childLower);
+              nextFrontier.push(childId);
+            }
+          }
+        }
+      } catch {
+        // Ignore missing subagents directory.
+      }
+      // 2. Check `.system_generated/swarm/members.json`
+      try {
+        const membersPath = path.join(stateDir, 'swarm', 'members.json');
+        const realMembers = await fs.realpath(membersPath);
+        if (realMembers === membersPath) {
+          const st = await fs.stat(realMembers);
+          if (st.isFile() && st.size > 0 && st.size <= MAX_SWARM_MEMBERS_BYTES) {
+            const raw = JSON.parse(await fs.readFile(realMembers, 'utf8')) as {
+              members?: Record<string, { conversation_id?: unknown }>;
+            };
+            if (raw.members && typeof raw.members === 'object') {
+              for (const m of Object.values(raw.members)) {
+                const convId =
+                  m && typeof m.conversation_id === 'string' ? m.conversation_id.trim() : '';
+                if (!ANTIGRAVITY_UUID_RE.test(convId)) continue;
+                const convLower = convId.toLowerCase();
+                if (convLower === targetLower) return true;
+                if (!visited.has(convLower) && visited.size < 96) {
+                  visited.add(convLower);
+                  nextFrontier.push(convId);
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore missing or malformed swarm/members.json.
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return false;
+}
+
+async function deriveAntigravityTaskLogCandidates(
   nativeTaskId: string,
   options?: SessionBackgroundTaskOutputFallbackOptions,
-): string[] {
+): Promise<string[]> {
   const dirs = options?.fallbackGeminiDirs;
   if (!dirs || dirs.length === 0) return [];
   const match = ANTIGRAVITY_NATIVE_TASK_ID_RE.exec(nativeTaskId.trim());
   if (!match?.[1] || !match[2]) return [];
   const convId = match[1];
-  if (
-    options?.expectedConversationId &&
-    convId.toLowerCase() !== options.expectedConversationId.toLowerCase()
-  ) {
-    return [];
-  }
   const stepIdx = match[2];
-  return dirs
-    .filter((dir) => typeof dir === 'string' && path.isAbsolute(dir))
-    .map((dir) =>
+  const absoluteDirs = dirs.filter((dir) => typeof dir === 'string' && path.isAbsolute(dir));
+  if (absoluteDirs.length === 0) return [];
+
+  if (options?.expectedConversationId) {
+    const allowedDirs: string[] = [];
+    for (const dir of absoluteDirs) {
+      if (await isVerifiedBrainDescendant(dir, options.expectedConversationId, convId)) {
+        allowedDirs.push(dir);
+      }
+    }
+    return allowedDirs.map((dir) =>
       path.join(
         dir,
         'antigravity-cli',
@@ -208,12 +296,25 @@ function deriveAntigravityTaskLogCandidates(
         `task-${stepIdx}.log`,
       ),
     );
+  }
+
+  return absoluteDirs.map((dir) =>
+    path.join(
+      dir,
+      'antigravity-cli',
+      'brain',
+      convId,
+      '.system_generated',
+      'tasks',
+      `task-${stepIdx}.log`,
+    ),
+  );
 }
 
 /**
  * 按 (会话, 任务) 读取运行中后台命令的输出尾部。路径只取自会话的任务登记(或在未携带
- * `file://` 回执时按会话绑定的 Antigravity `<convId>/task-<n>` 推导),调用方无法指定任意路径;
- * 会话不可用、任务已终态或没有可用输出文件 → unavailable。
+ * `file://` 回执时按会话绑定的 Antigravity `<convId>/task-<n>` 推导,含已验证的同会话嵌套
+ * Subagent / Swarm Worker 子任务日志),调用方无法指定任意路径。
  */
 export async function readSessionBackgroundTaskOutputTail(
   source: BackgroundTaskOutputSource | undefined,
@@ -228,11 +329,16 @@ export async function readSessionBackgroundTaskOutputTail(
         task.taskId === taskId ||
         (typeof task.toolUseId === 'string' && task.toolUseId.length > 0 && task.toolUseId === taskId),
     );
-  if (!matchedTask) return { ok: false, reason: 'unavailable' };
-  if (matchedTask.outputFile) {
+  if (matchedTask?.outputFile) {
     return readBackgroundTaskOutputTail(matchedTask.outputFile);
   }
-  const candidates = deriveAntigravityTaskLogCandidates(matchedTask.taskId, fallbackOptions);
+  const candidateTaskId = matchedTask?.taskId ?? (
+    fallbackOptions?.expectedConversationId && ANTIGRAVITY_NATIVE_TASK_ID_RE.test(taskId.trim())
+      ? taskId.trim()
+      : undefined
+  );
+  if (!candidateTaskId) return { ok: false, reason: 'unavailable' };
+  const candidates = await deriveAntigravityTaskLogCandidates(candidateTaskId, fallbackOptions);
   if (candidates.length === 0) return { ok: false, reason: 'unavailable' };
   let lastResult: BackgroundTaskOutputTailReadResult = { ok: false, reason: 'unavailable' };
   for (const candidate of candidates) {

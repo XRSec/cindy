@@ -254,5 +254,55 @@ describe('readSessionBackgroundTaskOutputTail', () => {
       ok: false,
       reason: 'unavailable',
     });
+
+    // Verified Brain descendant subagent (`subagents/<childConvId>.json`) can stream its child task log,
+    // even when not registered in root `source.listBackgroundTasks()`, while unlinked UUIDs stay rejected.
+    const childConvId = '33333333-4444-4555-8666-777777777777';
+    const subagentsDir = path.join(
+      geminiDir,
+      'antigravity-cli',
+      'brain',
+      convId,
+      '.system_generated',
+      'subagents',
+    );
+    const childTasksDir = path.join(
+      geminiDir,
+      'antigravity-cli',
+      'brain',
+      childConvId,
+      '.system_generated',
+      'tasks',
+    );
+    await fs.mkdir(subagentsDir, { recursive: true });
+    await fs.mkdir(childTasksDir, { recursive: true });
+    await fs.writeFile(
+      path.join(subagentsDir, `${childConvId}.json`),
+      JSON.stringify({ conversationId: childConvId, state: 'SUBAGENT_STATE_RUNNING' }),
+    );
+    await fs.writeFile(
+      path.join(childTasksDir, 'task-683.log'),
+      'window 1/12 PF=1.41 PnL=+33.97U\n',
+    );
+
+    expect(
+      await readSessionBackgroundTaskOutputTail(undefined, `${childConvId}/task-683`, {
+        fallbackGeminiDirs: [geminiDir],
+        expectedConversationId: convId,
+      }),
+    ).toMatchObject({
+      ok: true,
+      text: 'window 1/12 PF=1.41 PnL=+33.97U\n',
+    });
+
+    expect(
+      await readSessionBackgroundTaskOutputTail(undefined, `${otherConvId}/task-99`, {
+        fallbackGeminiDirs: [geminiDir],
+        expectedConversationId: convId,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
   });
 });

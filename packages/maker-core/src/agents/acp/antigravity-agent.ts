@@ -645,6 +645,7 @@ export class AntigravityAgent extends BaseAgent {
       ensureNativeWatcher,
       onActiveTasksDrained: () => maybeStopCommandWatch(),
       geminiDir: () => connection.geminiDir,
+      conversationId: () => id || undefined,
     });
     const watchCommandCall = (toolUseId: string) => {
       if (!connection.watchCommandExits || watchedCommandCalls.has(toolUseId)) return;

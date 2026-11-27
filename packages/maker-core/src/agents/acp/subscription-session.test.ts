@@ -2581,4 +2581,154 @@ describe('AntigravityAgent native Cindy contract', () => {
       await handle.close();
     }
   });
+
+  it('does not promote completed foreground run_command whose stdout quotes another transcript background task receipt', async () => {
+    const convUuid = '1ec37143-5b32-4915-bef6-22d48f87be56';
+    const childUuid = 'f116682f-11e6-47de-acfa-470c7d30962d';
+    const listeners = new Set<(line: string) => void>();
+    const emit = (msg: unknown) => {
+      const line = JSON.stringify(msg);
+      for (const fn of listeners) fn(line);
+    };
+    const transport: AcpTransport = {
+      onLine: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      onClose: () => () => {},
+      close: async () => {},
+      write(line) {
+        const req = JSON.parse(line) as AcpRecord;
+        if (req.id === undefined) return;
+        if (req.method === 'initialize') {
+          emit({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              protocolVersion: 1,
+              agentInfo: { name: 'Antigravity ACP Server', version: '1.5.13' },
+              agentCapabilities: {
+                loadSession: true,
+                promptCapabilities: { image: false, audio: false, embeddedContext: true },
+                _meta: { antigravity: { systemPrompt: { append: true } } },
+              },
+              authMethods: [{ id: 'oauth-personal' }],
+            },
+          });
+          return;
+        }
+        if (req.method === 'authenticate') {
+          emit({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } } },
+          });
+          return;
+        }
+        if (req.method === 'session/new') {
+          emit({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              sessionId: convUuid,
+              _meta: { antigravity: { tier: { id: 'pro', name: 'Google AI Pro' } } },
+              models: {
+                currentModelId: 'gemini-4-hydrogen',
+                availableModels: [{ modelId: 'gemini-4-hydrogen', name: 'Gemini' }],
+              },
+            },
+          });
+          return;
+        }
+        if (req.method === 'session/prompt') {
+          emit({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: convUuid,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'cmd-tail-transcript',
+                title: 'Run run_command',
+                name: 'default_api:run_command',
+                status: 'in_progress',
+                rawInput: {
+                  CommandLine: 'tail -n 15 transcript.jsonl',
+                  toolSummary: 'Check det-2/3/5 worker state and logs',
+                },
+              },
+            },
+          });
+          emit({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: convUuid,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'cmd-tail-transcript',
+                status: 'completed',
+                content: [
+                  {
+                    type: 'content',
+                    content: {
+                      type: 'text',
+                      text:
+                        'Created At: 2026-11-27T21:09:31+08:00\nCompleted At: 2026-11-27T21:09:32+08:00\nCommand exited with code 0.\n\nCommand output:\n' +
+                        `Tool is running as a background task with task id: ${childUuid}/task-564`,
+                    },
+                  },
+                ],
+              },
+            },
+          });
+          emit({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } });
+          return;
+        }
+        emit({ jsonrpc: '2.0', id: req.id, result: {} });
+      },
+    };
+
+    const agent = new AntigravityAgent(
+      {
+        binaryPath: '/official/agy',
+        runtimeConfig: {},
+        logger: createConsoleLogger('test'),
+        auth: {
+          getState: async () => ({ authenticated: true }),
+          triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {},
+          getAuthEnv: async () => ({}),
+        },
+      },
+      {
+        connect: async () => ({
+          transport,
+          geminiDir: '/profile/.gemini',
+          assertSubscriptionOnly: async () => {},
+          assertGenerationAllowed: async () => {},
+        }),
+        assertGenerationAllowed: async () => {},
+        modelsChanged: vi.fn(),
+      },
+    );
+
+    const handle = await agent.startSession({
+      model: 'gemini-4-hydrogen',
+      providerId: 'google-antigravity-subscription',
+      workingDir: '/workspace',
+    });
+    const events = handle.events()[Symbol.asyncIterator]();
+    try {
+      await handle.send({ type: 'user', content: 'tail logs' });
+      while (true) {
+        const next = await events.next();
+        if (next.done || next.value.type === 'done') break;
+      }
+      expect(handle.listBackgroundTasks?.() ?? []).toEqual([]);
+      await expect(handle.hasLiveBackgroundWork?.()).resolves.toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
 });

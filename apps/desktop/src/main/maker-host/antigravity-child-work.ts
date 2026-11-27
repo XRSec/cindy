@@ -10,11 +10,14 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import { normalizeAntigravityToolName } from '@cindy/maker-shared/tool-use-descriptor';
 import type {
+  AntigravityChildCommandRecord,
   AntigravityChildStep,
   AntigravityChildStepToolCall,
   AntigravitySessionSubagentsResult,
   AntigravitySubagentRecord,
+  AntigravitySwarmGroupInfo,
 } from '../../shared/antigravityChildWork.js';
+import { cleanTerminalTailText } from '../background-task-output/reader.js';
 import {
   parseAntigravityMailboxEvent,
   parseAntigravitySubagentDescriptor,
@@ -22,13 +25,17 @@ import {
 
 const NATIVE_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const NATIVE_RECEIPT_FILE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json$/i;
+const NATIVE_TASK_LOG_FILE = /^task-(\d+)\.log$/i;
 const PROFILE_SCOPE_RE =
   /^antigravity-profile:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const MAX_JSON_FILE_BYTES = 256 * 1024;
 const MAX_BOARD_HEAD_BYTES = 128 * 1024;
 const MAX_BOARD_TAIL_BYTES = 384 * 1024;
 const MAX_TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024;
+const MAX_TASK_LOG_TAIL_BYTES = 4 * 1024;
 const MAX_SUBAGENTS_PER_SESSION = 64;
+const MAX_SUBAGENT_DEPTH = 3;
+const MAX_CHILD_COMMANDS_RETURNED = 8;
 const MAX_STEPS_RETURNED = 120;
 const MAX_SUMMARY_PREVIEW_CHARS = 800;
 const MAX_TOOL_INPUT_CHARS = 4_000;
@@ -39,6 +46,13 @@ const SWARM_ASSIGNMENT_HEADER_RE =
   /^You have just started\.\s*Your assignment(?:\s*\([^)]*\))?:\s*\r?\n+/i;
 const GENERIC_TIMESTAMPS_HEADER_RE = /^(?:(?:Created|Completed) At:\s*[^\n]*\r?\n)+/i;
 const NONZERO_EXIT_CODE_RE = /^Command exited with code (?!0\b)\d+/m;
+const BG_TASK_LAUNCH_RE =
+  /^(?:Created At:[^\r\n]*\r?\n)*Tool is running as a background task with task id:\s*"?([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/task-\d+)"?/i;
+const BG_TASK_DESC_RE = /Task Description:\s*([\s\S]+)$/i;
+const BG_TASK_SYSTEM_SENDER_RE =
+  /\bsender=([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/task-\d+)\b/i;
+const BG_TASK_SYSTEM_ID_RE =
+  /Task id "([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/task-\d+)"\s+(finished|stopped|killed|failed)/i;
 
 interface ChildSpawnInfo {
   toolUseId?: string;
@@ -68,6 +82,7 @@ interface SwarmMemberInfo {
   wakeMode?: string;
   killed: boolean;
   model?: string;
+  parentMemberName?: string;
 }
 
 interface SwarmBoardMemberActivity {
@@ -79,8 +94,11 @@ interface SwarmBoardMemberActivity {
 }
 
 interface SwarmBrainSnapshot {
+  swarmTitle?: string;
   membersByChildId: Map<string, SwarmMemberInfo>;
+  membersByName: Map<string, SwarmMemberInfo>;
   planTasksByName: Map<string, string>;
+  planGroupsByName: Map<string, AntigravitySwarmGroupInfo>;
   boardByName: Map<string, SwarmBoardMemberActivity>;
   createdAtMs?: number;
 }
@@ -403,8 +421,14 @@ async function readSwarmBrainSnapshot(
   ]);
 
   const membersByChildId = new Map<string, SwarmMemberInfo>();
+  const membersByName = new Map<string, SwarmMemberInfo>();
   const memberNames: string[] = [];
+  let membersTitle: string | undefined;
   if (rawMembers && typeof rawMembers === 'object') {
+    const rawTitle = (rawMembers as { title?: unknown }).title;
+    if (typeof rawTitle === 'string' && rawTitle.trim()) {
+      membersTitle = rawTitle.trim();
+    }
     const membersObj = (rawMembers as { members?: unknown }).members;
     if (membersObj && typeof membersObj === 'object' && !Array.isArray(membersObj)) {
       for (const [name, rawEntry] of Object.entries(membersObj as Record<string, unknown>)) {
@@ -423,8 +447,12 @@ async function readSwarmBrainSnapshot(
         const model = [m.applied_model, m.model, m.desired_model].find(
           (v): v is string => typeof v === 'string' && v.trim().length > 0,
         );
+        const rawAddedBy = [m.added_by, m.parent, m.fork].find(
+          (v): v is string =>
+            typeof v === 'string' && v.trim().length > 0 && v.trim() !== 'coordinator',
+        );
         memberNames.push(name);
-        membersByChildId.set(convId, {
+        const memberInfo: SwarmMemberInfo = {
           name,
           conversationId: convId,
           role,
@@ -435,7 +463,10 @@ async function readSwarmBrainSnapshot(
           ...(typeof m.wake_mode === 'string' && m.wake_mode ? { wakeMode: m.wake_mode } : {}),
           killed: m.killed === true,
           ...(model ? { model: model.trim() } : {}),
-        });
+          ...(rawAddedBy ? { parentMemberName: rawAddedBy.trim() } : {}),
+        };
+        membersByChildId.set(convId, memberInfo);
+        membersByName.set(name, memberInfo);
       }
     }
   }
@@ -443,12 +474,47 @@ async function readSwarmBrainSnapshot(
   if (membersByChildId.size === 0) return null;
 
   const planTasksByName = new Map<string, string>();
+  const planGroupsByName = new Map<string, AntigravitySwarmGroupInfo>();
+  let planGoalTitle: string | undefined;
   if (rawPlan && typeof rawPlan === 'object') {
+    const goalObj = (rawPlan as { goal?: unknown }).goal;
+    if (goalObj && typeof goalObj === 'object' && !Array.isArray(goalObj)) {
+      const gt = (goalObj as { title?: unknown }).title;
+      if (typeof gt === 'string' && gt.trim()) planGoalTitle = gt.trim();
+    } else if (typeof goalObj === 'string' && goalObj.trim()) {
+      planGoalTitle = goalObj.trim();
+    }
     const tasksObj = (rawPlan as { tasks?: unknown }).tasks;
     if (tasksObj && typeof tasksObj === 'object' && !Array.isArray(tasksObj)) {
       for (const [k, v] of Object.entries(tasksObj as Record<string, unknown>)) {
         if (typeof v === 'string' && v.trim()) {
           planTasksByName.set(k, v.trim());
+        }
+      }
+    }
+    const threadsArr = (rawPlan as { threads?: unknown }).threads;
+    if (Array.isArray(threadsArr)) {
+      for (let i = 0; i < threadsArr.length; i++) {
+        const th = threadsArr[i];
+        if (!th || typeof th !== 'object') continue;
+        const thObj = th as Record<string, unknown>;
+        const thTitle = typeof thObj.title === 'string' ? thObj.title.trim() : '';
+        if (!thTitle) continue;
+        const thId =
+          typeof thObj.id === 'string' && thObj.id.trim() ? thObj.id.trim() : `thread-${i + 1}`;
+        const thGoal =
+          typeof thObj.goal === 'string' && thObj.goal.trim() ? thObj.goal.trim() : undefined;
+        const groupInfo: AntigravitySwarmGroupInfo = {
+          id: thId,
+          title: thTitle,
+          ...(thGoal ? { goal: thGoal } : {}),
+        };
+        if (Array.isArray(thObj.tasks)) {
+          for (const taskName of thObj.tasks) {
+            if (typeof taskName === 'string' && taskName.trim()) {
+              planGroupsByName.set(taskName.trim(), groupInfo);
+            }
+          }
         }
       }
     }
@@ -506,9 +572,14 @@ async function readSwarmBrainSnapshot(
       ? parseLooseTimestampMs((rawSwarmMeta as { created_at?: unknown }).created_at)
       : undefined;
 
+  const swarmTitle = planGoalTitle ?? membersTitle;
+
   return {
+    ...(swarmTitle ? { swarmTitle } : {}),
     membersByChildId,
+    membersByName,
     planTasksByName,
+    planGroupsByName,
     boardByName,
     ...(createdAtMs !== undefined ? { createdAtMs } : {}),
   };
@@ -619,19 +690,31 @@ async function readChildSpawnInfo(
   return swarmFallback ?? {};
 }
 
+interface OpenForegroundCommandInfo {
+  minStepIdx: number;
+  exactStepIdx?: number;
+  title: string;
+  command?: string;
+  startedAtMs?: number;
+}
+
 interface ParsedChildTranscript {
   model?: string;
   totalTokens?: number;
   toolUses?: number;
   lastToolName?: string;
   lastToolSummary?: string;
+  latestThinkingLine?: string;
   firstStepMs?: number;
   lastStepMs?: number;
+  lastStepIndex?: number;
   currentBoutStartMs?: number;
   activeDurationMs?: number;
   sentReportToParent?: string;
   lastBoardPost?: string;
   lastAssistantText?: string;
+  backgroundCommands?: AntigravityChildCommandRecord[];
+  openForegroundCommand?: OpenForegroundCommandInfo;
   steps?: AntigravityChildStep[];
 }
 
@@ -639,6 +722,160 @@ interface IndexedTranscriptRow {
   key: number;
   stepIdx: number;
   row: Record<string, unknown>;
+}
+
+async function readTaskLogTailSnippet(
+  tasksDir: string,
+  stepIdx: number,
+): Promise<{ lastLine?: string; mtimeMs: number } | null> {
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(
+      path.join(tasksDir, `task-${stepIdx}.log`),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    const st = await handle.stat();
+    if (!st.isFile() || st.nlink !== 1) return null;
+    const mtimeMs = Math.round(st.mtimeMs);
+    if (st.size <= 0) return { mtimeMs };
+    const start = Math.max(0, st.size - MAX_TASK_LOG_TAIL_BYTES);
+    const len = st.size - start;
+    const buf = Buffer.alloc(len);
+    const { bytesRead } = await handle.read(buf, 0, len, start);
+    if (bytesRead <= 0) return { mtimeMs };
+    let raw = buf.subarray(0, bytesRead).toString('utf8');
+    if (start > 0) {
+      const nl = raw.indexOf('\n');
+      if (nl >= 0 && raw.slice(nl + 1).trim()) {
+        raw = raw.slice(nl + 1);
+      } else {
+        raw = raw.replace(/^\uFFFD+/, '');
+      }
+    }
+    const cleaned = cleanTerminalTailText(raw);
+    const lines = cleaned
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    const lastLine = lines.length > 0 ? clampOneLine(lines[lines.length - 1], 160) : undefined;
+    return {
+      ...(lastLine ? { lastLine } : {}),
+      mtimeMs,
+    };
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function collectChildCommandsWithLogs(
+  brainRoot: string,
+  childId: string,
+  transcript: ParsedChildTranscript,
+  hardTerminated: boolean,
+  allStoppedAtMs?: number,
+): Promise<{
+  childCommands: AntigravityChildCommandRecord[];
+  liveOutputLine?: string;
+  latestLogMtimeMs?: number;
+}> {
+  const tasksDir = path.join(brainRoot, childId, '.system_generated', 'tasks');
+  const commands: AntigravityChildCommandRecord[] = (transcript.backgroundCommands ?? []).map(
+    (cmd) => ({ ...cmd }),
+  );
+  const existingTaskIds = new Set(commands.map((c) => c.taskId.toLowerCase()));
+
+  // Check if an active foreground `run_command` is currently streaming into `tasks/task-<N>.log`.
+  if (!hardTerminated && transcript.openForegroundCommand) {
+    const fg = transcript.openForegroundCommand;
+    let candidateStepIdx = fg.exactStepIdx;
+    if (candidateStepIdx === undefined) {
+      try {
+        if ((await fs.realpath(tasksDir)) === tasksDir) {
+          const entries = await fs.readdir(tasksDir, { withFileTypes: true });
+          let maxStep = -1;
+          for (const entry of entries) {
+            if (!entry.isFile()) continue;
+            const m = NATIVE_TASK_LOG_FILE.exec(entry.name);
+            if (!m?.[1]) continue;
+            const n = Number(m[1]);
+            if (
+              Number.isInteger(n) &&
+              n >= fg.minStepIdx &&
+              !existingTaskIds.has(`${childId}/task-${n}`.toLowerCase()) &&
+              n > maxStep
+            ) {
+              maxStep = n;
+            }
+          }
+          if (maxStep >= 0) candidateStepIdx = maxStep;
+        }
+      } catch {
+        // `tasks/` may not exist yet for quick commands.
+      }
+    }
+    if (candidateStepIdx !== undefined) {
+      const taskId = `${childId}/task-${candidateStepIdx}`;
+      if (!existingTaskIds.has(taskId.toLowerCase())) {
+        const snippet = await readTaskLogTailSnippet(tasksDir, candidateStepIdx);
+        if (snippet) {
+          commands.push({
+            taskId,
+            title: fg.title,
+            ...(fg.command ? { command: fg.command } : {}),
+            status: 'running',
+            isBackground: false,
+            ...(fg.startedAtMs !== undefined ? { startedAtMs: fg.startedAtMs } : {}),
+            updatedAtMs: snippet.mtimeMs,
+            ...(snippet.lastLine ? { liveOutputLine: snippet.lastLine } : {}),
+          });
+          existingTaskIds.add(taskId.toLowerCase());
+        }
+      }
+    }
+  }
+
+  let liveOutputLine: string | undefined;
+  let latestLogMtimeMs: number | undefined;
+
+  for (const cmd of commands) {
+    if (cmd.status === 'running') {
+      if (
+        hardTerminated ||
+        (allStoppedAtMs !== undefined &&
+          (cmd.startedAtMs === undefined || cmd.startedAtMs + 1_000 <= allStoppedAtMs))
+      ) {
+        cmd.status = 'stopped';
+        continue;
+      }
+      if (cmd.updatedAtMs === undefined) {
+        const stepMatch = /\/task-(\d+)$/i.exec(cmd.taskId);
+        if (stepMatch?.[1]) {
+          const snippet = await readTaskLogTailSnippet(tasksDir, Number(stepMatch[1]));
+          if (snippet) {
+            cmd.updatedAtMs = snippet.mtimeMs;
+            if (snippet.lastLine) cmd.liveOutputLine = snippet.lastLine;
+          }
+        }
+      }
+      if (
+        cmd.updatedAtMs !== undefined &&
+        (latestLogMtimeMs === undefined || cmd.updatedAtMs >= latestLogMtimeMs)
+      ) {
+        latestLogMtimeMs = cmd.updatedAtMs;
+        if (cmd.liveOutputLine) liveOutputLine = cmd.liveOutputLine;
+      } else if (!liveOutputLine && cmd.liveOutputLine) {
+        liveOutputLine = cmd.liveOutputLine;
+      }
+    }
+  }
+
+  return {
+    childCommands: commands.slice(-MAX_CHILD_COMMANDS_RETURNED),
+    ...(liveOutputLine ? { liveOutputLine } : {}),
+    ...(latestLogMtimeMs !== undefined ? { latestLogMtimeMs } : {}),
+  };
 }
 
 async function readChildTranscript(
@@ -714,6 +951,8 @@ async function readChildTranscript(
     let lastToolSummary: string | undefined;
     let firstStepMs: number | undefined;
     let lastStepMs: number | undefined;
+    let lastStepIndex: number | undefined;
+    let latestThinkingLine: string | undefined;
     let currentBoutStartMs: number | undefined;
     let currentBoutEndMs: number | undefined;
     let accumulatedBoutsMs = 0;
@@ -722,6 +961,9 @@ async function readChildTranscript(
     let sentReportToParent: string | undefined;
     let lastBoardPost: string | undefined;
     let lastAssistantText: string | undefined;
+    let openForegroundCommand: OpenForegroundCommandInfo | undefined;
+    const bgCommandsById = new Map<string, AntigravityChildCommandRecord>();
+    let pendingCommandCalls: Array<{ title: string; command?: string; stepTs?: number }> = [];
     const steps: AntigravityChildStep[] = [];
 
     const SWARM_WAKE_SYSTEM_RE =
@@ -729,6 +971,9 @@ async function readChildTranscript(
 
     for (let idx = 0; idx < dedupedRows.length; idx++) {
       const { stepIdx, row } = dedupedRows[idx];
+      if (stepIdx >= 0 && (lastStepIndex === undefined || stepIdx > lastStepIndex)) {
+        lastStepIndex = stepIdx;
+      }
       if (stepIdx === 0 && row.type === 'SYSTEM_MESSAGE') continue;
 
       let stepTs: number | undefined;
@@ -742,6 +987,28 @@ async function readChildTranscript(
       }
       if (row.type === 'SYSTEM_MESSAGE') {
         const sysContent = typeof row.content === 'string' ? row.content : '';
+        const senderMatch = BG_TASK_SYSTEM_SENDER_RE.exec(sysContent);
+        const idMatch = BG_TASK_SYSTEM_ID_RE.exec(sysContent);
+        const bgTaskId = senderMatch?.[1] ?? idMatch?.[1];
+        if (bgTaskId) {
+          const existing = bgCommandsById.get(bgTaskId.toLowerCase());
+          if (existing) {
+            const verb = idMatch?.[2]?.toLowerCase() ?? '';
+            const nextStatus: AgentTaskStatus =
+              NONZERO_EXIT_CODE_RE.test(sysContent) || verb === 'failed'
+                ? 'failed'
+                : verb === 'stopped' || verb === 'killed'
+                  ? 'stopped'
+                  : 'completed';
+            existing.status = nextStatus;
+            if (stepTs !== undefined) {
+              existing.completedAtMs = stepTs;
+              if (existing.startedAtMs !== undefined && stepTs >= existing.startedAtMs) {
+                existing.durationMs = stepTs - existing.startedAtMs;
+              }
+            }
+          }
+        }
         if (
           stepTs !== undefined &&
           currentBoutStartMs !== undefined &&
@@ -770,7 +1037,36 @@ async function readChildTranscript(
         }
       }
 
+      if (row.type === 'GENERIC') {
+        const genericContent = typeof row.content === 'string' ? row.content.trim() : '';
+        const bgLaunch = BG_TASK_LAUNCH_RE.exec(genericContent);
+        if (bgLaunch?.[1]) {
+          const rawTaskId = bgLaunch[1];
+          const pairedCall = pendingCommandCalls.shift();
+          const descCmd = BG_TASK_DESC_RE.exec(genericContent)?.[1]?.trim();
+          const cmdText = pairedCall?.command ?? descCmd;
+          const cmdTitle =
+            pairedCall?.title ??
+            clampOneLine(descCmd, 96) ??
+            rawTaskId.split('/')[1] ??
+            rawTaskId;
+          const startedMs = stepTs ?? pairedCall?.stepTs;
+          bgCommandsById.set(rawTaskId.toLowerCase(), {
+            taskId: rawTaskId,
+            title: cmdTitle,
+            ...(cmdText ? { command: clampMultiline(cmdText, MAX_TOOL_INPUT_CHARS) } : {}),
+            status: 'running',
+            isBackground: true,
+            ...(startedMs !== undefined ? { startedAtMs: startedMs } : {}),
+          });
+        }
+        continue;
+      }
+
       if (row.type !== 'PLANNER_RESPONSE') continue;
+      pendingCommandCalls = [];
+      openForegroundCommand = undefined;
+      latestThinkingLine = undefined;
 
       if (typeof row.model === 'string' && row.model.trim()) {
         model = row.model.trim();
@@ -792,19 +1088,18 @@ async function readChildTranscript(
       }
 
       // Collect subsequent tool-result rows (`GENERIC` / `ERROR_MESSAGE`) before the next planner turn.
-      const pairedOutcomes: Record<string, unknown>[] = [];
+      const pairedOutcomes: Array<{ stepIdx: number; row: Record<string, unknown> }> = [];
       let hasLaterPlannerStep = false;
-      if (includeSteps) {
-        for (let lookahead = idx + 1; lookahead < dedupedRows.length; lookahead++) {
-          const nextRow = dedupedRows[lookahead].row;
-          if (nextRow.type === 'PLANNER_RESPONSE') {
-            hasLaterPlannerStep = true;
-            break;
-          }
-          if (nextRow.type === 'SYSTEM_MESSAGE') continue;
-          if (nextRow.type === 'GENERIC' || nextRow.type === 'ERROR_MESSAGE') {
-            pairedOutcomes.push(nextRow);
-          }
+      for (let lookahead = idx + 1; lookahead < dedupedRows.length; lookahead++) {
+        const nextEntry = dedupedRows[lookahead];
+        const nextRow = nextEntry.row;
+        if (nextRow.type === 'PLANNER_RESPONSE') {
+          hasLaterPlannerStep = true;
+          break;
+        }
+        if (nextRow.type === 'SYSTEM_MESSAGE') continue;
+        if (nextRow.type === 'GENERIC' || nextRow.type === 'ERROR_MESSAGE') {
+          pairedOutcomes.push({ stepIdx: nextEntry.stepIdx, row: nextRow });
         }
       }
 
@@ -835,6 +1130,40 @@ async function readChildTranscript(
           lastToolName = normalizedName;
           if (summary) lastToolSummary = summary;
 
+          const pairedEntry = pairedOutcomes[outcomeCursor++];
+          const outcomeRow = pairedEntry?.row;
+
+          if (normalizedName === 'run_command' || normalizedName === 'run_workflow') {
+            const cmdLine = unquoteJsonArg(args.CommandLine ?? args.command ?? args.ScriptPath);
+            const cmdTitle =
+              unquoteJsonArg(args.toolSummary ?? args.Description ?? args.description) ??
+              summary ??
+              normalizedName;
+            pendingCommandCalls.push({
+              title: clampOneLine(cmdTitle, 96) ?? normalizedName,
+              ...(cmdLine ? { command: cmdLine } : {}),
+              ...(stepTs !== undefined ? { stepTs } : {}),
+            });
+            if (!hasLaterPlannerStep && normalizedName === 'run_command') {
+              const outStatus =
+                typeof outcomeRow?.status === 'string' ? outcomeRow.status : undefined;
+              const outContent =
+                typeof outcomeRow?.content === 'string' ? outcomeRow.content.trim() : '';
+              const isBgLaunched = BG_TASK_LAUNCH_RE.test(outContent);
+              if (!isBgLaunched && (!outcomeRow || outStatus === 'RUNNING')) {
+                openForegroundCommand = {
+                  minStepIdx: Math.max(0, stepIdx),
+                  ...(pairedEntry && pairedEntry.stepIdx >= 0
+                    ? { exactStepIdx: pairedEntry.stepIdx }
+                    : {}),
+                  title: clampOneLine(cmdTitle, 96) ?? 'run_command',
+                  ...(cmdLine ? { command: cmdLine } : {}),
+                  ...(stepTs !== undefined ? { startedAtMs: stepTs } : {}),
+                };
+              }
+            }
+          }
+
           if (normalizedName === 'send_message') {
             const recipient = unquoteJsonArg(args.Recipient ?? args.recipient);
             const msgBody = unquoteJsonArg(args.Message ?? args.message);
@@ -858,7 +1187,6 @@ async function readChildTranscript(
           }
 
           if (includeSteps) {
-            const outcomeRow = pairedOutcomes[outcomeCursor++];
             const inputJson = serializeToolInputJson(args);
             const result = outcomeRow ? cleanGenericStepContent(outcomeRow.content) : undefined;
             const rawStatus = typeof outcomeRow?.status === 'string' ? outcomeRow.status : undefined;
@@ -895,6 +1223,9 @@ async function readChildTranscript(
       if (rowContent) {
         lastAssistantText = rowContent;
       }
+      if (!hasLaterPlannerStep && typeof row.thinking === 'string' && row.thinking.trim()) {
+        latestThinkingLine = clampOneLine(row.thinking, 140);
+      }
       const rowThinking =
         includeSteps && typeof row.thinking === 'string' && row.thinking.trim()
           ? clampMultiline(row.thinking, MAX_THINKING_CHARS)
@@ -917,6 +1248,7 @@ async function readChildTranscript(
         ? accumulatedBoutsMs +
           Math.max(0, (currentBoutEndMs ?? currentBoutStartMs) - currentBoutStartMs)
         : undefined;
+    const backgroundCommands = Array.from(bgCommandsById.values());
 
     return {
       ...(model ? { model } : {}),
@@ -924,13 +1256,17 @@ async function readChildTranscript(
       ...(toolUses > 0 ? { toolUses } : {}),
       ...(lastToolName ? { lastToolName } : {}),
       ...(lastToolSummary ? { lastToolSummary } : {}),
+      ...(latestThinkingLine ? { latestThinkingLine } : {}),
       ...(firstStepMs !== undefined ? { firstStepMs } : {}),
       ...(lastStepMs !== undefined ? { lastStepMs } : {}),
+      ...(lastStepIndex !== undefined ? { lastStepIndex } : {}),
       ...(currentBoutStartMs !== undefined ? { currentBoutStartMs } : {}),
       ...(activeDurationMs !== undefined ? { activeDurationMs } : {}),
       ...(sentReportToParent ? { sentReportToParent } : {}),
       ...(lastBoardPost ? { lastBoardPost } : {}),
       ...(lastAssistantText ? { lastAssistantText } : {}),
+      ...(backgroundCommands.length > 0 ? { backgroundCommands } : {}),
+      ...(openForegroundCommand ? { openForegroundCommand } : {}),
       ...(includeSteps ? { steps: steps.slice(-MAX_STEPS_RETURNED) } : {}),
     };
   } catch {
@@ -1009,6 +1345,18 @@ function resolveDescriptorStatus(
   return 'running';
 }
 
+interface DiscoveredBrainChildCandidate {
+  childId: string;
+  ownerConversationId: string;
+  parentConversationId?: string;
+  depth: number;
+  desc?: NonNullable<ReturnType<typeof parseAntigravitySubagentDescriptor>>;
+  swarmSnapshot?: SwarmBrainSnapshot | null;
+  swarmMember?: SwarmMemberInfo;
+  parentOutcomes: Map<string, ParentMailboxOutcome>;
+  allStoppedAtMs?: number;
+}
+
 export async function readAntigravitySubagentsFromBrain(
   geminiDir: string,
   rootConversationId: string,
@@ -1024,57 +1372,130 @@ export async function readAntigravitySubagentsFromBrain(
     return [];
   }
 
-  const rootStateDir = path.join(brainRoot, rootConversationId, '.system_generated');
-  const subagentsDir = path.join(rootStateDir, 'subagents');
-  const parentMailboxDir = path.join(rootStateDir, 'messages');
+  // Breadth-first discovery up to `MAX_SUBAGENT_DEPTH` (depth 0 = direct child, 1 = grandchild, 2 = great-grandchild).
+  const visitedIds = new Set<string>([rootConversationId.toLowerCase()]);
+  const discovered: DiscoveredBrainChildCandidate[] = [];
+  let frontier: Array<{ ownerId: string; depth: number; inheritedStopMs?: number }> = [
+    { ownerId: rootConversationId, depth: 0 },
+  ];
 
-  const descriptorsByChildId = new Map<
-    string,
-    NonNullable<ReturnType<typeof parseAntigravitySubagentDescriptor>>
-  >();
-  try {
-    if ((await fs.realpath(subagentsDir)) === subagentsDir) {
-      const subagentEntries = await fs.readdir(subagentsDir, { withFileTypes: true });
-      for (const entry of subagentEntries) {
-        if (!entry.isFile() || !NATIVE_RECEIPT_FILE.test(entry.name)) continue;
-        const rawDesc = await readSafeJson(path.join(subagentsDir, entry.name));
-        const desc = parseAntigravitySubagentDescriptor(rawDesc, entry.name);
-        if (!desc || desc.childConversationId === rootConversationId) continue;
-        descriptorsByChildId.set(desc.childConversationId, desc);
+  for (
+    let depth = 0;
+    depth < MAX_SUBAGENT_DEPTH && frontier.length > 0 && discovered.length < MAX_SUBAGENTS_PER_SESSION;
+    depth++
+  ) {
+    const nextFrontier: Array<{ ownerId: string; depth: number; inheritedStopMs?: number }> = [];
+    for (const { ownerId, inheritedStopMs } of frontier) {
+      if (discovered.length >= MAX_SUBAGENTS_PER_SESSION) break;
+      const ownerStateDir = path.join(brainRoot, ownerId, '.system_generated');
+      const subagentsDir = path.join(ownerStateDir, 'subagents');
+      const parentMailboxDir = path.join(ownerStateDir, 'messages');
+
+      const descriptorsByChildId = new Map<
+        string,
+        NonNullable<ReturnType<typeof parseAntigravitySubagentDescriptor>>
+      >();
+      try {
+        if ((await fs.realpath(subagentsDir)) === subagentsDir) {
+          const subagentEntries = await fs.readdir(subagentsDir, { withFileTypes: true });
+          for (const entry of subagentEntries) {
+            if (!entry.isFile() || !NATIVE_RECEIPT_FILE.test(entry.name)) continue;
+            const rawDesc = await readSafeJson(path.join(subagentsDir, entry.name));
+            const desc = parseAntigravitySubagentDescriptor(rawDesc, entry.name);
+            if (!desc || desc.childConversationId.toLowerCase() === ownerId.toLowerCase()) continue;
+            descriptorsByChildId.set(desc.childConversationId, desc);
+          }
+        }
+      } catch {
+        // `subagents/` may not exist for leaf subagents or swarm-only directories.
+      }
+
+      const swarmSnapshot = await readSwarmBrainSnapshot(ownerStateDir, ownerId);
+      if (descriptorsByChildId.size === 0 && !swarmSnapshot) {
+        continue;
+      }
+
+      const candidateChildIds = new Set<string>(descriptorsByChildId.keys());
+      if (swarmSnapshot) {
+        for (const childId of swarmSnapshot.membersByChildId.keys()) {
+          candidateChildIds.add(childId);
+        }
+      }
+
+      const mailboxSummary = await readParentMailboxSummary(parentMailboxDir, ownerId);
+      const effectiveStopMs =
+        mailboxSummary.allStoppedAtMs !== undefined && inheritedStopMs !== undefined
+          ? Math.max(mailboxSummary.allStoppedAtMs, inheritedStopMs)
+          : mailboxSummary.allStoppedAtMs ?? inheritedStopMs;
+
+      for (const childId of candidateChildIds) {
+        if (discovered.length >= MAX_SUBAGENTS_PER_SESSION) break;
+        const lower = childId.toLowerCase();
+        if (visitedIds.has(lower)) continue;
+        visitedIds.add(lower);
+
+        const swarmMember = swarmSnapshot?.membersByChildId.get(childId);
+        const helperParentConvId =
+          swarmMember?.parentMemberName
+            ? swarmSnapshot?.membersByName.get(swarmMember.parentMemberName)?.conversationId
+            : undefined;
+        const parentConversationId =
+          helperParentConvId && helperParentConvId.toLowerCase() !== rootConversationId.toLowerCase()
+            ? helperParentConvId
+            : depth > 0
+              ? ownerId
+              : undefined;
+        const effectiveDepth = parentConversationId && depth === 0 ? 1 : depth;
+
+        discovered.push({
+          childId,
+          ownerConversationId: ownerId,
+          ...(parentConversationId ? { parentConversationId } : {}),
+          depth: effectiveDepth,
+          desc: descriptorsByChildId.get(childId),
+          swarmSnapshot,
+          swarmMember,
+          parentOutcomes: mailboxSummary.outcomes,
+          ...(effectiveStopMs !== undefined ? { allStoppedAtMs: effectiveStopMs } : {}),
+        });
+
+        if (depth + 1 < MAX_SUBAGENT_DEPTH) {
+          nextFrontier.push({
+            ownerId: childId,
+            depth: effectiveDepth + 1,
+            ...(effectiveStopMs !== undefined ? { inheritedStopMs: effectiveStopMs } : {}),
+          });
+        }
       }
     }
-  } catch {
-    // `subagents/` may not exist if only `swarm/members.json` was initialized so far.
+    frontier = nextFrontier;
   }
 
-  const swarmSnapshot = await readSwarmBrainSnapshot(rootStateDir, rootConversationId);
-  if (descriptorsByChildId.size === 0 && !swarmSnapshot) {
-    return [];
-  }
+  if (discovered.length === 0) return [];
 
-  const candidateChildIds = new Set<string>(descriptorsByChildId.keys());
-  if (swarmSnapshot) {
-    for (const childId of swarmSnapshot.membersByChildId.keys()) {
-      candidateChildIds.add(childId);
-    }
-  }
-
-  const { outcomes: parentOutcomes, allStoppedAtMs } = await readParentMailboxSummary(
-    parentMailboxDir,
-    rootConversationId,
-  );
   const records: AntigravitySubagentRecord[] = [];
 
-  for (const childId of candidateChildIds) {
-    if (records.length >= MAX_SUBAGENTS_PER_SESSION) break;
-    const desc = descriptorsByChildId.get(childId);
-    const swarmMember = swarmSnapshot?.membersByChildId.get(childId);
+  for (const item of discovered) {
+    const {
+      childId,
+      ownerConversationId,
+      parentConversationId,
+      depth,
+      desc,
+      swarmSnapshot,
+      swarmMember,
+      parentOutcomes,
+      allStoppedAtMs,
+    } = item;
     const swarmBoard = swarmMember ? swarmSnapshot?.boardByName.get(swarmMember.name) : undefined;
     const swarmPlanTitle = swarmMember
       ? swarmSnapshot?.planTasksByName.get(swarmMember.name)
       : undefined;
+    const swarmGroup = swarmMember
+      ? swarmSnapshot?.planGroupsByName.get(swarmMember.name)
+      : undefined;
 
-    const spawn = await readChildSpawnInfo(brainRoot, rootConversationId, childId);
+    const spawn = await readChildSpawnInfo(brainRoot, ownerConversationId, childId);
     const isFocused = Boolean(
       focusId &&
         (focusId === childId ||
@@ -1085,7 +1506,7 @@ export async function readAntigravitySubagentsFromBrain(
 
     const transcript = await readChildTranscript(
       brainRoot,
-      rootConversationId,
+      ownerConversationId,
       childId,
       isFocused,
     );
@@ -1104,7 +1525,7 @@ export async function readAntigravitySubagentsFromBrain(
         ? undefined
         : rawParentOutcome;
 
-    const status = resolveDescriptorStatus(
+    let status = resolveDescriptorStatus(
       desc?.state,
       parentOutcome,
       transcript.sentReportToParent,
@@ -1113,6 +1534,36 @@ export async function readAntigravitySubagentsFromBrain(
       allStoppedAtMs,
       transcript.lastStepMs,
     );
+
+    const hardTerminated = status === 'stopped' || status === 'failed';
+    const { childCommands, liveOutputLine: cmdLiveOutputLine, latestLogMtimeMs } =
+      await collectChildCommandsWithLogs(
+        brainRoot,
+        childId,
+        transcript,
+        hardTerminated,
+        allStoppedAtMs,
+      );
+    const hasRunningChildCommand = childCommands.some((c) => c.status === 'running');
+    // When a `/swarm` worker or subagent parked its turn (`wake_mode: "mentions"`) while waiting
+    // on an in-flight background `run_command` (`<childId>/task-<N>`), keep it running!
+    if (status === 'completed' && hasRunningChildCommand) {
+      status = 'running';
+    }
+
+    const swarmState: AntigravitySubagentRecord['swarmState'] = swarmMember
+      ? status === 'running'
+        ? swarmMember.wakeMode === 'starting' && !hasRunningChildCommand
+          ? 'starting'
+          : 'working'
+        : !swarmMember.killed &&
+            swarmMember.phase?.toUpperCase() === 'RUNNING' &&
+            (swarmMember.desiredState?.toUpperCase() ?? 'RUNNING') === 'RUNNING' &&
+            !swarmBoard?.donePost &&
+            status === 'completed'
+          ? 'waiting'
+          : undefined
+      : undefined;
 
     // If the child subagent settled, any open trailing tool calls in its transcript are no longer running.
     if (isFocused && status !== 'running' && transcript.steps) {
@@ -1128,6 +1579,11 @@ export async function readAntigravitySubagentsFromBrain(
     const boardSummaryLine = clampOneLine(swarmBoard?.donePost ?? swarmBoard?.latestPost, 120);
     const liveSummary =
       humanizedState.summary ?? transcript.lastToolSummary ?? boardSummaryLine;
+    const liveOutputLine =
+      status === 'running'
+        ? cmdLiveOutputLine ?? transcript.latestThinkingLine
+        : undefined;
+    const lastActivityAtMs = Math.max(latestChildActivityMs, latestLogMtimeMs ?? 0);
 
     const initialStartedAtMs =
       spawn.startedAtMs ??
@@ -1145,6 +1601,7 @@ export async function readAntigravitySubagentsFromBrain(
       desc?.lastStepTimeMs ?? 0,
       transcript.lastStepMs ?? 0,
       swarmBoard?.lastPostMs ?? 0,
+      latestLogMtimeMs ?? 0,
     );
     const completedAtMs =
       status === 'running'
@@ -1189,13 +1646,21 @@ export async function readAntigravitySubagentsFromBrain(
 
     records.push({
       childConversationId: childId,
-      ...(spawn.toolUseId ? { toolUseId: spawn.toolUseId } : {}),
+      ...(parentConversationId ? { parentConversationId } : {}),
+      ...(depth > 0 ? { depth } : {}),
+      ...(depth === 0 && spawn.toolUseId ? { toolUseId: spawn.toolUseId } : {}),
       ...(title ? { title } : {}),
       ...(subagentType ? { subagentType } : {}),
       status,
+      ...(swarmState ? { swarmState } : {}),
+      ...(swarmSnapshot?.swarmTitle ? { swarmTitle: swarmSnapshot.swarmTitle } : {}),
+      ...(swarmGroup ? { swarmGroup } : {}),
       ...(desc?.stateDetail ? { stateDetail: desc.stateDetail } : {}),
       ...(lastToolName ? { lastToolName } : {}),
       ...(liveSummary ? { liveSummary } : {}),
+      ...(liveOutputLine ? { liveOutputLine } : {}),
+      ...(lastActivityAtMs > 0 ? { lastActivityAtMs } : {}),
+      ...(childCommands.length > 0 ? { childCommands } : {}),
       ...(model ? { model } : {}),
       ...(transcript.totalTokens !== undefined ? { totalTokens: transcript.totalTokens } : {}),
       ...(transcript.toolUses !== undefined ? { toolUses: transcript.toolUses } : {}),
@@ -1207,6 +1672,27 @@ export async function readAntigravitySubagentsFromBrain(
       ...(isFocused && fullReport ? { finalReport: fullReport } : {}),
       ...(isFocused && transcript.steps ? { steps: transcript.steps } : {}),
     });
+  }
+
+  // Propagate nested child running state to parent `lastActivityAtMs` (and keep parent running if a child is running).
+  if (!focusId && records.length > 1) {
+    const byId = new Map(records.map((r) => [r.childConversationId.toLowerCase(), r]));
+    for (let i = records.length - 1; i >= 0; i--) {
+      const child = records[i];
+      if (!child.parentConversationId) continue;
+      const parent = byId.get(child.parentConversationId.toLowerCase());
+      if (!parent) continue;
+      if (
+        child.lastActivityAtMs !== undefined &&
+        (parent.lastActivityAtMs === undefined || child.lastActivityAtMs > parent.lastActivityAtMs)
+      ) {
+        parent.lastActivityAtMs = child.lastActivityAtMs;
+      }
+      if (child.status === 'running' && parent.status === 'completed') {
+        parent.status = 'running';
+        if (parent.swarmState === 'waiting') parent.swarmState = 'working';
+      }
+    }
   }
 
   records.sort((a, b) => (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0));

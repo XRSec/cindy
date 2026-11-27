@@ -871,8 +871,13 @@ export function subagentSpawnResultIndicatesRunning(
     return false;
   }
   // Antigravity background `run_command` / `run_workflow` handoff receipt (`Tool is running as a background task with task id: ...`).
+  // Must be anchored at the start of the result (optionally after `Created At:` header lines) so
+  // completed foreground commands (`Completed At:` / `Command exited with code 0`) whose stdout
+  // greps or tails another transcript containing that phrase are never mistaken for running tasks.
   if (isAntigravityRunCommandToolName(toolName) || isAntigravityWorkflowToolName(toolName)) {
-    return /Tool is running as a background task with task id:\s*\S+/i.test(trimmed);
+    return /^(?:Created At:[^\n]*\n)*Tool is running as a background task with task id:\s*\S+/i.test(
+      trimmed,
+    );
   }
   if (toolName !== 'collab:spawnAgent') return false;
   return (result ?? '').split(/\r?\n/).some((line) =>

@@ -11277,7 +11277,10 @@
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
       "noProgress": "진행 상황 정보가 아직 없습니다",
-      "locateInChat": "대화에서 위치 찾기"
+      "locateInChat": "대화에서 위치 찾기",
+      "waitingWake": "대기 중",
+      "nestedTasks": "하위 작업",
+      "parentTask": "상위 작업: {{title}}"
     },
     "resourceUsage": {
       "sections": {

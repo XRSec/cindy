@@ -108,9 +108,12 @@ import type { TabKindHostContext } from '../../types';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import type { BackgroundTasksState } from './index';
 import {
+  buildSessionTaskTreeSections,
   listSessionTasks,
   sortRunningTasksForPane,
   type SessionTaskItem,
+  type SessionTaskTreeGroupHeader,
+  type SessionTaskTreeRow,
 } from './listSessionTasks';
 import {
   hasAntigravityBrainSignal,
@@ -246,6 +249,7 @@ function resolveStoppableTaskId(item: SessionTaskItem): string | undefined {
 }
 
 function canStopItem(item: SessionTaskItem, sessionId: string | null): boolean {
+  if (item.isChildCommand) return false;
   const stoppableId = resolveStoppableTaskId(item);
   return (
     item.status === 'running' &&
@@ -365,26 +369,153 @@ function ExpandDetailDrawerButton({
   );
 }
 
+function SwarmGroupHeaderRow({ group }: { group: SessionTaskTreeGroupHeader }) {
+  return (
+    <div
+      data-task-group-header={group.id}
+      className="mt-2 flex items-center justify-between gap-2 px-2 pb-0.5 pt-1"
+    >
+      <span className="min-w-0 truncate text-11 font-medium leading-[1.33] text-[var(--text-secondary)]">
+        {group.title}
+      </span>
+      <span className="shrink-0 text-10 tabular-nums leading-[1.2] text-[var(--text-tertiary)]">
+        {group.runningCount > 0
+          ? `${group.runningCount}/${group.totalCount}`
+          : `${group.totalCount}`}
+      </span>
+    </div>
+  );
+}
+
+function ParentBreadcrumbBar({
+  parentItem,
+  onSelectTask,
+}: {
+  parentItem: SessionTaskItem;
+  onSelectTask: (key: string) => void;
+}) {
+  const { t } = useTranslation();
+  const parentTitle = parentItem.title || t(fallbackTitleKey(parentItem.kind));
+  return (
+    <div className="border-b border-[var(--border-default)] px-3 py-1.5">
+      <button
+        type="button"
+        data-task-parent-breadcrumb={parentItem.key}
+        onClick={() => onSelectTask(parentItem.key)}
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-11 leading-[1.33] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+      >
+        <span aria-hidden="true" className="shrink-0 text-[var(--text-tertiary)]">
+          ↑
+        </span>
+        <span className="truncate">
+          {t('rightSidebar.backgroundTasks.parentTask', { title: parentTitle })}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function ChildTasksSection({
+  childItems,
+  onSelectTask,
+}: {
+  childItems: readonly SessionTaskItem[];
+  onSelectTask: (key: string) => void;
+}) {
+  const { t } = useTranslation();
+  if (childItems.length === 0) return null;
+  return (
+    <section data-task-detail-children="true">
+      <SectionTitle>{`${t('rightSidebar.backgroundTasks.nestedTasks')} (${childItems.length})`}</SectionTitle>
+      <div className="space-y-1">
+        {childItems.map((child) => {
+          const CIcon = kindIcon(child.kind);
+          const SIcon = statusIcon(child.status);
+          const childRunning = child.status === 'running';
+          const childTitle = child.title || t(fallbackTitleKey(child.kind));
+          const subLine =
+            child.liveOutputLine ??
+            cleanSubagentPreviewText(child.update?.summary ?? child.summary ?? child.command, 100);
+          return (
+            <button
+              key={child.key}
+              type="button"
+              data-task-detail-child-row={child.key}
+              onClick={() => onSelectTask(child.key)}
+              className={`flex w-full items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-left hover:bg-[var(--surface-hover)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+            >
+              <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+                <CIcon size={10} aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <Spinner
+                    icon={SIcon}
+                    size={12}
+                    spinning={childRunning}
+                    className={cn(
+                      'shrink-0 text-[var(--text-secondary)]',
+                      child.status === 'failed' && 'text-[var(--error-fg)]',
+                    )}
+                  />
+                  {child.subagentType &&
+                    child.subagentType.trim().toLowerCase() !== childTitle.trim().toLowerCase() && (
+                      <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 font-medium leading-[1.2] text-[var(--text-secondary)]">
+                        {child.subagentType}
+                      </span>
+                    )}
+                  <span className="min-w-0 flex-1 truncate text-12 font-medium leading-[1.4] text-[var(--text-primary)]">
+                    {childTitle}
+                  </span>
+                  <ChevronRight
+                    size={12}
+                    className="shrink-0 text-[var(--text-tertiary)]"
+                    aria-hidden="true"
+                  />
+                </span>
+                {subLine && (
+                  <span
+                    className={cn(
+                      'mt-0.5 block truncate text-11 leading-[1.33] text-[var(--text-tertiary)]',
+                      (child.kind === 'bash' || Boolean(child.liveOutputLine)) && 'font-mono',
+                    )}
+                  >
+                    {child.liveOutputLine ? `› ${child.liveOutputLine}` : subLine}
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 // ---------------------------------------------------------------------------
-// 列表行(bash 就地手风琴 vs agent/workflow 子面板导航)
+// 列表行(bash 就地手风琴 vs agent/workflow 子面板导航 + T3 Code 父子树连接线)
 // ---------------------------------------------------------------------------
 
 function TaskRow({
   item,
+  treeRow,
   sessionId,
   visible,
   isBashExpanded,
   stoppingTaskIds,
   onToggleBash,
+  onToggleChildren,
   onOpenDetail,
   onStopTask,
 }: {
   item: SessionTaskItem;
+  treeRow?: SessionTaskTreeRow;
   sessionId: string | null;
   visible: boolean;
   isBashExpanded: boolean;
   stoppingTaskIds: ReadonlySet<string>;
   onToggleBash: (key: string) => void;
+  onToggleChildren?: (key: string) => void;
   onOpenDetail: (key: string) => void;
   onStopTask: (taskId: string) => void;
 }) {
@@ -394,6 +525,10 @@ function TaskRow({
   const running = item.status === 'running';
   const isBash = item.kind === 'bash';
   const isService = isBash && item.backgroundCommandKind === 'service';
+  const depth = treeRow?.depth ?? item.depth ?? 0;
+  const directChildCount = treeRow?.directChildCount ?? item.childCount ?? 0;
+  const runningDescendantCount = treeRow?.runningDescendantCount ?? item.runningChildCount ?? 0;
+  const childrenCollapsed = treeRow?.collapsed ?? false;
   const resolvedTitle = item.title || t(fallbackTitleKey(item.kind));
   const showTypeChip =
     item.kind === 'agent' &&
@@ -430,7 +565,11 @@ function TaskRow({
       item.status === 'completed' ||
       item.status === 'failed' ||
       item.status === 'stopped';
-    if (knownStatus) parts.push(t(`chat.agentTask.status.${item.status}`));
+    if (!running && item.swarmState === 'waiting') {
+      parts.push(t('rightSidebar.backgroundTasks.waitingWake'));
+    } else if (knownStatus) {
+      parts.push(t(`chat.agentTask.status.${item.status}`));
+    }
     if (modelShort) parts.push(modelShort);
     if (item.kind === 'workflow') {
       const counts = workflowAgentCounts(item.update);
@@ -439,6 +578,13 @@ function TaskRow({
           t('rightSidebar.backgroundTasks.progressSummary', {
             done: counts.done,
             total: counts.total,
+          }),
+        );
+      } else if (directChildCount > 0) {
+        parts.push(
+          t('rightSidebar.backgroundTasks.progressSummary', {
+            done: Math.max(0, directChildCount - runningDescendantCount),
+            total: directChildCount,
           }),
         );
       }
@@ -460,7 +606,7 @@ function TaskRow({
       if (duration) parts.push(duration);
     }
     return parts;
-  }, [item, modelShort, running, t]);
+  }, [directChildCount, item, modelShort, running, runningDescendantCount, t]);
 
   const activityLine = useMemo(() => {
     if (isService && detectedPort !== undefined) {
@@ -491,11 +637,18 @@ function TaskRow({
     running,
   ]);
 
+  const liveOutputLine = running ? item.liveOutputLine : undefined;
+
   const stoppableId = resolveStoppableTaskId(item);
   const isStopping = Boolean(stoppableId && stoppingTaskIds.has(stoppableId));
   const canLocateInChat = Boolean(sessionId) && Boolean(item.toolCallClientId) && !isSidebarWindow();
   const canStop = canStopItem(item, sessionId) && Boolean(stoppableId);
-  const hasRowActions = isBash || Boolean(canLocateInChat && sessionId && item.toolCallClientId) || canStop;
+  const hasChildrenToggle = directChildCount > 0 && Boolean(onToggleChildren);
+  const hasRowActions =
+    hasChildrenToggle ||
+    isBash ||
+    Boolean(canLocateInChat && sessionId && item.toolCallClientId) ||
+    canStop;
 
   const handleRowClick = useCallback(() => {
     if (isBash) {
@@ -505,121 +658,197 @@ function TaskRow({
     onOpenDetail(item.key);
   }, [isBash, item.key, onOpenDetail, onToggleBash]);
 
+  const handleChildrenToggleClick = useCallback(
+    (e: MouseEvent) => {
+      e.stopPropagation();
+      onToggleChildren?.(item.key);
+    },
+    [item.key, onToggleChildren],
+  );
+
   return (
-    <div data-background-task-row={item.key} data-background-task-kind={item.kind}>
-      <div className="flex items-start gap-1">
-        <button
-          type="button"
-          onClick={handleRowClick}
-          {...(isBash ? { 'aria-expanded': isBashExpanded } : {})}
-          className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
-        >
-          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
-            <KindIcon size={12} aria-hidden="true" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <Spinner
-                icon={StatusIcon}
-                size={13}
-                spinning={running}
-                className={cn(
-                  'shrink-0 text-[var(--text-secondary)]',
-                  item.status === 'failed' && 'text-[var(--error-fg)]',
-                )}
-              />
-              {showTypeChip && item.subagentType && (
-                <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 font-medium leading-[1.2] text-[var(--text-secondary)]">
-                  {item.subagentType}
+    <>
+      {treeRow?.groupHeader && <SwarmGroupHeaderRow group={treeRow.groupHeader} />}
+      <div
+        data-background-task-row={item.key}
+        data-background-task-kind={item.kind}
+        {...(depth > 0 ? { 'data-background-task-depth': depth } : {})}
+      >
+        <div className="relative flex items-start gap-1">
+          {depth > 0 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none flex shrink-0 self-stretch select-none pl-2"
+            >
+              {depth >= 2 && (
+                <span className="relative w-3.5 self-stretch">
+                  {treeRow?.ancestorHasNext?.[0] && (
+                    <span className="absolute bottom-0 left-1.5 top-0 border-l border-[var(--border-default)]" />
+                  )}
                 </span>
               )}
-              <span className="min-w-0 flex-1 truncate text-13 font-medium leading-[1.54] text-[var(--text-primary)]">
-                {resolvedTitle}
-              </span>
-              {isBash && (
-                <ChevronRight
-                  size={13}
+              <span className="relative w-3.5 self-stretch">
+                <span
                   className={cn(
-                    'shrink-0 text-[var(--text-tertiary)]',
-                    CHAT_CHEVRON_TRANSITION_CLASS,
-                    isBashExpanded && 'rotate-90',
+                    'absolute left-1.5 top-0 border-l border-[var(--border-default)]',
+                    treeRow?.isLastChild ? 'h-4' : 'bottom-0',
                   )}
-                  aria-hidden="true"
                 />
-              )}
+                <span className="absolute left-1.5 top-4 w-2 border-b border-[var(--border-default)]" />
+              </span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={handleRowClick}
+            {...(isBash ? { 'aria-expanded': isBashExpanded } : {})}
+            className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-hover)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+          >
+            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+              <KindIcon size={12} aria-hidden="true" />
             </span>
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-11 leading-[1.33] tabular-nums text-[var(--text-tertiary)]">
-              {metaParts.length > 0 && <span>{metaParts.join(' · ')}</span>}
-              {!isService && detectedPort !== undefined && (
-                <span
-                  data-task-local-port={detectedPort}
-                  className="font-mono text-[var(--text-secondary)]"
-                >
-                  {`localhost:${detectedPort}`}
-                </span>
-              )}
-              {exitCode !== undefined && (
-                <span
-                  data-task-exit-code={exitCode}
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Spinner
+                  icon={StatusIcon}
+                  size={13}
+                  spinning={running}
                   className={cn(
-                    'font-mono',
-                    exitCode !== 0 ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]',
+                    'shrink-0 text-[var(--text-secondary)]',
+                    item.status === 'failed' && 'text-[var(--error-fg)]',
+                    !running && item.swarmState === 'waiting' && 'text-[var(--text-tertiary)]',
+                  )}
+                />
+                {showTypeChip && item.subagentType && (
+                  <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 font-medium leading-[1.2] text-[var(--text-secondary)]">
+                    {item.subagentType}
+                  </span>
+                )}
+                <span className="min-w-0 flex-1 truncate text-13 font-medium leading-[1.54] text-[var(--text-primary)]">
+                  {resolvedTitle}
+                </span>
+                {isBash && (
+                  <ChevronRight
+                    size={13}
+                    className={cn(
+                      'shrink-0 text-[var(--text-tertiary)]',
+                      CHAT_CHEVRON_TRANSITION_CLASS,
+                      isBashExpanded && 'rotate-90',
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+              <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-11 leading-[1.33] tabular-nums text-[var(--text-tertiary)]">
+                {metaParts.length > 0 && <span>{metaParts.join(' · ')}</span>}
+                {!isService && detectedPort !== undefined && (
+                  <span
+                    data-task-local-port={detectedPort}
+                    className="font-mono text-[var(--text-secondary)]"
+                  >
+                    {`localhost:${detectedPort}`}
+                  </span>
+                )}
+                {exitCode !== undefined && (
+                  <span
+                    data-task-exit-code={exitCode}
+                    className={cn(
+                      'font-mono',
+                      exitCode !== 0 ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    {`Exit ${exitCode}`}
+                  </span>
+                )}
+                {running && item.startedAtMs !== undefined && (
+                  <RunningElapsed startedAtMs={item.startedAtMs} />
+                )}
+              </span>
+              {activityLine && (
+                <span
+                  {...(isService && detectedPort !== undefined
+                    ? { 'data-task-local-port': detectedPort }
+                    : {})}
+                  className={cn(
+                    'mt-0.5 block truncate text-11 leading-[1.33] text-[var(--text-tertiary)]',
+                    item.kind === 'bash' && 'font-mono',
+                    isService && detectedPort !== undefined && 'text-[var(--text-secondary)]',
                   )}
                 >
-                  {`Exit ${exitCode}`}
+                  {activityLine}
                 </span>
               )}
-              {running && item.startedAtMs !== undefined && (
-                <RunningElapsed startedAtMs={item.startedAtMs} />
+              {liveOutputLine && (
+                <span
+                  data-task-live-output="true"
+                  className="mt-0.5 block truncate font-mono text-11 leading-[1.33] text-[var(--text-secondary)]"
+                >
+                  {`› ${liveOutputLine}`}
+                </span>
               )}
             </span>
-            {activityLine && (
-              <span
-                {...(isService && detectedPort !== undefined
-                  ? { 'data-task-local-port': detectedPort }
-                  : {})}
-                className={cn(
-                  'mt-0.5 block truncate text-11 leading-[1.33] text-[var(--text-tertiary)]',
-                  item.kind === 'bash' && 'font-mono',
-                  isService && detectedPort !== undefined && 'text-[var(--text-secondary)]',
-                )}
-              >
-                {activityLine}
-              </span>
-            )}
-          </span>
-        </button>
-        {hasRowActions && (
-          <div className="flex shrink-0 items-center gap-0.5 pr-1 pt-1">
-            {isBash && <ExpandDetailDrawerButton itemKey={item.key} onOpenDetail={onOpenDetail} />}
-            {canLocateInChat && sessionId && item.toolCallClientId && (
-              <LocateInChatButton sessionId={sessionId} toolCallClientId={item.toolCallClientId} />
-            )}
-            {canStop && stoppableId && (
-              <StopButton taskId={stoppableId} stopping={isStopping} onStop={onStopTask} />
-            )}
-          </div>
+          </button>
+          {hasRowActions && (
+            <div className="flex shrink-0 items-center gap-0.5 pr-1 pt-1">
+              {hasChildrenToggle && (
+                <button
+                  type="button"
+                  onClick={handleChildrenToggleClick}
+                  aria-expanded={!childrenCollapsed}
+                  data-task-children-toggle={item.key}
+                  className={`inline-flex h-6 items-center gap-0.5 rounded-full bg-[var(--surface-chip)] px-1.5 text-10 font-medium tabular-nums leading-[1.2] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+                >
+                  <span>
+                    {runningDescendantCount > 0
+                      ? `${runningDescendantCount}/${directChildCount}`
+                      : `+${directChildCount}`}
+                  </span>
+                  <ChevronRight
+                    size={11}
+                    aria-hidden="true"
+                    className={cn(
+                      CHAT_CHEVRON_TRANSITION_CLASS,
+                      !childrenCollapsed && 'rotate-90',
+                    )}
+                  />
+                </button>
+              )}
+              {isBash && <ExpandDetailDrawerButton itemKey={item.key} onOpenDetail={onOpenDetail} />}
+              {canLocateInChat && sessionId && item.toolCallClientId && (
+                <LocateInChatButton sessionId={sessionId} toolCallClientId={item.toolCallClientId} />
+              )}
+              {canStop && stoppableId && (
+                <StopButton taskId={stoppableId} stopping={isStopping} onStop={onStopTask} />
+              )}
+            </div>
+          )}
+        </div>
+
+        {isBash && (
+          <Collapse open={isBashExpanded}>
+            <div
+              data-bash-inline-accordion={item.key}
+              className={cn(
+                'pr-2 pb-2 pt-0.5',
+                depth >= 2 ? 'pl-14' : depth === 1 ? 'pl-11' : 'pl-7',
+              )}
+            >
+              <BackgroundCommandDetails
+                sessionId={sessionId ?? undefined}
+                command={item.command}
+                startedAtMs={item.startedAtMs}
+                taskId={bashTaskId}
+                running={running}
+                expanded={visible && isBashExpanded}
+                resultText={running ? undefined : item.summary}
+                fallbackOutput={running ? undefined : item.summary}
+                compact
+              />
+            </div>
+          </Collapse>
         )}
       </div>
-
-      {isBash && (
-        <Collapse open={isBashExpanded}>
-          <div data-bash-inline-accordion={item.key} className="pl-7 pr-2 pb-2 pt-0.5">
-            <BackgroundCommandDetails
-              sessionId={sessionId ?? undefined}
-              command={item.command}
-              startedAtMs={item.startedAtMs}
-              taskId={bashTaskId}
-              running={running}
-              expanded={visible && isBashExpanded}
-              resultText={running ? undefined : item.summary}
-              fallbackOutput={running ? undefined : item.summary}
-              compact
-            />
-          </div>
-        </Collapse>
-      )}
-    </div>
+    </>
   );
 }
 
@@ -637,14 +866,20 @@ function SectionHeader({ label }: { label: string }) {
 
 function WorkflowDetail({
   item,
+  parentItem,
+  childItems,
   sessionId,
   stoppingTaskIds,
+  onSelectTask,
   onStopTask,
   onBack,
 }: {
   item: SessionTaskItem;
+  parentItem?: SessionTaskItem | null;
+  childItems: readonly SessionTaskItem[];
   sessionId: string | null;
   stoppingTaskIds: ReadonlySet<string>;
+  onSelectTask: (key: string) => void;
   onStopTask: (taskId: string) => void;
   onBack: () => void;
 }) {
@@ -717,9 +952,19 @@ function WorkflowDetail({
           </>
         }
       />
+      {parentItem && <ParentBreadcrumbBar parentItem={parentItem} onSelectTask={onSelectTask} />}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {model ? (
           <WorkflowProgressTree model={model} />
+        ) : childItems.length > 0 ? (
+          <div className="space-y-3 px-2 py-1">
+            <ChildTasksSection childItems={childItems} onSelectTask={onSelectTask} />
+            {(item.update?.summary || item.resultPreview) && (
+              <div className="whitespace-pre-wrap break-words text-12 leading-[1.5] text-[var(--text-secondary)]">
+                {item.update?.summary ?? item.resultPreview}
+              </div>
+            )}
+          </div>
         ) : item.update?.summary || item.resultPreview ? (
           <div className="whitespace-pre-wrap break-words px-2 py-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
             {item.update?.summary ?? item.resultPreview}
@@ -740,16 +985,20 @@ function WorkflowDetail({
 
 function BashTaskDetail({
   item,
+  parentItem,
   sessionId,
   visible,
   stoppingTaskIds,
+  onSelectTask,
   onStopTask,
   onBack,
 }: {
   item: SessionTaskItem;
+  parentItem?: SessionTaskItem | null;
   sessionId: string | null;
   visible: boolean;
   stoppingTaskIds: ReadonlySet<string>;
+  onSelectTask: (key: string) => void;
   onStopTask: (taskId: string) => void;
   onBack: () => void;
 }) {
@@ -801,6 +1050,7 @@ function BashTaskDetail({
           </>
         }
       />
+      {parentItem && <ParentBreadcrumbBar parentItem={parentItem} onSelectTask={onSelectTask} />}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 pt-3">
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-11 leading-[1.33] tabular-nums text-[var(--text-tertiary)]">
@@ -1190,18 +1440,24 @@ function CollapsibleStepTextRow({
 
 function AgentTaskDetail({
   item,
+  parentItem,
+  childItems,
   ctx,
   messages,
   visible,
   stoppingTaskIds,
+  onSelectTask,
   onStopTask,
   onBack,
 }: {
   item: SessionTaskItem;
+  parentItem?: SessionTaskItem | null;
+  childItems: readonly SessionTaskItem[];
   ctx: TabKindHostContext;
   messages: readonly ChatMessage[];
   visible: boolean;
   stoppingTaskIds: ReadonlySet<string>;
+  onSelectTask: (key: string) => void;
   onStopTask: (taskId: string) => void;
   onBack: () => void;
 }) {
@@ -1394,6 +1650,7 @@ function AgentTaskDetail({
           </>
         }
       />
+      {parentItem && <ParentBreadcrumbBar parentItem={parentItem} onSelectTask={onSelectTask} />}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 pt-3">
         <div className="flex flex-col gap-5">
           {/* 元信息栏:类型 chip · 状态 · 模型 · 实时计时 · {toolUses} · {tokens} · {duration} */}
@@ -1403,7 +1660,11 @@ function AgentTaskDetail({
                 {subagentType}
               </span>
             )}
-            <span>{t(`chat.agentTask.status.${effectiveStatus}`)}</span>
+            <span>
+              {effectiveStatus !== 'running' && (agDetail?.swarmState ?? item.swarmState) === 'waiting'
+                ? t('rightSidebar.backgroundTasks.waitingWake')
+                : t(`chat.agentTask.status.${effectiveStatus}`)}
+            </span>
             {modelLabel && (
               <span className="rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 leading-[1.33] text-[var(--text-secondary)]">
                 {modelLabel}
@@ -1414,6 +1675,9 @@ function AgentTaskDetail({
             )}
             {statsSummary && <span data-subagent-stats="true">{statsSummary}</span>}
           </div>
+
+          {/* 嵌套子任务(多层 Subagent 或子代理内部的后台/长耗时命令) */}
+          <ChildTasksSection childItems={childItems} onSelectTask={onSelectTask} />
 
           {/* 可折叠的任务指令(Prompt) */}
           {prompt && (
@@ -1597,6 +1861,7 @@ export function BackgroundTasksBody({
     enabled: visible,
     hasSignal: hasAntigravitySignal,
     keepPolling: inputs.isStreaming || hasRunningAntigravityUpdate,
+    idleWatch: visible,
     connectivityKey: deviceConnectivity,
   });
 
@@ -1764,12 +2029,36 @@ export function BackgroundTasksBody({
     [sessionId, t],
   );
 
+  // 父节点子树折叠集合(默认全部展开,让多层编排与子命令实时动作立即可见)
+  const [collapsedParentKeys, setCollapsedParentKeys] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    setCollapsedParentKeys(new Set());
+  }, [sessionId]);
+  const handleToggleChildren = useCallback((key: string) => {
+    setCollapsedParentKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const { runningRows, completedRows } = useMemo(
+    () =>
+      buildSessionTaskTreeSections({
+        runningOrdered,
+        completedResolved,
+        collapsedParentKeys,
+      }),
+    [runningOrdered, completedResolved, collapsedParentKeys],
+  );
+
   // Finished 分区折叠态:未手动切换时,无运行中任务默认展开,有运行中任务默认收起;运行排空自动展开。
   const [finishedUserOverride, setFinishedUserOverride] = useState<boolean | null>(null);
   useEffect(() => {
     setFinishedUserOverride(null);
   }, [sessionId]);
-  const finishedOpen = finishedUserOverride ?? runningOrdered.length === 0;
+  const finishedOpen = finishedUserOverride ?? runningRows.length === 0;
 
   // bash 行内联手风琴展开集合
   const [expandedBashKeys, setExpandedBashKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -1787,17 +2076,14 @@ export function BackgroundTasksBody({
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [syntheticFocusItem, setSyntheticFocusItem] = useState<SessionTaskItem | null>(null);
+  const allResolvedItems = useMemo(
+    () => [...runningOrdered, ...completedResolved],
+    [runningOrdered, completedResolved],
+  );
   const selectedItem = useMemo(() => {
     if (!selectedKey) return null;
     return (
-      runningOrdered.find(
-        (it) =>
-          it.key === selectedKey ||
-          it.taskId === selectedKey ||
-          it.toolUseId === selectedKey ||
-          it.childConversationId === selectedKey,
-      ) ??
-      completedResolved.find(
+      allResolvedItems.find(
         (it) =>
           it.key === selectedKey ||
           it.taskId === selectedKey ||
@@ -1806,7 +2092,17 @@ export function BackgroundTasksBody({
       ) ??
       (syntheticFocusItem?.key === selectedKey ? syntheticFocusItem : null)
     );
-  }, [selectedKey, runningOrdered, completedResolved, syntheticFocusItem]);
+  }, [selectedKey, allResolvedItems, syntheticFocusItem]);
+
+  const selectedParentItem = useMemo(() => {
+    if (!selectedItem?.parentKey) return null;
+    return allResolvedItems.find((it) => it.key === selectedItem.parentKey) ?? null;
+  }, [allResolvedItems, selectedItem?.parentKey]);
+
+  const selectedChildItems = useMemo(() => {
+    if (!selectedItem) return [];
+    return allResolvedItems.filter((it) => it.parentKey === selectedItem.key);
+  }, [allResolvedItems, selectedItem]);
 
   // focusTaskId(tab state)消费:bash 默认就地展开手风琴,agent/workflow 打开详情子面板。
   const focusTaskId = state.focusTaskId ?? null;
@@ -1865,8 +2161,11 @@ export function BackgroundTasksBody({
         <WorkflowDetail
           key={selectedItem.key}
           item={selectedItem}
+          parentItem={selectedParentItem}
+          childItems={selectedChildItems}
           sessionId={sessionId}
           stoppingTaskIds={stoppingTaskIds}
+          onSelectTask={handleOpenDetail}
           onStopTask={handleStopTask}
           onBack={handleBack}
         />
@@ -1877,9 +2176,11 @@ export function BackgroundTasksBody({
         <BashTaskDetail
           key={selectedItem.key}
           item={selectedItem}
+          parentItem={selectedParentItem}
           sessionId={sessionId}
           visible={visible}
           stoppingTaskIds={stoppingTaskIds}
+          onSelectTask={handleOpenDetail}
           onStopTask={handleStopTask}
           onBack={handleBack}
         />
@@ -1889,10 +2190,13 @@ export function BackgroundTasksBody({
       <AgentTaskDetail
         key={selectedItem.key}
         item={selectedItem}
+        parentItem={selectedParentItem}
+        childItems={selectedChildItems}
         ctx={ctx}
         messages={inputs.messages}
         visible={visible}
         stoppingTaskIds={stoppingTaskIds}
+        onSelectTask={handleOpenDetail}
         onStopTask={handleStopTask}
         onBack={handleBack}
       />
@@ -1902,7 +2206,7 @@ export function BackgroundTasksBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PanelHeader icon={ListTodo} title={t('rightSidebar.tabs.kinds.backgroundTasks')} />
-      {runningOrdered.length === 0 && completedResolved.length === 0 ? (
+      {runningRows.length === 0 && completedRows.length === 0 ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
           <ListTodo size={20} className="text-[var(--text-tertiary)]" aria-hidden="true" />
           <div className="text-12 leading-[1.33] text-[var(--text-tertiary)]">
@@ -1911,25 +2215,27 @@ export function BackgroundTasksBody({
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
-          {runningOrdered.length > 0 && (
+          {runningRows.length > 0 && (
             <>
               <SectionHeader label={t('rightSidebar.backgroundTasks.running')} />
-              {runningOrdered.map((item) => (
+              {runningRows.map((treeRow) => (
                 <TaskRow
-                  key={item.key}
-                  item={item}
+                  key={treeRow.item.key}
+                  item={treeRow.item}
+                  treeRow={treeRow}
                   sessionId={sessionId}
                   visible={visible}
-                  isBashExpanded={expandedBashKeys.has(item.key)}
+                  isBashExpanded={expandedBashKeys.has(treeRow.item.key)}
                   stoppingTaskIds={stoppingTaskIds}
                   onToggleBash={handleToggleBash}
+                  onToggleChildren={handleToggleChildren}
                   onOpenDetail={handleOpenDetail}
                   onStopTask={handleStopTask}
                 />
               ))}
             </>
           )}
-          {completedResolved.length > 0 && (
+          {completedRows.length > 0 && (
             <div data-background-tasks-finished-section="true">
               <button
                 type="button"
@@ -1959,15 +2265,17 @@ export function BackgroundTasksBody({
               </button>
               <Collapse open={finishedOpen}>
                 <div>
-                  {completedResolved.map((item) => (
+                  {completedRows.map((treeRow) => (
                     <TaskRow
-                      key={item.key}
-                      item={item}
+                      key={treeRow.item.key}
+                      item={treeRow.item}
+                      treeRow={treeRow}
                       sessionId={sessionId}
                       visible={visible}
-                      isBashExpanded={expandedBashKeys.has(item.key)}
+                      isBashExpanded={expandedBashKeys.has(treeRow.item.key)}
                       stoppingTaskIds={stoppingTaskIds}
                       onToggleBash={handleToggleBash}
+                      onToggleChildren={handleToggleChildren}
                       onOpenDetail={handleOpenDetail}
                       onStopTask={handleStopTask}
                     />

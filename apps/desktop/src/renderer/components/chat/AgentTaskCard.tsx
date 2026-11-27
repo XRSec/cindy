@@ -22,6 +22,7 @@ import {
   formatAgentTaskTitle,
   isAntigravityRunCommandToolName,
   isAntigravitySubagentToolName,
+  isAntigravityWorkflowToolName,
   isClaudeSubagentToolName,
   isSubagentResultError,
   stripSubagentMarkup,
@@ -50,6 +51,7 @@ import * as makerTransport from '@/lib/makerTransport';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { extractWorkflowTaskId } from '@/features/right-sidebar/plugins/background-tasks/listSessionTasks';
+import { useAntigravitySessionSubagents } from '@/features/right-sidebar/plugins/background-tasks/useAntigravitySessionSubagents';
 import { WorkflowAgentStrip } from '@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip';
 import {
   fileStatusToTaskStatus,
@@ -216,7 +218,10 @@ export function AgentTaskCard({
 }: AgentTaskCardProps) {
   const { t } = useTranslation();
   const blockId = `task:${toolCall?.clientId ?? update?.taskId ?? 'unknown'}`;
-  const isWorkflow = update?.taskType === 'local_workflow' || toolCall?.toolName === 'Workflow';
+  const isWorkflow =
+    update?.taskType === 'local_workflow' ||
+    toolCall?.toolName === 'Workflow' ||
+    isAntigravityWorkflowToolName(toolCall?.toolName);
   const isBash = update?.taskType === 'local_bash'
     || (!isWorkflow
       && isAntigravityRunCommandToolName(toolCall?.toolName)
@@ -232,14 +237,42 @@ export function AgentTaskCard({
       ? 'codex'
       : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
         ? 'pi'
-        : isAntigravitySubagentToolName(toolCall?.toolName) || isAntigravityRunCommandToolName(toolCall?.toolName)
+        : isAntigravitySubagentToolName(toolCall?.toolName)
+          || isAntigravityRunCommandToolName(toolCall?.toolName)
+          || isAntigravityWorkflowToolName(toolCall?.toolName)
           ? 'antigravity'
           : 'claude-code');
 
+  const agLiveRecords = useAntigravitySessionSubagents({
+    sessionId: sessionId ?? null,
+    enabled: provider === 'antigravity' && (isSubagent || isWorkflow) && Boolean(sessionId),
+    hasSignal: true,
+    keepPolling: false,
+  });
+  const agLiveRecord = useMemo(() => {
+    if (!isSubagent || provider !== 'antigravity' || agLiveRecords.length === 0) return null;
+    return (
+      (update?.taskId
+        ? agLiveRecords.find((item) => item.childConversationId === update.taskId)
+        : undefined) ??
+      (toolCall?.toolUseId
+        ? agLiveRecords.find((item) => item.toolUseId === toolCall.toolUseId)
+        : undefined) ??
+      null
+    );
+  }, [agLiveRecords, isSubagent, provider, toolCall?.toolUseId, update?.taskId]);
+
   const [agHistoryRecord, setAgHistoryRecord] = useState<AntigravitySubagentRecord | null>(null);
   useEffect(() => {
-    if (!isSubagent || provider !== 'antigravity' || update || !sessionId || !toolCall?.toolUseId) {
-      setAgHistoryRecord(null);
+    if (
+      !isSubagent ||
+      provider !== 'antigravity' ||
+      agLiveRecord ||
+      update ||
+      !sessionId ||
+      !toolCall?.toolUseId
+    ) {
+      if (agLiveRecord) setAgHistoryRecord(null);
       return;
     }
     let disposed = false;
@@ -252,7 +285,9 @@ export function AgentTaskCard({
     return () => {
       disposed = true;
     };
-  }, [isSubagent, provider, sessionId, toolCall?.toolUseId, update]);
+  }, [agLiveRecord, isSubagent, provider, sessionId, toolCall?.toolUseId, update]);
+
+  const effectiveAgRecord = agLiveRecord ?? agHistoryRecord;
 
   // subagent-model-chip: 子代理模型 —— 实时态优先 update.model(progress 事件
   // 带),历史重载(update 缺省)回退到从子消息反查的 subagentModel。Claude
@@ -271,7 +306,7 @@ export function AgentTaskCard({
       ? undefined
       : update?.model ?? (ambiguousMultiReceiverHistory
         ? undefined
-        : subagentModel ?? agHistoryRecord?.model ?? codexSpawnModel),
+        : subagentModel ?? effectiveAgRecord?.model ?? codexSpawnModel),
   );
   const effortRaw = isPiDurableSubagent
     ? update?.reasoningEffort ?? readInputString(toolCall?.toolInput, ['reasoningEffort', 'thinking'])
@@ -310,10 +345,16 @@ export function AgentTaskCard({
     && (toolCall?.toolName !== undefined
       ? isClaudeSubagentToolName(toolCall.toolName)
       : provider === 'claude-code');
-  const effectiveDurableStatus = durableStatus ?? agHistoryRecord?.status;
+  const effectiveDurableStatus = durableStatus ?? effectiveAgRecord?.status;
 
   const status = isWorkflow
-    ? (update?.status ?? historyFileStatus ?? (result ? 'completed' : 'running'))
+    ? (update?.status
+      ?? historyFileStatus
+      ?? (provider === 'antigravity' && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result)
+        ? (agLiveRecords.some((r) => r.status === 'running') ? 'running' : 'completed')
+        : result
+          ? 'completed'
+          : 'running'))
     : deriveAgentTaskStatus(update?.status, result, {
         persistedStatus,
         durableStatus: effectiveDurableStatus,
@@ -334,9 +375,11 @@ export function AgentTaskCard({
   const cleanedUpdateTitle = update?.title
     ? extractTaskBriefFallbackTitle(update.title).title ?? cleanSubagentPreviewText(update.title, 96) ?? update.title
     : undefined;
-  const rawTitleCandidate = (isWorkflow ? update?.workflowName : undefined)
+  const rawTitleCandidate = (isWorkflow
+    ? update?.workflowName ?? readInputString(toolCall?.toolInput, ['Description', 'description', 'ScriptPath'])
+    : undefined)
     ?? cleanedUpdateTitle
-    ?? agHistoryRecord?.title
+    ?? effectiveAgRecord?.title
     ?? readInputString(toolCall?.toolInput, ['description', 'task', 'name', 'Role'])
     ?? briefFallback.title
     ?? readInputString(toolCall?.toolInput, ['TypeName', 'Name', 'toolSummary', 'Task'])
@@ -346,7 +389,7 @@ export function AgentTaskCard({
 
   const subagentType = isSubagent
     ? (update?.subagentType
-      ?? agHistoryRecord?.subagentType
+      ?? effectiveAgRecord?.subagentType
       ?? readInputString(toolCall?.toolInput, ['subagent_type', 'TypeName', 'agentType'])
       ?? briefFallback.subagentType)
     : undefined;
@@ -355,7 +398,7 @@ export function AgentTaskCard({
   );
 
   const assignmentPrompt = isSubagent
-    ? detailText(agHistoryRecord?.prompt, rawPrompt, update?.description)
+    ? detailText(effectiveAgRecord?.prompt, rawPrompt, update?.description)
     : undefined;
   const showAssignmentPrompt = Boolean(
     assignmentPrompt && assignmentPrompt.trim() !== title.trim(),
@@ -381,13 +424,17 @@ export function AgentTaskCard({
 
   const rawSummary = spawnReceiptName
     ? (update
-        ? detailText(update.summary)
+        ? detailText(update.summary, status === 'running' ? effectiveAgRecord?.liveSummary : effectiveAgRecord?.finalReport)
         : t('chat.agentTask.subagentStarted', { name: formatAgentTaskTitle(provider, spawnReceiptName) }))
     : resultIsPiLaunchReceipt
       ? detailText(update?.summary, result)
       : resultIsInternalLaunchReceipt
-        ? detailText(update?.summary, agHistoryRecord?.finalReport, agHistoryRecord?.summary)
-        : detailText(result, update?.summary, agHistoryRecord?.finalReport, agHistoryRecord?.summary);
+        ? detailText(
+            update?.summary,
+            status === 'running' ? effectiveAgRecord?.liveSummary : effectiveAgRecord?.finalReport,
+            effectiveAgRecord?.summary,
+          )
+        : detailText(result, update?.summary, effectiveAgRecord?.finalReport, effectiveAgRecord?.summary);
 
   const cleanedSubagentSummary = isSubagent ? stripSubagentMarkup(rawSummary) : rawSummary;
   const liveSummaryPreview =
@@ -396,7 +443,7 @@ export function AgentTaskCard({
       : undefined;
   const liveActivityLine = useMemo(() => {
     if (!isSubagent || status !== 'running') return undefined;
-    const tool = update?.lastToolName?.trim();
+    const tool = (update?.lastToolName ?? effectiveAgRecord?.lastToolName)?.trim();
     if (tool && liveSummaryPreview) {
       if (liveSummaryPreview.toLowerCase().startsWith(tool.toLowerCase())) {
         return liveSummaryPreview;
@@ -404,7 +451,8 @@ export function AgentTaskCard({
       return `${tool} · ${liveSummaryPreview}`;
     }
     return liveSummaryPreview ?? tool;
-  }, [isSubagent, liveSummaryPreview, status, update?.lastToolName]);
+  }, [effectiveAgRecord?.lastToolName, isSubagent, liveSummaryPreview, status, update?.lastToolName]);
+  const liveOutputLine = isSubagent && status === 'running' ? effectiveAgRecord?.liveOutputLine : undefined;
 
   // While running, live activity already renders on the header; keep expanded
   // summary focused on settled output (or non-subagent summaries).
@@ -422,14 +470,14 @@ export function AgentTaskCard({
   const updateStartedAtMs = parseTaskTimestamp(update?.createdAt);
   const startedAtMs = sessionId && makerTransport.isRemoteSessionSticky(sessionId)
     ? updateStartedAtMs ?? toolCallStartedAtMs
-    : toolCallStartedAtMs ?? agHistoryRecord?.startedAtMs ?? updateStartedAtMs;
+    : toolCallStartedAtMs ?? effectiveAgRecord?.startedAtMs ?? updateStartedAtMs;
   const showLiveElapsed = status === 'running' && startedAtMs !== undefined;
   const endedAtMs = status === 'running' ? undefined : parseTaskTimestamp(update?.updatedAt);
   const duration = showLiveElapsed
     ? undefined
     : formatDuration(
         update?.usage?.durationMs
-          ?? agHistoryRecord?.durationMs
+          ?? effectiveAgRecord?.durationMs
           ?? (startedAtMs !== undefined && endedAtMs !== undefined && endedAtMs >= startedAtMs
             ? endedAtMs - startedAtMs
             : undefined),
@@ -475,7 +523,7 @@ export function AgentTaskCard({
 
   const panelReachable = useSidebarPanelReachable(sessionId);
   const canOpenInPanel = Boolean(sessionId) && Boolean(workflowTaskId) && panelReachable;
-  const subagentFocusId = update?.taskId ?? agHistoryRecord?.childConversationId ?? toolCall?.toolUseId;
+  const subagentFocusId = update?.taskId ?? effectiveAgRecord?.childConversationId ?? toolCall?.toolUseId;
   const canOpenSubagentInPanel =
     isPiDurableSubagent &&
     sessionAgentKind === 'pi' &&
@@ -505,38 +553,70 @@ export function AgentTaskCard({
     void openBackgroundTasksTab(sessionId, { focusTaskId: subagentFocusId });
   }, [sessionId, subagentFocusId]);
 
+  const agWorkflowAgents = useMemo(() => {
+    if (!isWorkflow || provider !== 'antigravity' || agLiveRecords.length === 0) return [];
+    return agLiveRecords.filter((r) => !r.toolUseId && (r.depth ?? 0) === 0);
+  }, [agLiveRecords, isWorkflow, provider]);
+
   const workflowSummary = useMemo(() => {
     if (!isWorkflow) return null;
     const entries = update?.workflowProgress;
-    if (!entries || entries.length === 0) return null;
-    let total = 0;
-    let done = 0;
-    let phase: string | undefined;
-    for (const entry of entries) {
-      if (entry.type !== 'workflow_agent') continue;
-      total += 1;
-      const visual = workflowAgentVisualState(entry.state);
-      if (visual === 'done' || visual === 'failed') {
-        done += 1;
-      } else if (visual === 'running' && entry.phaseTitle) {
-        phase = entry.phaseTitle;
+    if (entries && entries.length > 0) {
+      let total = 0;
+      let done = 0;
+      let phase: string | undefined;
+      for (const entry of entries) {
+        if (entry.type !== 'workflow_agent') continue;
+        total += 1;
+        const visual = workflowAgentVisualState(entry.state);
+        if (visual === 'done' || visual === 'failed') {
+          done += 1;
+        } else if (visual === 'running' && entry.phaseTitle) {
+          phase = entry.phaseTitle;
+        }
       }
+      return total > 0 ? { phase, done, total } : null;
     }
-    return total > 0 ? { phase, done, total } : null;
-  }, [isWorkflow, update?.workflowProgress]);
+    if (agWorkflowAgents.length > 0) {
+      const done = agWorkflowAgents.filter((a) => a.status !== 'running').length;
+      return { phase: undefined, done, total: agWorkflowAgents.length };
+    }
+    return null;
+  }, [agWorkflowAgents, isWorkflow, update?.workflowProgress]);
 
   const workflowAgentCells = useMemo(() => {
     if (!isWorkflow) return [];
-    return (update?.workflowProgress ?? [])
+    const fromProgress = (update?.workflowProgress ?? [])
       .filter((entry) => entry.type === 'workflow_agent')
       .map((entry) => ({
         ...(entry.state !== undefined ? { state: entry.state } : {}),
         ...(entry.label !== undefined ? { label: entry.label } : {}),
       }));
-  }, [isWorkflow, update?.workflowProgress]);
+    if (fromProgress.length > 0) return fromProgress;
+    return agWorkflowAgents.map((agent) => ({
+      state: agent.status === 'failed' ? 'failed' : agent.status === 'running' ? 'running' : 'done',
+      label: agent.title ?? agent.subagentType,
+    }));
+  }, [agWorkflowAgents, isWorkflow, update?.workflowProgress]);
 
-  const resolvedTotalTokens = update?.usage?.totalTokens ?? agHistoryRecord?.totalTokens;
-  const resolvedToolUses = update?.usage?.toolUses ?? agHistoryRecord?.toolUses;
+  const nestedSubagentCells = useMemo(() => {
+    if (!isSubagent || provider !== 'antigravity' || !effectiveAgRecord) return [];
+    const ownerId = effectiveAgRecord.childConversationId.toLowerCase();
+    const childAgents = agLiveRecords
+      .filter((r) => r.parentConversationId?.toLowerCase() === ownerId)
+      .map((r) => ({
+        state: r.status === 'failed' ? 'failed' : r.status === 'running' ? 'running' : 'done',
+        label: r.title ?? r.subagentType,
+      }));
+    const childCmds = (effectiveAgRecord.childCommands ?? []).map((c) => ({
+      state: c.status === 'failed' ? 'failed' : c.status === 'running' ? 'running' : 'done',
+      label: c.title,
+    }));
+    return [...childAgents, ...childCmds];
+  }, [agLiveRecords, effectiveAgRecord, isSubagent, provider]);
+
+  const resolvedTotalTokens = update?.usage?.totalTokens ?? effectiveAgRecord?.totalTokens;
+  const resolvedToolUses = update?.usage?.toolUses ?? effectiveAgRecord?.toolUses;
   const bashResultText = isBash ? detailText(result, update?.summary) : undefined;
   const bashLocalPort = useMemo(
     () => (isBash ? detectLocalServerPort(bashResultText, bashCommand) : undefined),
@@ -647,6 +727,19 @@ export function AgentTaskCard({
                   className="mt-0.5 block truncate text-12 leading-[1.33] text-[var(--text-tertiary)]"
                 >
                   {liveActivityLine}
+                </span>
+              )}
+              {liveOutputLine && (
+                <span
+                  data-subagent-live-output="true"
+                  className="mt-0.5 block truncate font-mono text-11 leading-[1.33] text-[var(--text-secondary)]"
+                >
+                  {`› ${liveOutputLine}`}
+                </span>
+              )}
+              {nestedSubagentCells.length > 0 && (
+                <span data-subagent-nested-strip="true" className="mt-1 block">
+                  <WorkflowAgentStrip cells={nestedSubagentCells} maxVisible={24} />
                 </span>
               )}
               {workflowSummary && (

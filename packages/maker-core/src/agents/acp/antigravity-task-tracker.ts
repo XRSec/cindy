@@ -23,7 +23,7 @@ const EXACT_CONVERSATION_UUID_RE =
 const SUBAGENT_ID_EXTRACTION_RE =
   /(?:Conversation\s*ID|conversationId|conversation_id)["\s:=]+([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i;
 const BACKGROUND_TASK_ID_RE =
-  /Tool is running as a background task with task id:\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s.,;)]+))/i;
+  /^(?:Created At:[^\r\n]*\r?\n)*Tool is running as a background task with task id:\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s.,;)]+))/i;
 const NATIVE_TASK_ID_STEP_RE =
   /^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\/task-(\d+)$/i;
 const FILE_URI_RE = /file:\/\/[^\s"'`<>]+/gi;
@@ -256,22 +256,41 @@ export interface ParsedAntigravityBackgroundCommandOutput {
 export function parseAntigravityBackgroundCommandOutput(
   fullText: string,
   rawOutput?: unknown,
+  expectedConversationId?: string,
 ): ParsedAntigravityBackgroundCommandOutput {
   const raw = asObj(rawOutput);
   const rawText = extractRawOutputText(rawOutput);
-  const combined = fullText
-    ? (rawText && rawText !== fullText ? `${fullText}\n${rawText}` : fullText)
-    : rawText;
-  const match = BACKGROUND_TASK_ID_RE.exec(combined);
-  const nativeTaskId = (match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4])?.trim()
-    || readStr(raw, ['taskId', 'task_id']);
-  const candidatePath = fileUriToLocalPath(
-    readStr(raw, ['outputFile', 'output_file', 'logAbsoluteUri', 'log_absolute_uri']),
-  ) ?? extractFirstFileUriPath(combined);
+  const candidates = [fullText.trim(), rawText.trim()].filter((s) => s.length > 0);
+  let matchedTaskId: string | undefined;
+  let matchedSourceText = '';
+  for (const candidate of candidates) {
+    const match = BACKGROUND_TASK_ID_RE.exec(candidate);
+    const id = (match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4])?.trim();
+    if (id) {
+      matchedTaskId = id;
+      matchedSourceText = candidate;
+      break;
+    }
+  }
+  const structuredTaskId = readStr(raw, ['taskId', 'task_id']);
+  let nativeTaskId = matchedTaskId ?? structuredTaskId;
+  if (nativeTaskId && expectedConversationId) {
+    const stepMatch = NATIVE_TASK_ID_STEP_RE.exec(nativeTaskId);
+    if (stepMatch?.[1] && stepMatch[1].toLowerCase() !== expectedConversationId.toLowerCase()) {
+      nativeTaskId = undefined;
+    }
+  }
+  if (!nativeTaskId) {
+    return {};
+  }
+  const candidatePath =
+    fileUriToLocalPath(
+      readStr(raw, ['outputFile', 'output_file', 'logAbsoluteUri', 'log_absolute_uri']),
+    ) ?? extractFirstFileUriPath(matchedSourceText || fullText || rawText);
   const outputFile =
     candidatePath && !isRawJsonlTranscriptPath(candidatePath) ? candidatePath : undefined;
   return {
-    ...(nativeTaskId ? { nativeTaskId } : {}),
+    nativeTaskId,
     ...(outputFile ? { outputFile } : {}),
   };
 }
@@ -325,6 +344,7 @@ export interface AntigravityTaskTrackerDeps {
   ensureNativeWatcher?: () => void;
   onActiveTasksDrained?: () => void;
   geminiDir?: () => string | undefined;
+  conversationId?: () => string | undefined;
   foregroundShellPromoteMs?: number;
   now?: () => number;
 }
@@ -628,7 +648,11 @@ export class AntigravityTaskTracker {
       }
     }
 
-    const bgOut = parseAntigravityBackgroundCommandOutput(fullText, rawOutput);
+    const bgOut = parseAntigravityBackgroundCommandOutput(
+      fullText,
+      rawOutput,
+      this.deps.conversationId?.(),
+    );
     if (bgOut.nativeTaskId) {
       this.clearTimer(entry);
       const idChanged = bgOut.nativeTaskId !== entry.nativeTaskId;
@@ -751,7 +775,11 @@ export class AntigravityTaskTracker {
         entry.description = scriptPath;
       }
     }
-    const bgOut = parseAntigravityBackgroundCommandOutput(fullText, rawOutput);
+    const bgOut = parseAntigravityBackgroundCommandOutput(
+      fullText,
+      rawOutput,
+      this.deps.conversationId?.(),
+    );
     if (!isError && (bgOut.nativeTaskId || entry.nativeBackgrounded)) {
       if (bgOut.nativeTaskId) {
         entry.nativeTaskId = bgOut.nativeTaskId;

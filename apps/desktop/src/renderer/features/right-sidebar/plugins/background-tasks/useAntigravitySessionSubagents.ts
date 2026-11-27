@@ -6,7 +6,8 @@ import * as makerTransport from '@/lib/makerTransport';
 import type { AntigravitySubagentRecord } from '../../../../../shared/antigravityChildWork';
 
 const EMPTY_SUBAGENTS: readonly AntigravitySubagentRecord[] = [];
-const POLL_INTERVAL_MS = 2_500;
+const FAST_POLL_INTERVAL_MS = 2_000;
+const IDLE_WATCH_INTERVAL_MS = 4_500;
 
 const ANTIGRAVITY_BRAIN_SIGNAL_TOOLS: ReadonlySet<string> = new Set([
   'invoke_subagent',
@@ -48,9 +49,11 @@ export function hasAntigravityBrainSignal(
 interface SessionBrainEntry {
   records: readonly AntigravitySubagentRecord[];
   listeners: Set<() => void>;
+  fastPollRefs: Set< symbol >;
+  idleWatchRefs: Set< symbol >;
   inFlight: boolean;
   timer?: ReturnType<typeof setTimeout>;
-  wantFastPoll: boolean;
+  timerDelayMs?: number;
   connectivityKey: string;
 }
 
@@ -62,8 +65,9 @@ function getOrCreateEntry(sessionId: string): SessionBrainEntry {
     entry = {
       records: EMPTY_SUBAGENTS,
       listeners: new Set(),
+      fastPollRefs: new Set(),
+      idleWatchRefs: new Set(),
       inFlight: false,
-      wantFastPoll: false,
       connectivityKey: 'local',
     };
     entriesBySession.set(sessionId, entry);
@@ -71,21 +75,46 @@ function getOrCreateEntry(sessionId: string): SessionBrainEntry {
   return entry;
 }
 
+function resolveDesiredPollDelayMs(entry: SessionBrainEntry): number | undefined {
+  const hasRunning = entry.records.some(
+    (r) => r.status === 'running' || r.childCommands?.some((c) => c.status === 'running'),
+  );
+  if (entry.fastPollRefs.size > 0 || hasRunning) {
+    return FAST_POLL_INTERVAL_MS;
+  }
+  const hasParkedSwarm = entry.records.some((r) => r.swarmState === 'waiting');
+  if (entry.idleWatchRefs.size > 0 || hasParkedSwarm) {
+    return IDLE_WATCH_INTERVAL_MS;
+  }
+  return undefined;
+}
+
 function scheduleNextIfNeeded(sessionId: string, entry: SessionBrainEntry): void {
   if (entry.listeners.size === 0) return;
-  const hasRunning = entry.records.some((r) => r.status === 'running');
-  if (!entry.wantFastPoll && !hasRunning) {
+  const desiredDelayMs = resolveDesiredPollDelayMs(entry);
+  if (desiredDelayMs === undefined) {
     if (entry.timer !== undefined) {
       clearTimeout(entry.timer);
       entry.timer = undefined;
+      entry.timerDelayMs = undefined;
     }
     return;
   }
-  if (entry.timer !== undefined || entry.inFlight) return;
+  if (entry.inFlight) return;
+  if (entry.timer !== undefined) {
+    if (entry.timerDelayMs !== undefined && entry.timerDelayMs <= desiredDelayMs) {
+      return;
+    }
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    entry.timerDelayMs = undefined;
+  }
+  entry.timerDelayMs = desiredDelayMs;
   entry.timer = setTimeout(() => {
     entry.timer = undefined;
+    entry.timerDelayMs = undefined;
     void triggerSync(sessionId, entry);
-  }, POLL_INTERVAL_MS);
+  }, desiredDelayMs);
 }
 
 async function triggerSync(sessionId: string, entry: SessionBrainEntry): Promise<void> {
@@ -99,6 +128,7 @@ async function triggerSync(sessionId: string, entry: SessionBrainEntry): Promise
   if (entry.timer !== undefined) {
     clearTimeout(entry.timer);
     entry.timer = undefined;
+    entry.timerDelayMs = undefined;
   }
   entry.inFlight = true;
   try {
@@ -120,10 +150,19 @@ export function useAntigravitySessionSubagents(opts: {
   enabled: boolean;
   hasSignal: boolean;
   keepPolling: boolean;
+  idleWatch?: boolean;
   connectivityKey?: string;
 }): readonly AntigravitySubagentRecord[] {
-  const { sessionId, enabled, hasSignal, keepPolling, connectivityKey = 'local' } = opts;
+  const {
+    sessionId,
+    enabled,
+    hasSignal,
+    keepPolling,
+    idleWatch = false,
+    connectivityKey = 'local',
+  } = opts;
   const active = Boolean(sessionId && enabled && hasSignal);
+  const subscriberToken = useMemo(() => Symbol('ag-subagent-subscriber'), []);
 
   const subscribe = useMemo(() => {
     if (!active || !sessionId) return () => () => {};
@@ -132,16 +171,21 @@ export function useAntigravitySessionSubagents(opts: {
       entry.listeners.add(cb);
       return () => {
         entry.listeners.delete(cb);
+        entry.fastPollRefs.delete(subscriberToken);
+        entry.idleWatchRefs.delete(subscriberToken);
         if (entry.listeners.size === 0) {
           if (entry.timer !== undefined) {
             clearTimeout(entry.timer);
             entry.timer = undefined;
+            entry.timerDelayMs = undefined;
           }
           entriesBySession.delete(sessionId);
+        } else {
+          scheduleNextIfNeeded(sessionId, entry);
         }
       };
     };
-  }, [active, sessionId]);
+  }, [active, sessionId, subscriberToken]);
 
   const getSnapshot = useMemo(() => {
     if (!active || !sessionId) return () => EMPTY_SUBAGENTS;
@@ -155,13 +199,24 @@ export function useAntigravitySessionSubagents(opts: {
     const entry = getOrCreateEntry(sessionId);
     const connectivityChanged = entry.connectivityKey !== connectivityKey;
     entry.connectivityKey = connectivityKey;
-    entry.wantFastPoll = keepPolling;
+    if (keepPolling) entry.fastPollRefs.add(subscriberToken);
+    else entry.fastPollRefs.delete(subscriberToken);
+    if (idleWatch) entry.idleWatchRefs.add(subscriberToken);
+    else entry.idleWatchRefs.delete(subscriberToken);
+
     if (connectivityChanged || entry.records === EMPTY_SUBAGENTS || keepPolling) {
       void triggerSync(sessionId, entry);
     } else {
       scheduleNextIfNeeded(sessionId, entry);
     }
-  }, [active, connectivityKey, keepPolling, sessionId]);
+    return () => {
+      const current = entriesBySession.get(sessionId);
+      if (!current) return;
+      current.fastPollRefs.delete(subscriberToken);
+      current.idleWatchRefs.delete(subscriberToken);
+      scheduleNextIfNeeded(sessionId, current);
+    };
+  }, [active, connectivityKey, idleWatch, keepPolling, sessionId, subscriberToken]);
 
   return records;
 }

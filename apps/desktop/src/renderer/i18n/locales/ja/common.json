@@ -11277,7 +11277,10 @@
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
       "noProgress": "進行状況の詳細はまだありません",
-      "locateInChat": "チャット内で表示"
+      "locateInChat": "チャット内で表示",
+      "waitingWake": "待機中",
+      "nestedTasks": "サブタスク",
+      "parentTask": "親タスク: {{title}}"
     },
     "resourceUsage": {
       "sections": {

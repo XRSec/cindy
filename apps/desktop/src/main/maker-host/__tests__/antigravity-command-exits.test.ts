@@ -767,4 +767,168 @@ describe('watchAntigravityCommandExits subagent & mailbox integration', () => {
       await fs.promises.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('discovers 2-level nested subagents, /swarm thread groups, live child task-<N>.log tails, and ignores quoted background-task text in completed stdout', async () => {
+    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-nested-brain-'));
+    try {
+      const parentConv = 'aaaa0000-0000-4000-8000-000000000001';
+      const workerSkeptic = 'bbbb0000-0000-4000-8000-000000000002';
+      const nestedVerifier = 'cccc0000-0000-4000-8000-000000000003';
+      const brainDir = path.join(root, 'antigravity-cli', 'brain');
+
+      const swarmDir = path.join(brainDir, parentConv, '.system_generated', 'swarm');
+      await fs.promises.mkdir(swarmDir, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(swarmDir, 'plan.json'),
+        JSON.stringify({
+          goal: { title: 'Round 2 补完 + Stage 2 滚动盲喂' },
+          tasks: { skeptic: '双盲测(24-26保留月+21-23三年)' },
+          threads: [
+            { id: 't-audit', title: '双重盲测与Stage2破案', tasks: ['skeptic'] },
+          ],
+        }),
+      );
+      await fs.promises.writeFile(
+        path.join(swarmDir, 'members.json'),
+        JSON.stringify({
+          title: '价格行为舰队',
+          members: {
+            coordinator: {
+              conversation_id: parentConv,
+              role: 'coordinator',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              killed: false,
+            },
+            skeptic: {
+              conversation_id: workerSkeptic,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              // Worker ended its turn (`mentions`) while waiting for its own background `task-683`!
+              wake_mode: 'mentions',
+              killed: false,
+              model: 'gemini-pro-orchestrator',
+            },
+          },
+        }),
+      );
+
+      // Worker `skeptic` spawns nested subagent `nestedVerifier` AND runs background `task-683`
+      const skepticState = path.join(brainDir, workerSkeptic, '.system_generated');
+      await fs.promises.mkdir(path.join(skepticState, 'subagents'), { recursive: true });
+      await fs.promises.mkdir(path.join(skepticState, 'logs'), { recursive: true });
+      await fs.promises.mkdir(path.join(skepticState, 'tasks'), { recursive: true });
+      await fs.promises.writeFile(
+        path.join(skepticState, 'subagents', `${nestedVerifier}.json`),
+        JSON.stringify({
+          conversationId: nestedVerifier,
+          state: 'SUBAGENT_STATE_COMPLETED',
+          subagentDescriptor: { typeName: 'research', role: 'Holdout Verifier' },
+        }),
+      );
+      await fs.promises.writeFile(
+        path.join(skepticState, 'tasks', 'task-683.log'),
+        '=== BLIND SET 1 ===\n\u001b[32mr3-det3-1__k1.0 | WR=37.5% PF=1.41 PnL=+33.97U\u001b[0m\n',
+      );
+      await fs.promises.writeFile(
+        path.join(skepticState, 'logs', 'transcript.jsonl'),
+        [
+          JSON.stringify({
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            created_at: '2026-11-27T15:05:00Z',
+            tool_calls: [
+              {
+                name: 'run_command',
+                args: {
+                  CommandLine: '"tail -n 5 other_transcript.jsonl"',
+                  toolSummary: '"Tail other worker transcript"',
+                },
+              },
+            ],
+          }),
+          // Completed foreground `tail` whose stdout contains quoted "Tool is running as a background task..." -> MUST NOT become a running childCommand!
+          JSON.stringify({
+            step_index: 2,
+            type: 'GENERIC',
+            status: 'DONE',
+            created_at: '2026-11-27T15:05:01Z',
+            content:
+              'Created At: 2026-11-27T23:05:01+08:00\nCompleted At: 2026-11-27T23:05:01+08:00\nCommand exited with code 0.\n\nCommand output:\nTool is running as a background task with task id: f116682f-11e6-47de-acfa-470c7d30962d/task-564',
+          }),
+          JSON.stringify({
+            step_index: 682,
+            type: 'PLANNER_RESPONSE',
+            created_at: '2026-11-27T15:07:10Z',
+            tool_calls: [
+              {
+                name: 'run_command',
+                args: {
+                  CommandLine: '"npx tsx eval_holdout.ts"',
+                  toolSummary: '"Run 12-window blind evaluation"',
+                },
+              },
+            ],
+          }),
+          JSON.stringify({
+            step_index: 683,
+            type: 'GENERIC',
+            status: 'RUNNING',
+            created_at: '2026-11-27T15:07:14Z',
+            content: `Created At: 2026-11-27T23:07:14+08:00\nTool is running as a background task with task id: ${workerSkeptic}/task-683\nTask Description: npx tsx eval_holdout.ts`,
+          }),
+        ].join('\n') + '\n',
+      );
+
+      const nestedLogs = path.join(brainDir, nestedVerifier, '.system_generated', 'logs');
+      await fs.promises.mkdir(nestedLogs, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(nestedLogs, 'transcript.jsonl'),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-11-27T15:06:00Z',
+          content: 'Holdout check clean.',
+        }) + '\n',
+      );
+
+      const all = await readAntigravitySubagentsFromBrain(root, parentConv);
+      expect(all).toHaveLength(2);
+      const skepticRec = all.find((r) => r.childConversationId === workerSkeptic)!;
+      const nestedRec = all.find((r) => r.childConversationId === nestedVerifier)!;
+
+      // Skeptic stays `running` with `swarmState: 'working'` while `task-683` is running, and surfaces live log tail!
+      expect(skepticRec).toMatchObject({
+        title: '双盲测(24-26保留月+21-23三年)',
+        subagentType: 'skeptic',
+        status: 'running',
+        swarmState: 'working',
+        swarmTitle: 'Round 2 补完 + Stage 2 滚动盲喂',
+        swarmGroup: { id: 't-audit', title: '双重盲测与Stage2破案' },
+        liveOutputLine: 'r3-det3-1__k1.0 | WR=37.5% PF=1.41 PnL=+33.97U',
+      });
+      expect(skepticRec.childCommands).toHaveLength(1);
+      expect(skepticRec.childCommands?.[0]).toMatchObject({
+        taskId: `${workerSkeptic}/task-683`,
+        title: 'Run 12-window blind evaluation',
+        status: 'running',
+        liveOutputLine: 'r3-det3-1__k1.0 | WR=37.5% PF=1.41 PnL=+33.97U',
+      });
+
+      // Nested depth-1 subagent carries `parentConversationId` and `depth: 1`, and can be focused directly!
+      expect(nestedRec).toMatchObject({
+        childConversationId: nestedVerifier,
+        parentConversationId: workerSkeptic,
+        depth: 1,
+        title: 'Holdout Verifier',
+        status: 'completed',
+      });
+      const focusedNested = await readAntigravitySubagentsFromBrain(root, parentConv, nestedVerifier);
+      expect(focusedNested).toHaveLength(1);
+      expect(focusedNested[0]?.finalReport).toBe('Holdout check clean.');
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true });
+    }
+  });
 });
