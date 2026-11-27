@@ -935,6 +935,7 @@ import {
   createPiIdleReleaseWatcher,
   createPiIdleReleaseClose,
   createPiIdleReleaseCandidateQueries,
+  DEFAULT_BOT_IDLE_RELEASE_MINUTES,
   DEFAULT_PI_IDLE_RELEASE_MINUTES,
   type PiIdleReleaseWatcher,
 } from './piIdleReleaseWatcher.js';
@@ -17630,6 +17631,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   piIdleReleaseWatcher = createPiIdleReleaseWatcher({
     closeSession: createPiIdleReleaseClose(maker, withRehydrateCloseSuppressed),
     readIdleReleaseMinutes: () => DEFAULT_PI_IDLE_RELEASE_MINUTES,
+    readBotIdleReleaseMinutes: () => DEFAULT_BOT_IDLE_RELEASE_MINUTES,
     ...createPiIdleReleaseCandidateQueries(getDbClient),
     getSession: (sessionId) => maker.getSession(sessionId) ?? null,
     withSessionLock: withSendToSessionLock,

@@ -132,6 +132,7 @@ class GroupOrchestratorChatHook {
   private broadcaster: ChangedBroadcaster = () => undefined;
   private laneReleaser: GroupLaneReleaser | null = null;
   private readonly seenInboundMessageIds = new Set<string>();
+  private readonly lastKnownFileStamps = new Map<string, string | null>();
 
   setChangedBroadcaster(fn: ChangedBroadcaster): void {
     this.broadcaster = fn;
@@ -303,9 +304,13 @@ class GroupOrchestratorChatHook {
   async resolveGroupTurnBlackboard(
     params: ResolveGroupTurnBlackboardParams,
   ): Promise<ResolvedGroupTurnBlackboard> {
-    const blackboard = await groupTaskBlackboardStore
-      .read(params.groupId, { legacyProjectDir: params.projectDir })
-      .catch(() => null);
+    const [blackboard, stamp] = await Promise.all([
+      groupTaskBlackboardStore
+        .read(params.groupId, { legacyProjectDir: params.projectDir })
+        .catch(() => null),
+      groupTaskBlackboardStore.readFileStamp(params.groupId).catch(() => null),
+    ]);
+    this.lastKnownFileStamps.set(params.groupId, stamp);
     let blackboardFilePath: string | null = null;
     try {
       blackboardFilePath = groupTaskBlackboardStore.resolveFilePath(params.groupId);
@@ -331,6 +336,19 @@ class GroupOrchestratorChatHook {
   ): Promise<BeforeDeliverSettlementResult> {
     const { cleanReply, patches } = extractAndStripBlackboardPatch(params.rawText);
     if (patches.length === 0) {
+      const nextStamp = await groupTaskBlackboardStore.readFileStamp(params.groupId).catch(() => null);
+      const prevStamp = this.lastKnownFileStamps.get(params.groupId) ?? null;
+      if (nextStamp !== null && nextStamp !== prevStamp) {
+        this.lastKnownFileStamps.set(params.groupId, nextStamp);
+        const board = await groupTaskBlackboardStore
+          .read(params.groupId, { legacyProjectDir: params.projectDir })
+          .catch(() => null);
+        this.emitChanged({
+          kind: 'blackboard',
+          groupId: params.groupId,
+        });
+        return { text: cleanReply || params.rawText, patched: true, blackboard: board };
+      }
       return { text: cleanReply || params.rawText, patched: false };
     }
 
@@ -345,6 +363,8 @@ class GroupOrchestratorChatHook {
       return { text: cleanReply, patched: false };
     }
 
+    const updatedStamp = await groupTaskBlackboardStore.readFileStamp(params.groupId).catch(() => null);
+    this.lastKnownFileStamps.set(params.groupId, updatedStamp);
     this.emitChanged({
       kind: 'blackboard',
       groupId: params.groupId,
@@ -359,6 +379,7 @@ class GroupOrchestratorChatHook {
 
   clearForTests(): void {
     this.seenInboundMessageIds.clear();
+    this.lastKnownFileStamps.clear();
     this.laneReleaser = null;
   }
 }

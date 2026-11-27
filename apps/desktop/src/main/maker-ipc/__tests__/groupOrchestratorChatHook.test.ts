@@ -115,6 +115,36 @@ describe('groupOrchestratorHook & IPC handlers', () => {
     expect(settled.blackboard?.pendingFinalization.moCi).toHaveLength(1);
   });
 
+  it('broadcasts blackboard change at settlement when a companion edits blackboard.json directly via file tools', async () => {
+    const { writeFile, mkdir } = await import('node:fs/promises');
+    await groupOrchestratorHook.resolveGroupTurnBlackboard({ groupId: 'grp-direct' });
+
+    const filePath = groupTaskBlackboardStore.resolveFilePath('grp-direct');
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        version: 2,
+        groupId: 'grp-direct',
+        status: 'in_progress',
+        sessionEpoch: 1,
+        activeStreams: [{ id: 's1', title: 'Direct file edit', owner: 'moAdmin', status: 'done', updatedAt: '2026-11-27T04:10:00Z' }],
+        pendingFinalization: { moCi: [], moDoc: [], moGit: [] },
+      }),
+      'utf8',
+    );
+
+    const settled = await groupOrchestratorHook.beforeDeliverSettlement({
+      groupId: 'grp-direct',
+      botId: 'moAdmin',
+      rawText: '已直接更新 blackboard.json 结项。',
+    });
+
+    expect(settled.patched).toBe(true);
+    expect(settled.blackboard?.status).toBe('done');
+    expect(events.some((e) => e.kind === 'blackboard' && e.groupId === 'grp-direct')).toBe(true);
+  });
+
   it('releaseGroupTaskThreadLanes scopes cleanly between main group lanes and thread lanes', async () => {
     const archived: string[][] = [];
     const closed: string[] = [];

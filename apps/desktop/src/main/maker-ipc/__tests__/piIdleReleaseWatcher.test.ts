@@ -434,4 +434,49 @@ describe('createPiIdleReleaseWatcher', () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(listCandidates).toHaveBeenCalledOnce();
   });
+
+  it('applies shorter readBotIdleReleaseMinutes threshold to source=bot while keeping desktop at 30m', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, agent_kind TEXT, status TEXT, source TEXT, orca_role TEXT,
+        hidden_at INTEGER, remote_host_id TEXT, agent_device_id TEXT,
+        updated_at INTEGER, last_turn_ended_at INTEGER, user_send_at INTEGER
+      )`);
+      const nowMs = 40 * 60_000;
+      const insert = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      // Bot session idle for 8m (> 6m bot TTL, < 30m desktop TTL) -> released
+      insert.run('bot-idle-8m', 'antigravity', 'active', 'bot', null, null, null, null, 0, nowMs - 8 * 60_000, 0);
+      // Bot session idle for 3m (< 6m bot TTL) -> kept
+      insert.run('bot-idle-3m', 'antigravity', 'active', 'bot', null, null, null, null, 0, nowMs - 3 * 60_000, 0);
+      // Desktop session idle for 10m (< 30m desktop TTL) -> kept
+      insert.run('desktop-idle-10m', 'antigravity', 'active', 'desktop', null, null, null, null, 0, nowMs - 10 * 60_000, 0);
+
+      const queries = createPiIdleReleaseCandidateQueries(() => ({ drizzle: drizzle(sqlite) }));
+      const closedIds: string[] = [];
+      const { watcher } = createDeps({
+        now: vi.fn(() => nowMs),
+        readIdleReleaseMinutes: vi.fn(() => 30),
+        readBotIdleReleaseMinutes: vi.fn(() => 6),
+        ...queries,
+        closeSession: vi.fn(async (s) => {
+          closedIds.push(s.id);
+          return true;
+        }),
+        getSession: vi.fn((id) => ({
+          id,
+          isTurnRunning: () => false,
+          listBackgroundTasks: () => [],
+          countPendingWakeContinuations: () => 0,
+          manageAsyncUserQuestions: () => ({ questions: [] }),
+          closeIfIdle: async () => true,
+        })),
+      });
+
+      await watcher.scanNow();
+      expect(closedIds).toEqual(['bot-idle-8m']);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

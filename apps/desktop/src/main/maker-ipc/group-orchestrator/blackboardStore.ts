@@ -38,32 +38,67 @@ function emptyFinalizationQueue(): PendingFinalizationQueue {
   return { moCi: [], moDoc: [], moGit: [] };
 }
 
+function normalizePendingItems(items: unknown, fallbackBotId?: string | null): PendingFinalizationItem[] {
+  if (typeof items === 'string' && items.trim()) {
+    return [
+      {
+        id: makeItemId('fin'),
+        requestedByBotId: fallbackBotId ?? null,
+        note: items.trim(),
+        requestedAt: new Date().toISOString(),
+      },
+    ];
+  }
+  if (!Array.isArray(items)) return [];
+  const out: PendingFinalizationItem[] = [];
+  for (const item of items) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({
+        id: makeItemId('fin'),
+        requestedByBotId: fallbackBotId ?? null,
+        note: item.trim(),
+        requestedAt: new Date().toISOString(),
+      });
+    } else if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).note === 'string') {
+      const rec = item as Record<string, unknown>;
+      const note = String(rec.note).trim();
+      if (note) {
+        out.push({
+          id: typeof rec.id === 'string' && rec.id ? rec.id : makeItemId('fin'),
+          requestedByBotId:
+            typeof rec.requestedByBotId === 'string' ? rec.requestedByBotId : (fallbackBotId ?? null),
+          note,
+          requestedAt:
+            typeof rec.requestedAt === 'string' && rec.requestedAt ? rec.requestedAt : new Date().toISOString(),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function mergePendingItems(target: PendingFinalizationItem[], extra: PendingFinalizationItem[]): void {
+  for (const item of extra) {
+    if (!target.some((existing) => existing.id === item.id || existing.note === item.note)) {
+      target.push(item);
+    }
+  }
+}
+
 function normalizeQueue(raw: unknown): PendingFinalizationQueue {
   if (!raw || typeof raw !== 'object') return emptyFinalizationQueue();
   const obj = raw as Record<string, unknown>;
-  const normList = (items: unknown): PendingFinalizationItem[] =>
-    Array.isArray(items)
-      ? items
-          .filter((i): i is Record<string, unknown> => !!i && typeof i === 'object' && typeof (i as Record<string, unknown>).note === 'string')
-          .map((i) => ({
-            id: typeof i.id === 'string' && i.id ? i.id : makeItemId('fin'),
-            requestedByBotId: typeof i.requestedByBotId === 'string' ? i.requestedByBotId : null,
-            note: String(i.note).trim(),
-            requestedAt: typeof i.requestedAt === 'string' && i.requestedAt ? i.requestedAt : new Date().toISOString(),
-          }))
-          .filter((i) => i.note.length > 0)
-      : [];
   return {
-    moCi: normList(obj.moCi),
-    moDoc: normList(obj.moDoc),
-    moGit: normList(obj.moGit),
+    moCi: normalizePendingItems(obj.moCi),
+    moDoc: normalizePendingItems(obj.moDoc),
+    moGit: normalizePendingItems(obj.moGit),
   };
 }
 
 function normalizeBoard(raw: Record<string, unknown>, groupId: string): GroupBlackboard {
   const now = new Date().toISOString();
   const statusRaw = typeof raw.status === 'string' ? raw.status : 'idle';
-  const status: GroupBlackboardStatus = VALID_STATUSES.has(statusRaw)
+  let status: GroupBlackboardStatus = VALID_STATUSES.has(statusRaw)
     ? (statusRaw as GroupBlackboardStatus)
     : statusRaw === 'clarifying' || statusRaw === 'ready_for_dev' || statusRaw === 'in_review'
       ? 'in_progress'
@@ -94,6 +129,72 @@ function normalizeBoard(raw: Record<string, unknown>, groupId: string): GroupBla
     .filter((entry) => entry.summary.length > 0)
     .slice(-MAX_ACTIVITY_ENTRIES);
 
+  const pendingFinalization = normalizeQueue(raw.pendingFinalization);
+  const activeStreams: ActiveWorkStream[] = [];
+  if (Array.isArray(raw.activeStreams)) {
+    for (const item of raw.activeStreams) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+      if (!title) continue;
+      const rawStreamStatus = typeof rec.status === 'string' ? rec.status : 'doing';
+      const streamStatus: ActiveWorkStream['status'] =
+        rawStreamStatus === 'done' || rawStreamStatus === 'completed'
+          ? 'done'
+          : rawStreamStatus === 'blocked'
+            ? 'blocked'
+            : 'doing';
+      const assigneeBotId =
+        typeof rec.assigneeBotId === 'string' && rec.assigneeBotId.trim()
+          ? rec.assigneeBotId.trim()
+          : typeof rec.owner === 'string' && rec.owner.trim()
+            ? rec.owner.trim()
+            : null;
+      const files = Array.isArray(rec.files)
+        ? rec.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        : undefined;
+      const streamUpdatedAt = typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now;
+      activeStreams.push({
+        id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : makeItemId('stream'),
+        title,
+        status: streamStatus,
+        assigneeBotId,
+        ...(files && files.length > 0 ? { files } : {}),
+        updatedAt: streamUpdatedAt,
+      });
+      if (streamStatus !== 'done') {
+        mergePendingItems(pendingFinalization.moCi, normalizePendingItems(rec.requestMoCi, assigneeBotId));
+        mergePendingItems(pendingFinalization.moDoc, normalizePendingItems(rec.requestMoDoc, assigneeBotId));
+        mergePendingItems(pendingFinalization.moGit, normalizePendingItems(rec.requestMoGit, assigneeBotId));
+      }
+    }
+  }
+
+  const todos = Array.isArray(raw.todos) ? (raw.todos as TaskTodoItem[]) : [];
+  const hasPendingBatch =
+    pendingFinalization.moCi.length > 0 ||
+    pendingFinalization.moDoc.length > 0 ||
+    pendingFinalization.moGit.length > 0;
+  const hasOpenTodo = todos.some((t) => !t.done);
+  // Reconcile top-level status when companions hand-edit activeStreams without updating root status.
+  if (
+    status === 'in_progress' &&
+    activeStreams.length > 0 &&
+    activeStreams.every((s) => s.status === 'done') &&
+    !hasPendingBatch &&
+    !hasOpenTodo
+  ) {
+    status = 'done';
+  }
+
+  let latestUpdatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : '';
+  for (const s of activeStreams) {
+    if (s.updatedAt > latestUpdatedAt) latestUpdatedAt = s.updatedAt;
+  }
+  for (const entry of recentActivity) {
+    if (entry.at > latestUpdatedAt) latestUpdatedAt = entry.at;
+  }
+
   return {
     version: 2,
     groupId: typeof raw.groupId === 'string' && raw.groupId.trim() ? raw.groupId.trim() : groupId,
@@ -105,24 +206,20 @@ function normalizeBoard(raw: Record<string, unknown>, groupId: string): GroupBla
         ? Math.floor(raw.sessionEpoch)
         : 0,
     threadEpochs,
-    activeStreams: Array.isArray(raw.activeStreams)
-      ? (raw.activeStreams as ActiveWorkStream[]).filter(
-          (s) => !!s && typeof s === 'object' && typeof s.title === 'string',
-        )
-      : [],
-    pendingFinalization: normalizeQueue(raw.pendingFinalization),
+    activeStreams,
+    pendingFinalization,
     confirmedConstraints: Array.isArray(raw.confirmedConstraints)
       ? (raw.confirmedConstraints as ConfirmedConstraint[])
       : [],
     openQuestionsAndGuesses: Array.isArray(raw.openQuestionsAndGuesses)
       ? (raw.openQuestionsAndGuesses as OpenQuestionOrGuess[])
       : [],
-    todos: Array.isArray(raw.todos) ? (raw.todos as TaskTodoItem[]) : [],
+    todos,
     artifacts: Array.isArray(raw.artifacts) ? (raw.artifacts as TaskArtifactRef[]) : [],
     recentActivity,
     summary: typeof raw.summary === 'string' ? raw.summary : null,
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
-    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+    updatedAt: latestUpdatedAt || now,
   };
 }
 
@@ -168,6 +265,18 @@ export class GroupBlackboardStore {
       throw new Error('ownerRoot and groupId are required for GroupBlackboardStore');
     }
     return botGroupBlackboardPath(ownerRoot, gid);
+  }
+
+  async readFileStamp(groupId: string, options?: BlackboardScopeOptions): Promise<string | null> {
+    const gid = groupId.trim();
+    const ownerRoot = this.resolveOwnerRoot(options?.ownerRoot);
+    if (!gid || !ownerRoot) return null;
+    try {
+      const stat = await fs.stat(botGroupBlackboardPath(ownerRoot, gid));
+      return `${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      return null;
+    }
   }
 
   private enqueueMutation<T>(filePath: string, fn: () => Promise<T>): Promise<T> {

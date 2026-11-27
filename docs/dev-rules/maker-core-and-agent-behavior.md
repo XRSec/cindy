@@ -454,6 +454,10 @@ Claude 回退／编辑重发的目标之前没有可续接的 assistant（首条
 Claude 用本机保存点），再关闭会话；`rewind.commit` 在同一事务里软删目标、清掉
 `sdk_session_id` 并写入隐藏 `context_rebuild`（reason `message-rewind`），把目标之前仍保留的
 可见历史作为交接，下次任意入口发送时注入全新原生会话，没有 user 历史时交接为空。
+Antigravity 同样走可移植交接与本机保存点路径：`fork` 与侧聊经 `maker-orchestration/fork.ts`
+复制前缀并写入 `context_rebuild`（`reason = native-session-recovery`，`sourceAgentKind = antigravity`；
+首条消息之前无前缀时不写空交接），回退与编辑重发经 `maker-orchestration/rewind.ts`
+用本机 Git 保存点回滚文件、软删目标并写入 `message-rewind` 交接，下次发送时在新会话注入。
 Desktop 发送事务遇到必须占据输入开头的原生命令（Claude 的 `/compact`、Learn 调用及
 Pi 的 slash 输入）时保留待发送交接，在下一条可附带上下文的消息中注入；命令被接受
 不代表交接已送达，不消费内存或持久化的交接标记。回归见

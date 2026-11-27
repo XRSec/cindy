@@ -115,4 +115,70 @@ describe('GroupBlackboardStore (single-file group blackboard)', () => {
     expect(threadReset.board.threadEpochs['thread-99']).toBe(1);
     expect(threadReset.board.sessionEpoch).toBe(1);
   });
+
+  it('normalizes hand-edited blackboard.json fields (owner, embedded requestMoCi, and auto-reconciled done status)', async () => {
+    const filePath = botGroupBlackboardPath(ownerRoot, 'grp-hand-edit');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        version: 2,
+        groupId: 'grp-hand-edit',
+        status: 'in_progress',
+        sessionEpoch: 2,
+        activeStreams: [
+          {
+            id: 's1',
+            title: 'Trial merge PR #16-#20',
+            owner: 'moCode',
+            status: 'in_progress',
+            requestMoCi: ['node --test'],
+            updatedAt: '2026-11-27T03:05:00.000Z',
+          },
+        ],
+        pendingFinalization: { moCi: [], moDoc: [], moGit: [] },
+        updatedAt: '2026-11-27T02:59:00.000Z',
+      }),
+      'utf8',
+    );
+
+    const active = await store.read('grp-hand-edit');
+    expect(active?.status).toBe('in_progress');
+    expect(active?.activeStreams[0]).toMatchObject({
+      id: 's1',
+      status: 'doing',
+      assigneeBotId: 'moCode',
+    });
+    expect(active?.pendingFinalization.moCi.map((i) => i.note)).toEqual(['node --test']);
+    expect(active?.updatedAt).toBe('2026-11-27T03:05:00.000Z');
+
+    // When all streams finish and pending queues are empty, root status reconciles to 'done'
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        version: 2,
+        groupId: 'grp-hand-edit',
+        status: 'in_progress',
+        sessionEpoch: 2,
+        activeStreams: [
+          {
+            id: 's1',
+            title: 'Trial merge PR #16-#20',
+            owner: 'moAdmin',
+            status: 'done',
+            requestMoCi: [],
+            updatedAt: '2026-11-27T04:09:30.000Z',
+          },
+        ],
+        pendingFinalization: { moCi: [], moDoc: [], moGit: [] },
+        updatedAt: '2026-11-27T02:59:00.000Z',
+      }),
+      'utf8',
+    );
+    const completed = await store.read('grp-hand-edit');
+    expect(completed?.status).toBe('done');
+    expect(completed?.activeStreams[0]?.assigneeBotId).toBe('moAdmin');
+    expect(completed?.pendingFinalization.moCi).toHaveLength(0);
+    expect(completed?.updatedAt).toBe('2026-11-27T04:09:30.000Z');
+  });
 });

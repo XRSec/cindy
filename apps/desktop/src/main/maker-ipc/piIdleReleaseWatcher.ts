@@ -46,11 +46,14 @@ export const piIdleReleaseCandidateWhere = () =>
     isNull(sessions.agentDeviceId),
   );
 
-/** 普通 pi 会话进入空闲回收前的闲置时长(分钟)。与远端 pi daemon 的 30min 口径一致。 */
+/** 普通 pi / antigravity 前台会话进入空闲回收前的闲置时长(分钟)。与远端 pi daemon 的 30min 口径一致。 */
 export const DEFAULT_PI_IDLE_RELEASE_MINUTES = 30;
 
-/** 扫描周期：比 TTL 小一个量级即可，单个扫描只查一次本地 sessions 表(数百行)。 */
-export const DEFAULT_PI_IDLE_SCAN_INTERVAL_MS = 5 * 60_000;
+/** 伙伴后台会话（`source = 'bot'`，含群聊专线与秒回 `NO_REPLY` 的辅助伙伴）进入空闲回收前的闲置时长(分钟)。 */
+export const DEFAULT_BOT_IDLE_RELEASE_MINUTES = 6;
+
+/** 扫描周期：比伙伴空闲 TTL 小一个量级，单个扫描只查一次本地 sessions 表(数百行)。 */
+export const DEFAULT_PI_IDLE_SCAN_INTERVAL_MS = 2 * 60_000;
 
 /** SQL 侧选出的候选：只带回收决策需要的字段。 */
 export interface PiIdleReleaseCandidate {
@@ -58,6 +61,8 @@ export interface PiIdleReleaseCandidate {
   id: string;
   /** 闲置起点：max(updated_at, last_turn_ended_at, user_send_at)，用于日志归因。 */
   idleSinceMs: number;
+  /** 会话来源（例如 `'bot'` 用于应用更短的伙伴后台空闲回收阈值）。 */
+  source?: string | null;
 }
 
 /** 运行时会话面：只暴露回收决策需要读的状态。 */
@@ -86,14 +91,25 @@ export function createPiIdleReleaseCandidateQueries(getDbClient: () => Pick<DbCl
   'listCandidates' | 'readIdleSinceMs'
 > {
   return {
-    listCandidates: async (idleBeforeMs) => {
+    listCandidates: async (idleBeforeMs, botIdleBeforeMs = idleBeforeMs) => {
       const idleSince = piIdleReleaseIdleSince();
+      const idlePredicate =
+        botIdleBeforeMs === idleBeforeMs
+          ? sql`${idleSince} < ${idleBeforeMs}`
+          : or(
+              and(eq(sessions.source, 'bot'), sql`${idleSince} < ${botIdleBeforeMs}`),
+              and(sql`${sessions.source} <> 'bot'`, sql`${idleSince} < ${idleBeforeMs}`),
+            );
       const rows = await getDbClient()
         .drizzle
-        .select({ id: sessions.id, idleSinceMs: idleSince })
+        .select({ id: sessions.id, idleSinceMs: idleSince, source: sessions.source })
         .from(sessions)
-        .where(and(piIdleReleaseCandidateWhere(), sql`${idleSince} < ${idleBeforeMs}`));
-      return rows.map((row) => ({ id: row.id, idleSinceMs: Number(row.idleSinceMs) }));
+        .where(and(piIdleReleaseCandidateWhere(), idlePredicate));
+      return rows.map((row) => ({
+        id: row.id,
+        idleSinceMs: Number(row.idleSinceMs),
+        ...(botIdleBeforeMs !== idleBeforeMs ? { source: row.source } : {}),
+      }));
     },
     readIdleSinceMs: async (sessionId) => {
       const [row] = await getDbClient()
@@ -116,7 +132,9 @@ export interface PiIdleReleaseTimer {
 export interface PiIdleReleaseWatcherDeps {
   /** `<= 0` 关闭回收(与 Orca 的 workerIdleReleaseMinutes 同语义)。 */
   readIdleReleaseMinutes(): number;
-  listCandidates(idleBeforeMs: number): Promise<readonly PiIdleReleaseCandidate[]>;
+  /** 可选：为 `source = 'bot'` 单独配置更短的空闲回收分钟数；未提供时沿用 `readIdleReleaseMinutes()`。 */
+  readBotIdleReleaseMinutes?(): number;
+  listCandidates(idleBeforeMs: number, botIdleBeforeMs?: number): Promise<readonly PiIdleReleaseCandidate[]>;
   getSession(sessionId: string): PiIdleReleaseSession | null;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   hasPendingInput(sessionId: string): Promise<boolean>;
@@ -157,9 +175,17 @@ export function createPiIdleReleaseWatcher(
     try {
       const idleReleaseMinutes = deps.readIdleReleaseMinutes();
       if (idleReleaseMinutes <= 0) return;
+      const botMinutesRaw = deps.readBotIdleReleaseMinutes?.();
+      const botIdleMinutes =
+        botMinutesRaw !== undefined && botMinutesRaw > 0 ? botMinutesRaw : idleReleaseMinutes;
 
-      const idleBeforeMs = deps.now() - idleReleaseMinutes * 60_000;
-      const candidates = await deps.listCandidates(idleBeforeMs);
+      const nowMs = deps.now();
+      const idleBeforeMs = nowMs - idleReleaseMinutes * 60_000;
+      const botIdleBeforeMs = nowMs - botIdleMinutes * 60_000;
+      const candidates =
+        botIdleBeforeMs === idleBeforeMs
+          ? await deps.listCandidates(idleBeforeMs)
+          : await deps.listCandidates(idleBeforeMs, botIdleBeforeMs);
       for (const candidate of candidates) {
         try {
           await deps.withSessionLock(candidate.id, async () => {
@@ -180,7 +206,9 @@ export function createPiIdleReleaseWatcher(
             // 用锁内的最新活动时间复核阈值，避免把刚用过的会话提前回收。
             const idleSinceMs = await deps.readIdleSinceMs(candidate.id);
             if (idleSinceMs === null) return;
-            if (deps.now() - idleSinceMs < idleReleaseMinutes * 60_000) return;
+            const effectiveIdleMinutes =
+              candidate.source === 'bot' ? botIdleMinutes : idleReleaseMinutes;
+            if (deps.now() - idleSinceMs < effectiveIdleMinutes * 60_000) return;
 
             // Async questions can outlive a turn; closing would expire an unanswered card.
             if ((session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0) return;
@@ -192,7 +220,7 @@ export function createPiIdleReleaseWatcher(
             deps.log.info('piIdleWatcher: released idle session', {
               sessionId: candidate.id,
               idleMs: Math.max(0, deps.now() - idleSinceMs),
-              idleThresholdMin: idleReleaseMinutes,
+              idleThresholdMin: effectiveIdleMinutes,
             });
           });
         } catch (err) {

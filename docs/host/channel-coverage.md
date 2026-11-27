@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`9e098a937a`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`bdf4225b59`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,41 +10,43 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 941 + 32 + 50 = 1023**；巡检实际调用到 **131** 个（666 次，其中 A 129）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 1001 + 32 + 55 = 1088**；巡检实际调用到 **131** 个（666 次，其中 A 128）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
 | contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 84（巡检调用 35） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 941（巡检调用 128） |
-| **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 363（巡检调用 70） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 1001（巡检调用 126） |
+| **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 370（巡检调用 70） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 5（巡检调用 1） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 11） |
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） | 8（巡检调用 8） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） | 6（巡检调用 3） |
 | **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 | 6（巡检调用 2） |
-| **C** | 跨两边，按处理方式分四种 | 97（巡检调用 4） |
+| **C** | 跨两边，按处理方式分四种 | 102（巡检调用 5） |
 | 　C-后台 | | 32（巡检调用 2） |
-| 　C-两段式（窗口做界面动作，数据调 Host） | | 50（巡检调用 0） |
+| 　C-两段式（窗口做界面动作，数据调 Host） | | 55（巡检调用 1） |
 | 　C-窗口本地 | | 11（巡检调用 2） |
 | 　C-专项设计（安全边界） | | 4（巡检调用 0） |
-| 合计 | | 1512 |
+| 合计 | | 1584 |
 
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
-已注册 **373**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 14。
+已注册 **373**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 21。
 
-判定依据：A:default 131、A:rule 810、B:rule 363、C:dependency 27、C:rule 70、R:rule 6、S:dependency 14、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 171、A:rule 830、B:rule 370、C:dependency 29、C:rule 73、R:rule 6、S:dependency 14、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
-未能静态解析通道名的注册点 2 处（不计入上表）：
+未能静态解析通道名的注册点 4 处（不计入上表）：
 
 - `device-link/linkTraffic.desktop.ts` — `channels.REGISTER`
 - `device-link/linkTraffic.desktop.ts` — `channels.TRAFFIC`
+- `im/host.ts` — `channel`
+- `wecomGroupNotification.ts` — `channel`
 
-转发适配器 2 处（把通道原样转给另一个注册表，通道已在调用处计入）：
-`maker-ipc/electronIpcRegistry.ts`、`maker-ipc/register.ts`
+转发适配器 12 处（把通道原样转给另一个注册表，通道已在调用处计入）：
+`bootstrap-electron.ts`、`host-settings/managementCalls.ts`、`maker-ipc/electronIpcRegistry.ts`、`maker-ipc/register.ts`
 
 合同里有、但桌面主进程没有注册的通道 4 个（Host 独有或桌面已改名）：
 
@@ -99,16 +101,16 @@
 
 | # | 领域 | 通道数 | 巡检调用到 | 调用次数 | 主要模块 |
 |---:|---|---:|---:|---:|---|
-| 1 | 伙伴与 IM | 137 | 22 | 128 | im 60、maker-ipc 40、localDb 28 |
-| 2 | 任务、消息与输入队列 | 115 | 17 | 123 | maker-ipc 71、localDb 27、bootstrap-electron 12 |
-| 3 | 插件、技能与 MCP | 151 | 16 | 93 | cindy-brain 56、skillhub 41、plugin-market 19 |
-| 4 | 供应商与模型 | 80 | 14 | 79 | maker-ipc 52、local-model-runtime 19、bootstrap-electron 4 |
+| 1 | 伙伴与 IM | 137 | 21 | 126 | im 56、maker-ipc 40、localDb 32 |
+| 2 | 任务、消息与输入队列 | 116 | 17 | 123 | maker-ipc 71、localDb 28、bootstrap-electron 12 |
+| 3 | 插件、技能与 MCP | 156 | 16 | 93 | cindy-brain 59、skillhub 41、plugin-market 21 |
+| 4 | 供应商与模型 | 84 | 14 | 79 | maker-ipc 55、local-model-runtime 19、bootstrap-electron 4 |
 | 5 | git 与工作树 | 66 | 9 | 75 | git-context 22、git-review 21、worktree 13 |
-| 6 | 设备互联与远程执行 | 72 | 7 | 66 | device-link 38、remote-ssh 29、bootstrap-electron 4 |
-| 7 | 未登记前缀 | 134 | 17 | 29 | maker-ipc 58、billing 26、bootstrap-electron 25 |
+| 6 | 设备互联与远程执行 | 76 | 7 | 66 | device-link 42、remote-ssh 29、bootstrap-electron 4 |
+| 7 | 未登记前缀 | 175 | 17 | 29 | maker-ipc 63、bootstrap-electron 30、cloud-settings-client 29 |
 | 8 | 记忆、学习与钩子 | 42 | 4 | 24 | hook-control 27、learn-host 6、maker-ipc 6 |
-| 9 | 账号与凭据 | 40 | 4 | 17 | bootstrap-electron 30、device-link 7、subscription-accounts 2 |
-| 10 | 设置与偏好 | 34 | 9 | 15 | bootstrap-electron 9、appearance-settings-ipc 8、maker-ipc 6 |
+| 9 | 账号与凭据 | 46 | 4 | 17 | bootstrap-electron 36、device-link 7、subscription-accounts 2 |
+| 10 | 设置与偏好 | 35 | 9 | 15 | bootstrap-electron 9、appearance-settings-ipc 8、maker-ipc 6 |
 | 11 | 自动化 | 30 | 5 | 6 | maker-ipc 30 |
 | 12 | Orca | 26 | 1 | 5 | maker-ipc 21、localDb 5 |
 | 13 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 8 | 2 | 2 | maker-ipc 8 |
@@ -116,7 +118,7 @@
 | 15 | 附件与媒体库 | 16 | 1 | 1 | bootstrap-electron 16 |
 | 16 | Agent 浏览器：客户端模式下归 Host 的浏览器运行时（窗口再开一个会争用同一个 Chrome 用户目录） | 2 | 1 | 1 | maker-ipc 2 |
 | 17 | 任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时 | 24 | 0 | 0 | file-browser 24 |
-| 18 | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 13 | 0 | 0 | bootstrap-electron 5、localDb 2、cindy-brain 1 |
+| 18 | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 16 | 0 | 0 | bootstrap-electron 8、localDb 2、cindy-brain 1 |
 | 19 | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 10 | 0 | 0 | bootstrap-electron 5、billing 2、local-themes 1 |
 | 20 | 升级与交接（归交接任务：它留在原工作区的升级流程） | 2 | 0 | 0 | relaunchBusyActivityIpc 2 |
 
@@ -146,7 +148,7 @@
 | 18 | `worktree:restore-status` | invoke | 15 | A | git 与工作树 | worktree |
 | 19 | `git-context:pr-refs:list` | invoke | 14 | A | git 与工作树 | git-context |
 | 20 | `maker:bot-group:list` | invoke | 13 | A | 伙伴与 IM | maker-ipc |
-| 21 | `maker:subscription-accounts` | invoke | 8 | A | 账号与凭据 | subscription-accounts |
+| 21 | `maker:subscription-accounts` | invoke | 8 | C-两段式（窗口做界面动作，数据调 Host） | 账号与凭据，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host | subscription-accounts |
 | 22 | `maker:claude-session-route:get` | invoke | 7 | A | 供应商与模型 | bootstrap-electron |
 | 23 | `maker:model-visibility:sync` | invoke | 7 | A | 供应商与模型 | maker-ipc |
 | 24 | `maker:remote-ssh:list` | invoke | 7 | A | 设备互联与远程执行 | remote-ssh |
@@ -189,7 +191,7 @@
 | 61 | `plugin-market:recommendations` | invoke | 2 | A | 插件、技能与 MCP | plugin-market |
 | 62 | `setup-migration:state` | invoke | 2 | A | 未登记前缀，处理函数没有用到窗口 API | setup-migration |
 | 63 | `skillhub:scan` | invoke | 2 | A | 插件、技能与 MCP | skillhub |
-| 64 | `wecomGroupNotification:get-state` | invoke | 2 | A | 伙伴与 IM | wecomGroupNotification |
+| 64 | `wecomGroupNotification:get-state` | invoke | 2 | unregistered | 不在静态清单里 | - |
 | 65 | `worktree:get-for-session` | invoke | 2 | A | git 与工作树 | worktree |
 | 66 | `app:get-cindy-make-state` | invoke | 1 | A | Cindy Make | bootstrap-electron |
 | 67 | `app:ready-for-bot` | invoke | 1 | A | 未登记前缀，处理函数没有用到窗口 API | bootstrap-electron |
@@ -292,12 +294,13 @@ S·本地：界面设置与登录首帧提示，由窗口本地读同一份 prof
 | `model-favorites:host-reply` | event | R | 主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期 | 0 | `maker-ipc/modelFavoritesSync.ts` |
 | `setup-migration:host-reply` | event | R | 主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期 | 0 | `setup-migration/rendererPrefsHost.ts` |
 
-## C 类全量（97）
+## C 类全量（102）
 
 C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。
 
 | 通道 | 类型 | 归属 | 原因 | 调用次数 | 注册文件 |
 |---|---|---|---|---:|---|
+| `maker:subscription-accounts` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 账号与凭据，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host | 8 | `subscription-accounts/ipc.ts` |
 | `fs:resolve-path-batch` | invoke | C-窗口本地 | 用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册 | 1 | `bootstrap-electron.ts` |
 | `process-monitor:subscribe` | invoke | C-窗口本地 | 用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册 | 1 | `process-monitor/ipc.ts` |
 | `terminal:get-default-shell-pref` | invoke | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 1 | `maker-ipc/terminal-handlers.ts` |
@@ -311,6 +314,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `appearance-settings:select-theme` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：app.dock、nativeTheme；窗口做界面动作，数据那一半调 Host | 0 | `appearance-settings-ipc.ts` |
 | `billing:open-payment-redirect` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `billing/index.ts` |
 | `billing:open-subscription-portal` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `billing/index.ts` |
+| `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `bootstrap-electron.ts` |
 | `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `bootstrap-electron.ts` |
 | `cindy-media:chat-attachments-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `bootstrap-electron.ts` |
 | `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `bootstrap-electron.ts` |
@@ -342,12 +346,14 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `input-handoff:submit` | invoke | C-专项设计（安全边界） | 安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff），远程控制派发；方案出来前不动 | 0 | `maker-ipc/register.ts` |
 | `local-db:bots:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:choose-avatar-source` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:workspace-migration:choose-target` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:choose-backup-directory` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:open-last-backup-directory` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `bootstrap-electron.ts` |
 | `local-db:session-share:export` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 任务、消息与输入队列，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow、dialog；窗口做界面动作，数据那一半调 Host | 0 | `localDb/ipc/session-share.ts` |
 | `local-db:session-share:inspect` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 任务、消息与输入队列，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow、dialog；窗口做界面动作，数据那一半调 Host | 0 | `localDb/ipc/session-share.ts` |
 | `local-themes:import` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host | 0 | `local-themes/register.ts` |
 | `local-themes:open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | 0 | `local-themes/register.ts` |
+| `maker:antigravity-accounts` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host | 0 | `maker-host/antigravity-accounts-ipc.ts` |
 | `maker:chat-file:cancel` | invoke | C-后台 | 任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时 | 0 | `file-browser/index.ts` |
 | `maker:chat-file:download` | invoke | C-后台 | 任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时 | 0 | `file-browser/index.ts` |
 | `maker:chat-file:fetch` | invoke | C-后台 | 任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时 | 0 | `file-browser/index.ts` |
@@ -386,6 +392,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `read-file-for-attachment` | invoke | C-窗口本地 | 用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册 | 0 | `bootstrap-electron.ts` |
 | `skillhub:pick-local` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host | 0 | `skillhub/registerIpc.ts` |
+| `task-export-directory:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | 0 | `bootstrap-electron.ts` |
 | `terminal:create` | invoke | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 0 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:dispose` | invoke | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 0 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:resize` | invoke | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 0 | `maker-ipc/terminal-handlers.ts` |
@@ -407,38 +414,38 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 |---|---:|
 | 窗口本地照常处理 | 363 |
 | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 10 |
-| 两次快照都未注册（按需注册或未走到） | 12 |
+| 两次快照都未注册（按需注册或未走到） | 19 |
 | 注册在插件页面的 webContents.ipc 上，主进程快照不覆盖 | 2 |
 
-快照无法判断的窗口类通道（14）：`ghost-page:cancel-model-picker`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`ghost-page:pick-model`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`app-locale:preference`（两次快照都未注册（按需注册或未走到））、`local-network:request`（两次快照都未注册（按需注册或未走到））、`local-network:status`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:channel-reply`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:close`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:ice`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:open`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:request`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:frame`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:host`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:state`（两次快照都未注册（按需注册或未走到））、`rsb-browser-bridge:report-file-preview-opener`（两次快照都未注册（按需注册或未走到））
+快照无法判断的窗口类通道（21）：`agent-island:task-activity`（两次快照都未注册（按需注册或未走到））、`ghost-page:cancel-model-picker`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`ghost-page:pick-model`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`app-locale:preference`（两次快照都未注册（按需注册或未走到））、`local-network:request`（两次快照都未注册（按需注册或未走到））、`local-network:status`（两次快照都未注册（按需注册或未走到））、`log-upload:accept-manual-consent`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:channel-reply`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:close`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:ice`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:open`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:request`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:frame`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:host`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:state`（两次快照都未注册（按需注册或未走到））、`rsb-browser-bridge:report-file-preview-opener`（两次快照都未注册（按需注册或未走到））、`voice-conversation:cancel-realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-models`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-question`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-realtime-preference`（两次快照都未注册（按需注册或未走到））
 
 ## 按注册模块
 
 | 模块 | 已代理 | A | B | W | S | R | C | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| maker-ipc | 29 | 302 | 10 | 0 | 0 | 3 | 16 | 360 |
-| bootstrap-electron | 5 | 128 | 61 | 0 | 1 | 0 | 21 | 216 |
-| im | 0 | 60 | 0 | 0 | 0 | 0 | 1 | 61 |
-| localDb | 30 | 58 | 1 | 0 | 0 | 0 | 4 | 93 |
-| cindy-brain | 7 | 49 | 2 | 0 | 6 | 0 | 8 | 72 |
-| device-link | 0 | 46 | 0 | 0 | 0 | 0 | 4 | 50 |
+| maker-ipc | 29 | 310 | 10 | 0 | 0 | 3 | 16 | 368 |
+| bootstrap-electron | 5 | 144 | 61 | 0 | 1 | 0 | 24 | 235 |
+| localDb | 30 | 63 | 1 | 0 | 0 | 0 | 4 | 98 |
+| im | 0 | 56 | 0 | 0 | 0 | 0 | 1 | 57 |
+| cindy-brain | 7 | 52 | 2 | 0 | 6 | 0 | 8 | 75 |
+| device-link | 0 | 50 | 0 | 0 | 0 | 0 | 4 | 54 |
 | skillhub | 0 | 40 | 0 | 0 | 0 | 0 | 2 | 42 |
+| cloud-settings-client | 0 | 29 | 0 | 0 | 0 | 0 | 0 | 29 |
 | remote-ssh | 0 | 28 | 0 | 0 | 0 | 0 | 1 | 29 |
 | hook-control | 0 | 27 | 0 | 0 | 0 | 0 | 0 | 27 |
 | billing | 0 | 26 | 0 | 0 | 0 | 0 | 2 | 28 |
 | git-context | 0 | 22 | 0 | 0 | 0 | 0 | 0 | 22 |
+| plugin-market | 0 | 21 | 0 | 0 | 0 | 0 | 1 | 22 |
 | git-review | 0 | 20 | 0 | 0 | 0 | 0 | 1 | 21 |
 | local-model-runtime | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 19 |
-| plugin-market | 0 | 19 | 0 | 0 | 0 | 0 | 1 | 20 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | worktree | 0 | 13 | 0 | 0 | 0 | 0 | 1 | 14 |
 | model-groups | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 8 |
 | learn-host | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
 | setup-migration | 0 | 6 | 0 | 0 | 0 | 2 | 0 | 8 |
+| analyticsSettingsService | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | plugin-publisher | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | session-import | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
-| wecomGroupNotification | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
-| analyticsSettingsService | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
 | appearance-settings-ipc | 2 | 4 | 0 | 0 | 1 | 0 | 4 | 11 |
 | app-shortcuts | 0 | 3 | 1 | 0 | 1 | 0 | 0 | 5 |
 | remotePrecreatedWorktreeLedger | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
@@ -447,19 +454,21 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | local-themes | 0 | 2 | 0 | 0 | 1 | 0 | 2 | 5 |
 | process-monitor | 0 | 2 | 0 | 0 | 0 | 0 | 1 | 3 |
 | relaunchBusyActivityIpc | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
-| subscription-accounts | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
 | bot-import | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | cindy-files | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | commands | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | local-agent | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| mcp-apps | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 2 |
 | model-access | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 3 |
 | provider-group | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | quota-overview | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | settingsNavigationIpc | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| subscription-accounts | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 2 |
 | task-management | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | task-migration | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| utility-model | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
 | accessibility-support-ipc | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
-| agent-island | 0 | 0 | 15 | 0 | 0 | 0 | 0 | 15 |
+| agent-island | 0 | 0 | 16 | 0 | 0 | 0 | 0 | 16 |
 | app-settings | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 |
 | appBadgeService | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 3 |
 | clientEndpointsService | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
@@ -470,10 +479,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | ipc | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
 | layout | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 3 |
 | local-network | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
-| log-upload | 0 | 0 | 4 | 0 | 0 | 0 | 0 | 4 |
+| log-upload | 0 | 0 | 5 | 0 | 0 | 0 | 0 | 5 |
 | login-item-ipc | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
-| maker-host | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| mcp-apps | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 1 |
+| maker-host | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 2 |
 | mcp-integrations | 8 | 0 | 1 | 0 | 0 | 0 | 0 | 9 |
 | menubar | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
 | notificationService | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
@@ -489,7 +497,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | sidebarSettingsStore.desktop | 0 | 0 | 0 | 3 | 2 | 0 | 0 | 5 |
 | sidebarWindowExpansionIpc | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
 | updateService | 0 | 0 | 17 | 0 | 0 | 0 | 0 | 17 |
-| voice-conversation | 0 | 0 | 22 | 0 | 0 | 0 | 0 | 22 |
+| voice-conversation | 0 | 0 | 27 | 0 | 0 | 0 | 0 | 27 |
 | voice-input | 0 | 0 | 62 | 0 | 0 | 0 | 0 | 62 |
 | worklouder-codex | 0 | 0 | 10 | 0 | 0 | 0 | 0 | 10 |
 | xbox-gamepad | 0 | 0 | 5 | 0 | 0 | 0 | 0 | 5 |
@@ -521,12 +529,14 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `agent-island:set-sound-settings` | invoke | B（窗口外壳、窗口布局与多窗口） | 1 | `agent-island/service.ts` |
 | `agent-island:set-subtle-reminders` | invoke | B（窗口外壳、窗口布局与多窗口） | 1 | `agent-island/service.ts` |
 | `agent-island:set-visible-session` | invoke | B（窗口外壳、窗口布局与多窗口） | 72 | `agent-island/service.ts` |
+| `agent-island:task-activity` | invoke | B（窗口外壳、窗口布局与多窗口） | 0 | `agent-island/service.ts` |
 
 ### analyticsSettingsService
 
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `analytics:consent-accept` | invoke | A（设置与偏好） | 0 | `analyticsSettingsService.ts` |
+| `analytics:legal-terms-accept` | invoke | A（设置与偏好） | 0 | `analyticsSettingsService.ts` |
 | `analytics:settings-get` | invoke | A（设置与偏好） | 2 | `analyticsSettingsService.ts` |
 | `analytics:settings-reset-enabled` | invoke | A（设置与偏好） | 0 | `analyticsSettingsService.ts` |
 | `analytics:settings-set-enabled` | invoke | A（设置与偏好） | 0 | `analyticsSettingsService.ts` |
@@ -648,6 +658,12 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `auth:accounts:list` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:accounts:switch` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:accounts:sync` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:contact-change:cancel` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:contact-change:confirm` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:contact-change:get-availability` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:contact-change:request-current-code` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:contact-change:request-new-code` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:contact-change:verify-current-code` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:dispatch-login-action` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:enter-local` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:exit-local` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
@@ -657,6 +673,10 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `auth:initialize` | invoke | A（账号与凭据） | 2 | `bootstrap-electron.ts` |
 | `auth:logout` | invoke | contract | 0 | `bootstrap-electron.ts` |
 | `auth:refresh` | invoke | contract | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-has` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-remove` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-store` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
@@ -714,6 +734,12 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `local-agent:developer-connection` | invoke | A（设备互联与远程执行） | 1 | `bootstrap-electron.ts` |
 | `local-agent:revoke` | invoke | A（设备互联与远程执行） | 0 | `bootstrap-electron.ts` |
 | `local-agent:set-create-visible-sessions` | invoke | A（设备互联与远程执行） | 0 | `bootstrap-electron.ts` |
+| `local-db:bots:workspace-migration:cancel` | invoke | A（伙伴与 IM） | 0 | `bootstrap-electron.ts` |
+| `local-db:bots:workspace-migration:choose-target` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `bootstrap-electron.ts` |
+| `local-db:bots:workspace-migration:restart` | invoke | A（伙伴与 IM） | 0 | `bootstrap-electron.ts` |
+| `local-db:bots:workspace-migration:schedule` | invoke | A（伙伴与 IM） | 0 | `bootstrap-electron.ts` |
+| `local-db:bots:workspace-migration:startup-progress` | invoke | A（伙伴与 IM） | 0 | `bootstrap-electron.ts` |
+| `local-db:bots:workspace-migration:status` | invoke | A（伙伴与 IM） | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:cancel-startup` | invoke | A（任务、消息与输入队列） | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:choose-backup-directory` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:last-result` | invoke | A（任务、消息与输入队列） | 2 | `bootstrap-electron.ts` |
@@ -802,6 +828,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `shell:show-item-in-folder` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 0 | `bootstrap-electron.ts` |
 | `show-open-directory-dialog` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 0 | `bootstrap-electron.ts` |
 | `startup-gate:stalled` | event | B（窗口外壳、窗口布局与多窗口） | 0 | `bootstrap-electron.ts` |
+| `task-export-directory:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `bootstrap-electron.ts` |
+| `task-export-directory:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `bootstrap-electron.ts` |
+| `task-export-directory:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `bootstrap-electron.ts` |
 | `text-file:read-preview` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 0 | `bootstrap-electron.ts` |
 | `theme:apply-vibrancy` | event | B（窗口外壳、窗口布局与多窗口） | 10 | `bootstrap-electron.ts` |
 | `theme:set-sidebar-width` | event | B（窗口外壳、窗口布局与多窗口） | 3 | `bootstrap-electron.ts` |
@@ -859,6 +888,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `ghosts:errand-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | 0 | `cindy-brain/index.ts` |
 | `ghosts:errand-prefs:set` | invoke | A（插件、技能与 MCP） | 0 | `cindy-brain/index.ts` |
 | `ghosts:export` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | 0 | `cindy-brain/index.ts` |
+| `ghosts:file-opener:get` | invoke | A（插件、技能与 MCP） | 0 | `cindy-brain/index.ts` |
+| `ghosts:file-opener:set` | invoke | A（插件、技能与 MCP） | 0 | `cindy-brain/index.ts` |
+| `ghosts:form:resolve` | invoke | A（插件、技能与 MCP） | 0 | `cindy-brain/index.ts` |
 | `ghosts:github-release` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow；窗口做界面动作，数据那一半调 Host） | 0 | `cindy-brain/index.ts` |
 | `ghosts:handoff-delete` | invoke | A（插件、技能与 MCP） | 0 | `cindy-brain/index.ts` |
 | `ghosts:handoff-folder` | invoke | A（插件、技能与 MCP） | 0 | `cindy-brain/index.ts` |
@@ -920,6 +952,40 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 |---|---|---|---:|---|
 | `client-endpoints:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 1 | `clientEndpointsService.ts` |
 
+### cloud-settings-client
+
+| 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
+|---|---|---|---:|---|
+| `cloud-login-window:close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:dispatch` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:end` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:poll` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:presented` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:ready` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:cancel-authorizations` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-capacity` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-claim` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-initialize` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-login-close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-login-dispatch` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-login-poll` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-login-start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-policy` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-power` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-read` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-upgrade` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:read` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:receipt` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:save` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `cloud-settings-client/runtime.ts` |
+
 ### commands
 
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
@@ -946,6 +1012,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `device-link:close-link` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-entry` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:confirm-skill-mutation` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | 0 | `device-link/ipc.ts` |
 | `device-link:delete-device` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:disconnect-all` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
@@ -964,12 +1031,15 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `device-link:plugin-settings:answer-model-picker` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:plugin-settings:close` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:plugin-settings:open` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
+| `device-link:rejoin` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:rename-device` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
+| `device-link:replace-device-identity` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:restore` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:revoke` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:set-device-control-enabled` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:set-enabled` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:set-keep-awake` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
+| `device-link:set-peer-path-preference` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:topic-subscribe` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:topic-unsubscribe` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `direct-link:host:event` | invoke | A（设备互联与远程执行） | 0 | `device-link/directLink.ts` |
@@ -1166,17 +1236,13 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `feishuBot:registration-cancel` | invoke | A（伙伴与 IM） | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
 | `feishuBot:save` | invoke | A（伙伴与 IM） | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
 | `feishuBot:set-lifecycle-announcement` | invoke | A（伙伴与 IM） | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
+| `maker:feishu-group-settings:list` | invoke | A（伙伴与 IM） | 0 | `im/feishu/groupSettingsIpc.ts` |
+| `maker:feishu-group-settings:set` | invoke | A（伙伴与 IM） | 0 | `im/feishu/groupSettingsIpc.ts` |
 | `telegramBot:check-session-auth` | invoke | A（伙伴与 IM） | 0 | `im/telegram/sessionAuth.ts` |
 | `telegramBot:disconnect` | invoke | A（伙伴与 IM） | 0 | `packages/lizi-im/src/telegram/index.ts` |
-| `telegramBot:get-behavior` | invoke | A（伙伴与 IM） | 0 | `im/host.ts` |
-| `telegramBot:get-persona` | invoke | A（伙伴与 IM） | 0 | `im/host.ts` |
 | `telegramBot:get-status` | invoke | A（伙伴与 IM） | 1 | `packages/lizi-im/src/telegram/index.ts` |
-| `telegramBot:list-groups` | invoke | A（伙伴与 IM） | 0 | `im/host.ts` |
-| `telegramBot:set-behavior` | invoke | A（伙伴与 IM） | 0 | `im/host.ts` |
 | `telegramBot:set-config` | invoke | A（伙伴与 IM） | 0 | `packages/lizi-im/src/telegram/index.ts` |
-| `telegramBot:set-group-activation` | invoke | A（伙伴与 IM） | 0 | `im/host.ts` |
 | `telegramBot:set-online` | invoke | A（伙伴与 IM） | 0 | `packages/lizi-im/src/telegram/index.ts` |
-| `telegramBot:set-persona` | invoke | A（伙伴与 IM） | 0 | `im/host.ts` |
 | `wechatBot:authorize` | invoke | A（伙伴与 IM） | 0 | `im/index.ts` |
 | `wechatBot:cancel-authorization` | invoke | A（伙伴与 IM） | 0 | `im/index.ts` |
 | `wechatBot:choose-working-directory` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `im/index.ts` |
@@ -1279,6 +1345,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `local-db:bots:choose-avatar-source` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:create` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:create-canonical-session` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:default-permission-settings-get` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:default-permission-settings-reset` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:default-permission-settings-set` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:dm-thread:ensure` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:dm-thread:list` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:generate-avatar` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
@@ -1293,6 +1362,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `local-db:bots:model-chain-settings-get` | invoke | A（伙伴与 IM） | 6 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-reset` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-set` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:owns-project` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:project-repository` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:projects:list` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:projects:set` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
@@ -1305,9 +1375,10 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `local-db:bots:skills:set-enabled` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
 | `local-db:bots:update` | invoke | A（伙伴与 IM） | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:workbench:follow-scopes` | invoke | A（伙伴与 IM） | 1 | `localDb/ipc/bots.ts` |
+| `local-db:conversations:catalog` | invoke | A（任务、消息与输入队列） | 0 | `localDb/ipc/search.desktop.ts` |
 | `local-db:conversations:search` | invoke | contract | 0 | `localDb/ipc/search.desktop.ts` |
 | `local-db:ensure-ready` | invoke | A（任务、消息与输入队列） | 1 | `localDb/ipc/registerAll.ts` |
-| `local-db:history:messages` | invoke | A（任务、消息与输入队列） | 0 | `localDb/ipc/history.ts` |
+| `local-db:history:messages` | invoke | A（任务、消息与输入队列） | 0 | `localDb/ipc/history.desktop.ts` |
 | `local-db:history:query` | invoke | A（任务、消息与输入队列） | 0 | `localDb/ipc/historyQuery.ts` |
 | `local-db:messages:around` | invoke | A（任务、消息与输入队列） | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:around-client-id` | invoke | A（任务、消息与输入队列） | 0 | `localDb/ipc/messages.ts` |
@@ -1372,6 +1443,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
+| `log-upload:accept-manual-consent` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 0 | `log-upload/index.ts` |
 | `log-upload:reset-crash-auto` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 0 | `log-upload/index.ts` |
 | `log-upload:set-crash-auto` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 0 | `log-upload/index.ts` |
 | `log-upload:settings-get` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 2 | `log-upload/index.ts` |
@@ -1388,6 +1460,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
+| `maker:antigravity-accounts` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | 0 | `maker-host/antigravity-accounts-ipc.ts` |
 | `maker:model-visibility:legacy-owner-claim-sync` | event | contract | 0 | `maker-host/model-visibility-owner-claim.ts` |
 
 ### maker-ipc
@@ -1426,8 +1499,11 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `maker:auth:logout` | invoke | contract | 0 | `maker-ipc/authHandlers.ts` |
 | `maker:auth:trigger-login` | invoke | contract | 0 | `maker-ipc/authHandlers.ts` |
 | `maker:auto-title` | invoke | A（任务、消息与输入队列） | 1 | `maker-ipc/title.ts` |
+| `maker:auxiliary-model-health:dismiss` | invoke | A（供应商与模型） | 0 | `maker-ipc/auxiliary-model-settings.ts` |
+| `maker:auxiliary-model-route-health:get` | invoke | A（供应商与模型） | 0 | `maker-ipc/auxiliary-model-settings.ts` |
 | `maker:auxiliary-model-settings:get` | invoke | A（供应商与模型） | 1 | `maker-ipc/auxiliary-model-settings.ts` |
 | `maker:auxiliary-model-settings:set` | invoke | A（供应商与模型） | 0 | `maker-ipc/auxiliary-model-settings.ts` |
+| `maker:auxiliary-model-settings:test` | invoke | A（供应商与模型） | 0 | `maker-ipc/auxiliary-model-settings.ts` |
 | `maker:background-task:output-tail` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/register.ts` |
 | `maker:bot-delegation:cancel` | invoke | A（伙伴与 IM） | 0 | `maker-ipc/register.ts` |
 | `maker:bot-delegations:list` | invoke | A（伙伴与 IM） | 0 | `maker-ipc/register.ts` |
@@ -1508,6 +1584,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `maker:fork` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/fork.ts` |
 | `maker:fork-strip-encrypted` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/fork.ts` |
 | `maker:generate-title` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/title.ts` |
+| `maker:get-antigravity-subagents` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/register.ts` |
 | `maker:get-capabilities` | invoke | contract | 15 | `maker-ipc/register.ts` |
 | `maker:get-context-usage` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
 | `maker:get-context-window-bounds` | invoke | A（任务、消息与输入队列） | 16 | `maker-ipc/register.ts` |
@@ -1525,6 +1602,10 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `maker:goal:resume` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/goal.ts` |
 | `maker:goal:set` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/goal.ts` |
 | `maker:goal:update` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/goal.ts` |
+| `maker:group-orchestrator:get-blackboard` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/group-orchestrator/ipcHandlers.ts` |
+| `maker:group-orchestrator:reset-session` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/group-orchestrator/ipcHandlers.ts` |
+| `maker:group-orchestrator:run-slash` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/group-orchestrator/ipcHandlers.ts` |
+| `maker:group-orchestrator:update-blackboard` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/group-orchestrator/ipcHandlers.ts` |
 | `maker:help:ask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/help.ts` |
 | `maker:help:feedback:create` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/help-feedback.ts` |
 | `maker:images:retry` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
@@ -1688,7 +1769,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `maker:session:disable-orca` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
 | `maker:session:discard-provisional` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
 | `maker:session:enable-orca` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
-| `maker:session:handoff` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/sessionHandoffIpc.ts` |
+| `maker:session:handoff` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/sessionHandoffCore.ts` |
 | `maker:session:prewarm` | invoke | A（任务、消息与输入队列） | 1 | `maker-ipc/register.ts` |
 | `maker:session:turn-active` | invoke | A（任务、消息与输入队列） | 2 | `maker-ipc/register.ts` |
 | `maker:set-context-window-budget` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
@@ -1760,6 +1841,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `maker:mcp-apps:v1` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、shell；窗口做界面动作，数据那一半调 Host） | 0 | `mcp-apps/ipc.ts` |
+| `maker:redeem-composer-attachment-drag` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `mcp-apps/ipc.ts` |
 
 ### mcp-integrations
 
@@ -1840,6 +1922,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:detail` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:git-preflight` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
@@ -1849,6 +1932,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `plugin-market:local-icons` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:local-share-detail` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:lookup` | invoke | A（插件、技能与 MCP） | 1 | `plugin-market/registerIpc.ts` |
+| `plugin-market:official-model-plugins` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:pick-local-source` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:prepare-local-share` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:prepare-share` | invoke | A（插件、技能与 MCP） | 0 | `plugin-market/registerIpc.ts` |
@@ -2208,7 +2292,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
-| `maker:subscription-accounts` | invoke | A（账号与凭据） | 8 | `subscription-accounts/ipc.ts` |
+| `maker:subscription-accounts` | invoke | C-两段式（窗口做界面动作，数据调 Host）（账号与凭据，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | 8 | `subscription-accounts/ipc.ts` |
 | `maker:subscription-pool:quota` | invoke | A（账号与凭据） | 0 | `subscription-accounts/ipc.ts` |
 
 ### task-management
@@ -2245,6 +2329,12 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `update-relaunch-auto` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 0 | `updateService.ts` |
 | `update-set-relaunch-theme` | event | B（桌面安装包自身：更新、版本、日志与诊断） | 5 | `updateService.ts` |
 
+### utility-model
+
+| 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
+|---|---|---|---:|---|
+| `maker:auxiliary-model-health:get` | invoke | A（供应商与模型） | 0 | `utility-model/auxiliaryModelHealthService.ts` |
+
 ### voice-conversation
 
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
@@ -2253,6 +2343,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `voice-conversation:call-command` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:call-publish` | event | B（本机输入设备与语音） | 1 | `voice-conversation/index.ts` |
 | `voice-conversation:call-status` | invoke | B（本机输入设备与语音） | 1 | `voice-conversation/index.ts` |
+| `voice-conversation:cancel-realtime-custom-voices` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:classify-exit` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:end` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:finish-utterance` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
@@ -2263,8 +2354,12 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `voice-conversation:promote-turn` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:read-preview` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:read-speech` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
+| `voice-conversation:realtime-custom-voices` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
+| `voice-conversation:realtime-models` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
+| `voice-conversation:realtime-question` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:set-input-muted` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:set-preference` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
+| `voice-conversation:set-realtime-preference` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:speak` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:start` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
 | `voice-conversation:start-playback` | invoke | B（本机输入设备与语音） | 0 | `voice-conversation/index.ts` |
@@ -2338,16 +2433,6 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `voice-input:start` | invoke | B（本机输入设备与语音） | 0 | `voice-input/index.ts` |
 | `voice-input:stop` | invoke | B（本机输入设备与语音） | 0 | `voice-input/index.ts` |
 | `voice-input:test-connection` | invoke | B（本机输入设备与语音） | 0 | `voice-input/index.ts` |
-
-### wecomGroupNotification
-
-| 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
-|---|---|---|---:|---|
-| `wecomGroupNotification:clear` | invoke | A（伙伴与 IM） | 0 | `wecomGroupNotification.ts` |
-| `wecomGroupNotification:get-state` | invoke | A（伙伴与 IM） | 2 | `wecomGroupNotification.ts` |
-| `wecomGroupNotification:save-and-test` | invoke | A（伙伴与 IM） | 0 | `wecomGroupNotification.ts` |
-| `wecomGroupNotification:set-enabled` | invoke | A（伙伴与 IM） | 0 | `wecomGroupNotification.ts` |
-| `wecomGroupNotification:test` | invoke | A（伙伴与 IM） | 0 | `wecomGroupNotification.ts` |
 
 ### worklouder-codex
 

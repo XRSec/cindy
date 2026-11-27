@@ -558,7 +558,9 @@ node apps/desktop/scripts/check-windows-remote-desktop-runtime.mjs
 
 ## 右侧栏展开、拖宽与恢复
 
-主界面最右侧的内嵌工具栏从收起变为展开时，`LayoutRoot` 按面板宽度与 CSS clamp
+主界面最右侧的内嵌工具栏从收起变为展开时，默认保持外层窗口宽度不变、挤压主内容区
+（`useRightSidebarExpansionPreference` 读取 `cindy:rightSidebarExpandWindow:v1`，默认 `false`，
+可在「设置 → 外观」切换 `rightSidebarExpandWindow`）。开启窗口扩宽后，`LayoutRoot` 按面板宽度与 CSS clamp
 计算保持聊天区宽度所需的增量，经本机 `window-sidebar-expansion` IPC 交给
 `SidebarWindowExpansion`。窗口左边缘不动，增量止于当前显示器工作区右边缘；
 空间不足的部分由窗口内部布局分配。最大化与原生全屏不改窗口尺寸，左侧停靠和
@@ -593,9 +595,9 @@ node apps/desktop/scripts/check-windows-remote-desktop-runtime.mjs
 远程任务仍调整当前查看端窗口，手机没有对应的原生窗口行为。
 
 回归入口：`sidebarWindowExpansion.test.ts`、`sidebarWindowExpansionIpc.test.ts`、
-`LayoutStore.test.ts`、`layout/__tests__/sidebarExpansion.test.ts`、
+`useRightSidebarExpansionPreference.test.ts`、`LayoutStore.test.ts`、`layout/__tests__/sidebarExpansion.test.ts`、
 `sidebarPresentation.test.tsx`、`LayoutRoot.test.tsx`、`rootDividerDrag.test.tsx` 与
-`RightSidebar.presentation.test.tsx`。覆盖几何边界、快速开关、首次恢复、拖宽后收起、
+`RightSidebar.presentation.test.tsx`。覆盖几何边界、默认不扩窗挤压、快速开关、首次恢复、拖宽后收起、
 宽度落盘重载、临时夹取不写偏好，以及原生扩宽后继续拖分隔线。
 
 ## 意外退出后的诊断入口

@@ -6,7 +6,7 @@ export function buildGroupBlackboardTurnBlock(input: {
 }): string {
   const { blackboard, blackboardFilePath } = input;
   const pathLine = blackboardFilePath?.trim()
-    ? `- 共享黑板文件: \`${blackboardFilePath.trim()}\`（可直接读写该 JSON，或在回复末尾附带 \`<cindy-blackboard-patch>{...}</cindy-blackboard-patch>\` 增量登记）`
+    ? `- 共享黑板文件: \`${blackboardFilePath.trim()}\`（可直接读写该 JSON，或在回复末尾附带 \`<cindy-blackboard-patch>{...}</cindy-blackboard-patch>\` 增量登记；直接编辑 JSON 时请使用标准字段：顶层 \`status\` 为 \`"idle"|"in_progress"|"blocked"|"done"\`、\`updatedAt\`，\`activeStreams[]\` 含 \`{id,title,status:"doing"|"blocked"|"done",assigneeBotId,files}\`，尾置队列写顶层 \`pendingFinalization.{moCi,moDoc,moGit}\`）`
     : '';
 
   if (!blackboard) {
