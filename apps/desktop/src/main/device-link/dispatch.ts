@@ -4665,7 +4665,35 @@ function compactRemoteMessageContent(content: unknown, limit: number): unknown {
   return REMOTE_INVOKE_TRUNCATED_CONTENT;
 }
 
+function compactRemoteToolUseObject(record: Record<string, unknown>, force: boolean): Record<string, unknown> {
+  const compacted = compactRemoteToolUseMetadata(record);
+  if ('input' in record) {
+    compacted.input = compactRemoteToolUseInput(
+      record.input,
+      force ? REMOTE_TOOL_USE_FORCED_INPUT_STRING_LIMIT : REMOTE_TOOL_USE_INPUT_STRING_LIMIT,
+    );
+  }
+  return compacted;
+}
+
 function compactRemoteToolUseContent(content: unknown, force: boolean): unknown {
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (!force && encodedByteLength(content) <= REMOTE_MESSAGE_CONTENT_LIMIT) return content;
+          return JSON.stringify(compactRemoteToolUseObject(parsed as Record<string, unknown>, force));
+        }
+      } catch {
+        // Not valid JSON; fall through to plain string compaction.
+      }
+    }
+    return force
+      ? REMOTE_INVOKE_TRUNCATED_CONTENT
+      : compactRemoteMessageContent(content, REMOTE_MESSAGE_CONTENT_LIMIT);
+  }
   if (!content || typeof content !== 'object' || Array.isArray(content)) {
     return force
       ? REMOTE_INVOKE_TRUNCATED_CONTENT
@@ -4676,15 +4704,7 @@ function compactRemoteToolUseContent(content: unknown, force: boolean): unknown 
     if (serialized && encodedByteLength(serialized) <= REMOTE_MESSAGE_CONTENT_LIMIT) return content;
   }
 
-  const record = content as Record<string, unknown>;
-  const compacted = compactRemoteToolUseMetadata(record);
-  if ('input' in record) {
-    compacted.input = compactRemoteToolUseInput(
-      record.input,
-      force ? REMOTE_TOOL_USE_FORCED_INPUT_STRING_LIMIT : REMOTE_TOOL_USE_INPUT_STRING_LIMIT,
-    );
-  }
-  return compacted;
+  return compactRemoteToolUseObject(content as Record<string, unknown>, force);
 }
 
 function compactRemoteToolUseMetadata(record: Record<string, unknown>): Record<string, unknown> {

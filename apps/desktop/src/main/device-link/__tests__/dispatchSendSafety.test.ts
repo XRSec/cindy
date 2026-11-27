@@ -1594,4 +1594,47 @@ describe('history delta bases follow the Host closing a controller', () => {
       client.stop();
     }
   });
+
+  // Unit: compactRemoteToolUseContent via sendInvokeResultSafe(local-db:messages:work-details);
+  // Bug: serialized JSON-string tool_use.content fell back to string truncation/placeholder when a work-details page exceeded the frame budget, wiping `input.Path` on mobile expansion;
+  // Minimal failing input: a work-details response containing a JSON-string `edit_file` tool_use and a large `tool_result` exceeding the frame budget.
+  it('preserves serialized JSON tool_use input keys (e.g. Path) when work-details triggers forced frame compaction', () => {
+    const client = mkClient();
+    const editToolUse = {
+      id: 'm-edit',
+      clientId: 'c-edit',
+      sessionId: 's1',
+      role: 'tool_use',
+      toolName: 'edit_file',
+      content: JSON.stringify({
+        toolUseId: 'tu-1',
+        toolName: 'edit_file',
+        input: {
+          Path: '/Users/xr/IDEA.localized/cindy/apps/desktop/src/renderer/components/chat/AgentActionRow.tsx',
+          Target: 'a'.repeat(2000),
+          Replacement: 'b'.repeat(2000),
+        },
+      }),
+    };
+    const hugeToolResult = {
+      id: 'm-res',
+      clientId: 'c-res',
+      sessionId: 's1',
+      role: 'tool_result',
+      toolUseId: 'tu-1',
+      content: 'x'.repeat(300_000),
+    };
+    __testing.sendInvokeResultSafe(
+      client as never,
+      'mobile',
+      'local-db:messages:work-details',
+      { ok: true, result: { version: 1, hasMore: false, nextCursor: null, messages: [editToolUse, hugeToolResult] } },
+      'local-db:messages:work-details',
+    );
+    expect(client.sendInvokeResult).toHaveBeenCalledTimes(1);
+    const sentMessages = client.sendInvokeResult.mock.calls[0]![2].result.messages;
+    const parsed = JSON.parse(sentMessages[0].content);
+    expect(parsed.toolName).toBe('edit_file');
+    expect(parsed.input.Path).toBe('/Users/xr/IDEA.localized/cindy/apps/desktop/src/renderer/components/chat/AgentActionRow.tsx');
+  });
 });
