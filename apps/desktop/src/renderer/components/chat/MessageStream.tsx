@@ -19,7 +19,10 @@ import {
   normalizeAntigravityToolName,
   sourcePathCandidatesFromDescriptor,
 } from '@cindy/maker-shared/tool-use-descriptor';
-import { isAntigravityRunCommandToolName } from '@cindy/maker-shared/agent-task';
+import {
+  isAntigravityRunCommandToolName,
+  isAntigravityWorkflowToolName,
+} from '@cindy/maker-shared/agent-task';
 /**
  * MessageStream
  * ---------------------------------------------------------------------------
@@ -1601,7 +1604,7 @@ export function collectTaskImageGallery(
 // 走 agent_task 渲染项;AgentTaskCard 内部按 taskType/toolName 识别为 workflow,展示
 // workflowName + 聚合进度(status / tokens / 工具数 / 耗时)。
 function isWorkflowToolName(toolName: string): boolean {
-  return toolName === 'Workflow';
+  return toolName === 'Workflow' || isAntigravityWorkflowToolName(toolName);
 }
 
 function findTaskUpdate(

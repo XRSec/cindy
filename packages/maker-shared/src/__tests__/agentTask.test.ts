@@ -7,9 +7,11 @@ import {
   cleanSubagentPreviewText,
   deriveAgentTaskStatus,
   extractTaskBriefFallbackTitle,
+  extractWorkflowTitleFromInput,
   findAgentTaskUpdate,
   humanizeAntigravityStateDetail,
   isAgentTaskToolName,
+  isAntigravityWorkflowToolName,
   isClaudeSubagentToolName,
   isSubagentResultError,
   isSubagentSpawnToolName,
@@ -993,6 +995,69 @@ describe('Antigravity subagent & background task support (AC-06 / AC-07)', () =>
       totalTokens: 18_500,
       toolUses: 12,
       returnedResult: 'All checks passed.',
+    });
+  });
+
+  it('recognizes Antigravity run_workflow variants, workflow launch receipts, and Description / ScriptPath title fallback', () => {
+    expect(isAntigravityWorkflowToolName('run_workflow')).toBe(true);
+    expect(isAntigravityWorkflowToolName('Run run_workflow')).toBe(true);
+    expect(isAntigravityWorkflowToolName('default_api:run_workflow')).toBe(true);
+    expect(isAntigravityWorkflowToolName('Run default_api:run_workflow')).toBe(true);
+    expect(isAntigravityWorkflowToolName('Workflow')).toBe(false);
+    expect(isAntigravityWorkflowToolName('run_command')).toBe(false);
+
+    expect(extractWorkflowTitleFromInput({ Description: 'Audit modules', ScriptPath: '/tmp/audit.py' })).toBe(
+      'Audit modules',
+    );
+    expect(extractWorkflowTitleFromInput({ ScriptPath: '/workspace/scratch/fanout_review.py' })).toBe(
+      'fanout_review.py',
+    );
+
+    const wfTaskId = '11111111-2222-4333-8444-555555555555/task-6';
+    const wfReceipt = `Tool is running as a background task with task id: "${wfTaskId}"`;
+    expect(subagentSpawnResultIndicatesRunning('run_workflow', wfReceipt)).toBe(true);
+    expect(subagentSpawnResultIndicatesRunning('Run run_workflow', wfReceipt)).toBe(true);
+    expect(subagentSpawnResultIndicatesRunning('default_api:run_workflow', wfReceipt)).toBe(true);
+    expect(subagentSpawnResultIndicatesRunning('run_workflow', 'Logs:\nDone\nOutput:\nOK')).toBe(false);
+
+    const runningWfCard = buildAgentTaskCardModel({
+      toolName: 'Run run_workflow',
+      toolInput: { ScriptPath: '/workspace/scratch/boost_audit.py' },
+      result: wfReceipt,
+      update: {
+        provider: 'antigravity',
+        taskId: wfTaskId,
+        parentToolUseId: 'call-wf-1',
+        status: 'running',
+        taskType: 'local_workflow',
+      },
+    });
+    expect(runningWfCard).toMatchObject({
+      status: 'running',
+      provider: 'antigravity',
+      title: 'boost_audit.py',
+    });
+    expect(runningWfCard.summary).toBeUndefined();
+
+    const settledWfCard = buildAgentTaskCardModel({
+      toolName: 'default_api:run_workflow',
+      toolInput: { Description: 'Multi-stage review', Script: 'await parallel(...)' },
+      result: wfReceipt,
+      update: {
+        provider: 'antigravity',
+        taskId: wfTaskId,
+        parentToolUseId: 'call-wf-1',
+        status: 'completed',
+        taskType: 'local_workflow',
+        workflowName: 'Multi-stage review',
+        summary: 'Logs:\n[Review] 3 files\nOutput:\nLGTM',
+      },
+    });
+    expect(settledWfCard).toMatchObject({
+      status: 'completed',
+      provider: 'antigravity',
+      title: 'Multi-stage review',
+      summary: 'Logs:\n[Review] 3 files\nOutput:\nLGTM',
     });
   });
 });

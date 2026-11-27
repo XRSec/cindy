@@ -17,12 +17,17 @@ describe('formatModelShortLabel', () => {
     ['claude-opus-4-8[1m]', 'Opus 4.8'],
     ['claude-opus-4-8-20251101[1m]', 'Opus 4.8'],
     ['claude-sonnet-4-6', 'Sonnet 4.6'],
+    ['claude-opus-5-5-high', 'Opus 5.5 High'],
+    ['claude-opus-4-6-thinking', 'Opus 4.6 Thinking'],
     ['claude-fable-5', 'Fable 5'],
     // 前瞻:Fable 若引入 major.minor、或出现未来新族,通用正则都能整洁命中
     ['claude-fable-5-0', 'Fable 5.0'],
     ['claude-nova-5-0', 'Nova 5.0'],
     // vendor/route 前缀剥掉后仍能识别
     ['us.anthropic.claude-haiku-4-5-20251001', 'Haiku 4.5'],
+    // Gemini:版本 + Pro/Flash
+    ['gemini-3.1-pro', 'Gemini 3.1 Pro'],
+    ['gemini-2.5-flash-lite', 'Gemini 2.5 Flash Lite'],
     // GPT:版本 + 可选 mini/nano,折扣版 codex/ 前缀剥掉
     ['gpt-5.5', 'GPT-5.5'],
     ['gpt-5.4-mini', 'GPT-5.4 Mini'],

@@ -19,25 +19,31 @@ vi.mock('@/hooks/useExpandedBlockMemory', () => ({
   useExpandedBlockMemory: () => ({ expanded: expandedState.value, setExpanded: vi.fn() }),
 }));
 
-const { readTailMock, remoteState, stopTaskMock, storeSnapshotState, storeListeners } = vi.hoisted(
-  () => ({
-    readTailMock: vi.fn(),
-    remoteState: { value: false },
-    stopTaskMock: vi.fn(async () => ({ ok: true as const })),
-    storeSnapshotState: {
-      messages: [] as unknown[],
-      taskUpdates: new Map<string, unknown>(),
-      isStreaming: false,
-    },
-    storeListeners: new Set<() => void>(),
-  }),
-);
+const {
+  readTailMock,
+  getAgSubagentsMock,
+  remoteState,
+  stopTaskMock,
+  storeSnapshotState,
+  storeListeners,
+} = vi.hoisted(() => ({
+  readTailMock: vi.fn(),
+  getAgSubagentsMock: vi.fn(async () => ({ subagents: [] as unknown[] })),
+  remoteState: { value: false },
+  stopTaskMock: vi.fn(async () => ({ ok: true as const })),
+  storeSnapshotState: {
+    messages: [] as unknown[],
+    taskUpdates: new Map<string, unknown>(),
+    isStreaming: false,
+  },
+  storeListeners: new Set<() => void>(),
+}));
 vi.mock('@/lib/makerTransport', () => ({
   getWorkflowProgressFor: vi.fn(async () => null),
   isRemoteSessionSticky: () => remoteState.value,
   readBackgroundTaskOutputTailFor: readTailMock,
   listSessionBackgroundTasksFor: vi.fn(async () => ({ tasks: [] })),
-  getAntigravitySubagentsFor: vi.fn(async () => ({ subagents: [] })),
+  getAntigravitySubagentsFor: getAgSubagentsMock,
 }));
 vi.mock('@/lib/backgroundTaskStop', () => ({
   canManageBackgroundTasks: () => true,
@@ -597,5 +603,178 @@ describe('BackgroundTasksBody Tasks Pane behavior', () => {
     expect(pane).not.toBeNull();
     expect(pane?.querySelector('[data-subagent-stats="true"]')?.textContent).toContain('7');
     expect(pane?.textContent).toContain('All endpoints verified.');
+  });
+
+  it('expands tool call Input/Result details for both Antigravity /swarm workers and Claude Code sidechain messages', async () => {
+    const swarmWorkerId = 'e853652e-65dd-419e-8d2b-e2e717a1a127';
+    getAgSubagentsMock.mockImplementation(async (_sid: string, focusId?: string | null) => {
+      const base = {
+        childConversationId: swarmWorkerId,
+        title: '牛末诱多与高位派发',
+        subagentType: 'det-1',
+        status: 'running' as const,
+        lastToolName: 'run_command',
+        liveSummary: 'Run divergence script',
+        model: 'claude-opus-5-5-high',
+        totalTokens: 54_000,
+        toolUses: 2,
+      };
+      if (focusId === swarmWorkerId) {
+        return {
+          subagents: [
+            {
+              ...base,
+              prompt: 'Analyze 2024-03 bull trap.',
+              steps: [
+                {
+                  stepIndex: 2,
+                  thinking: 'Verify spot CVD divergence first.',
+                  toolCalls: [
+                    {
+                      name: 'run_command',
+                      summary: 'Run divergence script',
+                      inputJson: JSON.stringify({ CommandLine: 'python3 divergence.py --pair ETHUSDT' }),
+                      result: 'spot_cvd=-1420.5 perp_oi=+8.4%',
+                      done: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      }
+      return { subagents: [base] };
+    });
+
+    const ccAgentUpdate: AgentTaskUpdate = {
+      provider: 'claude-code',
+      taskId: 'cc-sub-1',
+      parentToolUseId: 'tu-cc-parent',
+      status: 'running',
+      taskType: 'local_agent',
+      title: 'Audit Go Release',
+    };
+
+    emitStore({
+      messages: [
+        {
+          id: 'm-swarm',
+          clientId: 'c-swarm',
+          sessionId: 's-pane',
+          role: 'tool_use',
+          toolUseId: 'tu-swarm',
+          toolName: 'Run swarm',
+          toolInput: { action: 'add', name: 'det', tasks: ['s1'] },
+          content: { toolName: 'Run swarm', input: { action: 'add', name: 'det', tasks: ['s1'] } },
+          agentMeta: null,
+          createdAt: new Date(START).toISOString(),
+        },
+        {
+          id: 'm-cc-parent',
+          clientId: 'c-cc-parent',
+          sessionId: 's-pane',
+          role: 'tool_use',
+          toolUseId: 'tu-cc-parent',
+          toolName: 'Agent',
+          toolInput: { description: 'Audit Go Release', prompt: 'Check Go build flags' },
+          content: { toolName: 'Agent', input: { description: 'Audit Go Release', prompt: 'Check Go build flags' } },
+          agentMeta: null,
+          createdAt: new Date(START + 1_000).toISOString(),
+        },
+        // Claude Code sidechain tool_use + tool_result linked via parentToolUseId
+        {
+          id: 'm-cc-child-call',
+          clientId: 'c-cc-child-call',
+          sessionId: 's-pane',
+          role: 'tool_use',
+          toolUseId: 'tu-child-bash',
+          toolName: 'Bash',
+          toolInput: { command: 'go list -m all', description: 'Check Go modules' },
+          parentToolUseId: 'tu-cc-parent',
+          content: { toolName: 'Bash', input: { command: 'go list -m all', description: 'Check Go modules' } },
+          agentMeta: null,
+          createdAt: new Date(START + 2_000).toISOString(),
+        },
+        {
+          id: 'm-cc-child-res',
+          clientId: 'c-cc-child-res',
+          sessionId: 's-pane',
+          role: 'tool_result',
+          toolUseId: 'tu-child-bash',
+          parentToolUseId: 'tu-cc-parent',
+          content: 'golang.org/x/crypto v0.31.0',
+          agentMeta: null,
+          createdAt: new Date(START + 3_000).toISOString(),
+        },
+      ],
+      taskUpdates: new Map<string, unknown>([
+        ['cc-sub-1', ccAgentUpdate],
+        ['tu-cc-parent', ccAgentUpdate],
+      ]),
+      isStreaming: true,
+    });
+
+    const { container, unmount } = render(
+      <BackgroundTasksBody state={{}} ctx={hostCtx} active shellVisible />,
+    );
+    await flush();
+    await flush();
+
+    // 1. Swarm worker appears in Running list via `Run swarm` signal
+    const swarmRow = container.querySelector<HTMLButtonElement>(
+      `[data-background-task-row="${swarmWorkerId}"] button`,
+    );
+    expect(swarmRow).not.toBeNull();
+    expect(swarmRow?.textContent).toContain('det-1');
+    expect(swarmRow?.textContent).toContain('牛末诱多与高位派发');
+
+    // Open Swarm worker detail -> click `run_command` step -> reveals `$ python3 ...` and result!
+    await act(async () => {
+      swarmRow!.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const agStepBtn = container.querySelector<HTMLButtonElement>(
+      '[data-subagent-step-tool="run_command"] button',
+    );
+    expect(agStepBtn).not.toBeNull();
+    expect(container.textContent).not.toContain('spot_cvd=-1420.5');
+    await act(async () => {
+      agStepBtn!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('$ python3 divergence.py --pair ETHUSDT');
+    expect(container.textContent).toContain('spot_cvd=-1420.5 perp_oi=+8.4%');
+
+    // Navigate back and open Claude Code subagent -> click `Bash` sidechain step -> reveals `$ go list -m all` and output!
+    const backBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="rightSidebar.subagents.back"]',
+    )!;
+    await act(async () => {
+      backBtn.click();
+      await Promise.resolve();
+    });
+    const ccRow = container.querySelector<HTMLButtonElement>(
+      '[data-background-task-row="cc-sub-1"] button',
+    )!;
+    await act(async () => {
+      ccRow.click();
+      await Promise.resolve();
+    });
+    const ccStepBtn = container.querySelector<HTMLButtonElement>(
+      '[data-subagent-step-tool="Bash"] button',
+    );
+    expect(ccStepBtn).not.toBeNull();
+    await act(async () => {
+      ccStepBtn!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('$ go list -m all');
+    expect(container.textContent).toContain('golang.org/x/crypto v0.31.0');
+
+    unmount();
+    getAgSubagentsMock.mockReset();
+    getAgSubagentsMock.mockResolvedValue({ subagents: [] });
   });
 });

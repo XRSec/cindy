@@ -61,6 +61,31 @@ describe('parseAntigravityMailboxEvent', () => {
       status: 'stopped',
       summary: 'Killed by manage_task.',
     });
+
+    const workflowTaskId = `${PARENT_ID}/task-12`;
+    const workflowFinished = parseAntigravityMailboxEvent(
+      {
+        id: MSG_ID_3,
+        recipient: PARENT_ID,
+        sender: workflowTaskId,
+        content: `Task id "${workflowTaskId}" finished with result:\nLogs:\n[phase Discover] Found 3 files\nOutput:\nAll reviews clean.`,
+        sourceMetadata: {
+          tool: {
+            conversationId: PARENT_ID,
+            stepIndex: 12,
+            toolCall: { name: 'default_api:run_workflow', id: 'call-wf-12' },
+          },
+        },
+      },
+      PARENT_ID,
+      `${MSG_ID_3}.json`,
+    );
+    expect(workflowFinished).toEqual({ taskId: workflowTaskId, toolUseId: 'call-wf-12' });
+    expect(readAntigravityExitMeta(workflowFinished!)).toEqual({
+      eventKind: 'command_exit',
+      status: 'completed',
+      summary: 'Logs:\n[phase Discover] Found 3 files\nOutput:\nAll reviews clean.',
+    });
   });
 
   it('parses subagent Reactive Wakeup completion messages and subagent runtime errors', () => {
@@ -393,11 +418,264 @@ describe('watchAntigravityCommandExits subagent & mailbox integration', () => {
       expect(focused[0]?.finalReport).toBe('## Summary\nImplemented SubagentDetail cleanly.');
       expect(focused[0]?.steps).toHaveLength(1);
       expect(focused[0]?.steps?.[0]?.toolCalls).toEqual([
-        { name: 'read_file', summary: 'index.ts' },
-        { name: 'run_command', summary: 'Run unit tests' },
+        {
+          name: 'read_file',
+          summary: 'index.ts',
+          inputJson: JSON.stringify(
+            { Path: '/Users/xr/IDEA.localized/cindy/apps/desktop/src/index.ts' },
+            null,
+            2,
+          ),
+          done: true,
+        },
+        {
+          name: 'run_command',
+          summary: 'Run unit tests',
+          inputJson: JSON.stringify(
+            { CommandLine: 'npx vitest run', toolSummary: 'Run unit tests' },
+            null,
+            2,
+          ),
+          done: true,
+        },
       ]);
     } finally {
       stopSecond();
+      await fs.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('hydrates Antigravity /swarm members, plan titles, board briefs/reports, and paired GENERIC tool outputs', async () => {
+    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-agy-swarm-'));
+    const parentConv = '1ec37143-5b32-4915-bef6-22d48f87be56';
+    const workerRunning = 'e853652e-65dd-419e-8d2b-e2e717a1a127';
+    const workerParked = '504e6849-d513-4682-b226-8f03b9ee8789';
+    const parentState = path.join(root, 'antigravity-cli', 'brain', parentConv, '.system_generated');
+    const swarmDir = path.join(parentState, 'swarm');
+    const subagentsDir = path.join(parentState, 'subagents');
+    const runningLogs = path.join(
+      root,
+      'antigravity-cli',
+      'brain',
+      workerRunning,
+      '.system_generated',
+      'logs',
+    );
+    const runningMailbox = path.join(
+      root,
+      'antigravity-cli',
+      'brain',
+      workerRunning,
+      '.system_generated',
+      'messages',
+    );
+    await fs.promises.mkdir(swarmDir, { recursive: true });
+    await fs.promises.mkdir(subagentsDir, { recursive: true });
+    await fs.promises.mkdir(runningLogs, { recursive: true });
+    await fs.promises.mkdir(runningMailbox, { recursive: true });
+
+    try {
+      await fs.promises.writeFile(
+        path.join(swarmDir, 'swarm.json'),
+        JSON.stringify({
+          version: 1,
+          backend: 'local',
+          swarm_id: parentConv,
+          created_at: '2026-11-27T09:27:23Z',
+        }),
+      );
+      await fs.promises.writeFile(
+        path.join(swarmDir, 'members.json'),
+        JSON.stringify({
+          title: '价格行为因果归因舰队',
+          members: {
+            coordinator: {
+              conversation_id: parentConv,
+              role: 'coordinator',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              killed: false,
+              applied_model: 'gemini-pro-orchestrator',
+            },
+            'det-1': {
+              conversation_id: workerRunning,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'working',
+              killed: false,
+              applied_model: 'claude-opus-5-5-high',
+            },
+            monitor: {
+              conversation_id: workerParked,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              killed: false,
+              applied_model: 'gemini-pro-orchestrator',
+            },
+          },
+        }),
+      );
+      await fs.promises.writeFile(
+        path.join(swarmDir, 'plan.json'),
+        JSON.stringify({
+          tasks: {
+            'det-1': '牛末诱多与高位派发',
+            monitor: '停滞监控',
+          },
+        }),
+      );
+      await fs.promises.writeFile(
+        path.join(swarmDir, 'board.jsonl'),
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: 'coordinator',
+            text: '@det 你是 Attribution-Worker。\n\nAssigned slices:\n- @det-1: 窗口 2024-02-15..2024-05-31 牛末诱多\n- @det-2: 窗口 2025-02-01..2025-04-15',
+            time: '2026-11-27 17:27:23',
+            kind: 'brief',
+          }),
+          JSON.stringify({
+            seq: 2,
+            agent: 'coordinator',
+            text: '@monitor Load swarm_monitor and break stalls.',
+            time: '2026-11-27 17:27:23',
+            kind: 'brief',
+          }),
+          JSON.stringify({
+            seq: 3,
+            agent: 'det-1',
+            text: '@all 现货/合约 1m 对齐已完成，正在验证 #01 诱多样本。',
+            time: '2026-11-27 17:30:31',
+          }),
+        ].join('\n') + '\n',
+      );
+      await fs.promises.writeFile(
+        path.join(subagentsDir, `${workerRunning}.json`),
+        JSON.stringify({
+          conversationId: workerRunning,
+          subagentDescriptor: { typeName: 'worker', role: 'Swarm Worker (det-1)' },
+          state: 'SUBAGENT_STATE_ALIVE',
+        }),
+      );
+
+      const spawnMsgId = '9a67ee4f-5d6f-4cb6-9ff1-2b8906e9daf8';
+      await fs.promises.writeFile(
+        path.join(runningMailbox, `${spawnMsgId}.json`),
+        JSON.stringify({
+          id: spawnMsgId,
+          sender: parentConv,
+          recipient: workerRunning,
+          timestamp: '2026-11-27T09:27:23.343Z',
+          content:
+            'You have just started. Your assignment (recorded on the board as #1 for @det-1):\n\n窗口 2024-02-15..2024-05-31 牛末诱多与高位派发。',
+          sourceMetadata: {
+            tool: {
+              conversationId: parentConv,
+              toolCall: {
+                id: 'toolu_swarm_shared_fanout',
+                name: 'swarm',
+                argumentsJson: JSON.stringify({ action: 'add', name: 'det', tasks: ['s1', 's2'] }),
+              },
+            },
+          },
+        }),
+      );
+
+      await fs.promises.writeFile(
+        path.join(runningLogs, 'transcript_full.jsonl'),
+        [
+          JSON.stringify({
+            step_index: 2,
+            type: 'PLANNER_RESPONSE',
+            created_at: '2026-11-27T09:27:25Z',
+            model: 'claude-opus-5-5-high',
+            input_tokens: 12000,
+            output_tokens: 600,
+            thinking: 'Check spot vs perp volume first.',
+            tool_calls: [
+              {
+                name: 'read_file',
+                args: { Path: '"/Users/xr/IDEA.localized/gate/CHARTER.md"' },
+              },
+              {
+                name: 'run_command',
+                args: {
+                  CommandLine: '"python3 analyze.py"',
+                  toolSummary: '"Run spot/perp divergence check"',
+                },
+              },
+            ],
+          }),
+          JSON.stringify({
+            step_index: 3,
+            type: 'GENERIC',
+            status: 'DONE',
+            created_at: '2026-11-27T09:27:26Z',
+            content:
+              'Created At: 2026-11-27T17:27:26+08:00\nCompleted At: 2026-11-27T17:27:26+08:00\n1: # Shared Charter',
+          }),
+          JSON.stringify({
+            step_index: 4,
+            type: 'GENERIC',
+            status: 'RUNNING',
+            created_at: '2026-11-27T09:27:27Z',
+          }),
+        ].join('\n') + '\n',
+      );
+
+      const list = await readAntigravitySubagentsFromBrain(root, parentConv);
+      expect(list).toHaveLength(2);
+      const det = list.find((r) => r.childConversationId === workerRunning)!;
+      const mon = list.find((r) => r.childConversationId === workerParked)!;
+      // Swarm fan-out must NOT attach shared `toolUseId` so sibling det-1..det-N never collide.
+      expect(det.toolUseId).toBeUndefined();
+      expect(det).toMatchObject({
+        title: '牛末诱多与高位派发',
+        subagentType: 'det-1',
+        status: 'running',
+        model: 'claude-opus-5-5-high',
+        lastToolName: 'run_command',
+        liveSummary: 'Run spot/perp divergence check',
+        totalTokens: 12600,
+        toolUses: 2,
+      });
+      // Parked `wake_mode: "mentions"` monitor settles as completed rather than spinning forever.
+      expect(mon).toMatchObject({
+        title: '停滞监控',
+        subagentType: 'monitor',
+        status: 'completed',
+        model: 'gemini-pro-orchestrator',
+      });
+
+      const detail = await readAntigravitySubagentsFromBrain(root, parentConv, workerRunning);
+      expect(detail).toHaveLength(1);
+      expect(detail[0]?.prompt).toBe('窗口 2024-02-15..2024-05-31 牛末诱多与高位派发。');
+      expect(detail[0]?.finalReport).toContain('现货/合约 1m 对齐已完成');
+      expect(detail[0]?.steps).toHaveLength(1);
+      expect(detail[0]?.steps?.[0]?.thinking).toBe('Check spot vs perp volume first.');
+      expect(detail[0]?.steps?.[0]?.toolCalls).toEqual([
+        {
+          name: 'read_file',
+          summary: 'CHARTER.md',
+          inputJson: JSON.stringify({ Path: '/Users/xr/IDEA.localized/gate/CHARTER.md' }, null, 2),
+          result: '1: # Shared Charter',
+          done: true,
+        },
+        {
+          name: 'run_command',
+          summary: 'Run spot/perp divergence check',
+          inputJson: JSON.stringify(
+            { CommandLine: 'python3 analyze.py', toolSummary: 'Run spot/perp divergence check' },
+            null,
+            2,
+          ),
+          done: false,
+        },
+      ]);
+    } finally {
       await fs.promises.rm(root, { recursive: true, force: true });
     }
   });

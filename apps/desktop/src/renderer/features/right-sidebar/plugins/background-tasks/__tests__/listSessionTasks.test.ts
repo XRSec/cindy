@@ -13,6 +13,7 @@ import type { Message } from '@/lib/ccAgent.types';
 import type { AgentTaskUpdate } from '@/lib/makerChatStore';
 
 import { listSessionTasks, sortRunningTasksForPane } from '../listSessionTasks';
+import { hasAntigravityBrainSignal } from '../useAntigravitySessionSubagents';
 
 // ---------------------------------------------------------------------------
 // 构造器:Message 必填字段(id/clientId/sessionId/role/content/toolUseId/
@@ -897,5 +898,142 @@ describe('listSessionTasks Antigravity 支持', () => {
       toolUses: 19,
       summary: 'All polish checks passed.',
     });
+  });
+
+  it('lists unmatched Antigravity /swarm fan-out workers directly from antigravitySubagents without duplicating paired rows', () => {
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('c-swarm-det', 'call-swarm-det', 'Run swarm', {
+          action: 'add',
+          name: 'det',
+          tasks: ['Slice 1', 'Slice 2'],
+        }),
+        toolResult('r-swarm-det', 'call-swarm-det', 'Spawned det-1, det-2'),
+      ],
+      taskUpdates: undefined,
+      isSessionStreaming: true,
+      antigravitySubagents: [
+        {
+          childConversationId: '11111111-2222-4333-8444-aaaaaaaaaaaa',
+          title: '牛末诱多与高位派发',
+          subagentType: 'det-1',
+          status: 'running',
+          lastToolName: 'run_command',
+          liveSummary: 'Build 5m/15m bars',
+          model: 'claude-opus-5-5-high',
+          totalTokens: 142_000,
+          toolUses: 14,
+          startedAtMs: 1_700_000_000_000,
+        },
+        {
+          childConversationId: '11111111-2222-4333-8444-bbbbbbbbbbbb',
+          title: '停滞监控',
+          subagentType: 'monitor',
+          status: 'completed',
+          model: 'gemini-pro-orchestrator',
+          durationMs: 12_000,
+          totalTokens: 18_500,
+          toolUses: 3,
+          finalReport: 'All workers making steady progress.',
+        },
+      ],
+    });
+
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({
+      key: '11111111-2222-4333-8444-aaaaaaaaaaaa',
+      taskId: '11111111-2222-4333-8444-aaaaaaaaaaaa',
+      kind: 'agent',
+      provider: 'antigravity',
+      title: '牛末诱多与高位派发',
+      subagentType: 'det-1',
+      status: 'running',
+      lastToolName: 'run_command',
+      summary: 'Build 5m/15m bars',
+      model: 'claude-opus-5-5-high',
+      totalTokens: 142_000,
+      toolUses: 14,
+      childConversationId: '11111111-2222-4333-8444-aaaaaaaaaaaa',
+    });
+
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({
+      key: '11111111-2222-4333-8444-bbbbbbbbbbbb',
+      kind: 'agent',
+      provider: 'antigravity',
+      title: '停滞监控',
+      subagentType: 'monitor',
+      status: 'completed',
+      summary: 'All workers making steady progress.',
+    });
+  });
+
+  it('recognizes Antigravity run_workflow / Run run_workflow as antigravity workflow, keeps background launch receipt running when update is running, and settles cleanly on reload', () => {
+    const wfTaskId = `${childUuid}/task-5`;
+    const runningWfUpdate: AgentTaskUpdate = {
+      provider: 'antigravity',
+      taskId: wfTaskId,
+      parentToolUseId: 'call-wf-live',
+      status: 'running',
+      taskType: 'local_workflow',
+      workflowName: 'Audit codebase angles',
+    };
+    const { running, completed } = listSessionTasks({
+      messages: [
+        toolUse('c-wf-live', 'call-wf-live', 'Run run_workflow', {
+          Description: 'Audit codebase angles',
+          ScriptPath: '/workspace/scratch/audit.py',
+        }),
+        toolResult(
+          'r-wf-live',
+          'call-wf-live',
+          `Tool is running as a background task with task id: "${wfTaskId}"`,
+        ),
+        toolUse('c-wf-reload', 'call-wf-reload', 'default_api:run_workflow', {
+          ScriptPath: '/workspace/scratch/pipeline_check.py',
+        }),
+        toolResult(
+          'r-wf-reload',
+          'call-wf-reload',
+          `Tool is running as a background task with task id: "${childUuid}/task-9"`,
+        ),
+      ],
+      taskUpdates: aliasedMap(runningWfUpdate),
+      isSessionStreaming: false,
+    });
+
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({
+      key: wfTaskId,
+      taskId: wfTaskId,
+      kind: 'workflow',
+      provider: 'antigravity',
+      title: 'Audit codebase angles',
+      status: 'running',
+    });
+
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({
+      key: `${childUuid}/task-9`,
+      taskId: `${childUuid}/task-9`,
+      kind: 'workflow',
+      provider: 'antigravity',
+      title: 'pipeline_check.py',
+      status: 'completed',
+    });
+
+    expect(
+      hasAntigravityBrainSignal(
+        [
+          {
+            clientId: 'c-wf-sig',
+            role: 'tool_use',
+            content: '',
+            toolName: 'Run run_workflow',
+          } as unknown as import('@/lib/makerChatStore').ChatMessage,
+        ],
+        new Map(),
+      ),
+    ).toBe(true);
   });
 });

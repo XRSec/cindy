@@ -60,15 +60,22 @@ export function formatModelShortLabel(modelId: string | undefined | null): strin
   // 3) 去已知 vendor/route 前缀(Bedrock/Vertex route、折扣版 openai-codex/ 与 codex/ 前缀)
   id = stripCodexGatewayWirePrefix(id.replace(/^us\.anthropic\./i, '').replace(/^anthropic\./i, ''));
 
-  // 4) Claude <family>-<major>(-<minor>)? → 'Family major.minor' / 'Family major'
+  // 4) Claude <family>-<major>(-<minor>)?(-thinking|-high|-medium|-low|-max)? → 'Family major.minor' (+ Qualifier)
   //    家族用通用词字符匹配,覆盖 opus/sonnet/haiku/fable 及未来新族(如 nova);
-  //    minor 可选,既吃 claude-opus-4-8(→ Opus 4.8)也吃 claude-fable-5(→ Fable 5)
-  //    与未来 claude-fable-5-0(→ Fable 5.0)。
-  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/i.exec(id);
+  //    minor 可选,既吃 claude-opus-4-8(→ Opus 4.8)也吃 claude-fable-5(→ Fable 5)、
+  //    claude-opus-5-5-high(→ Opus 5.5 High)与 claude-opus-4-6-thinking(→ Opus 4.6 Thinking)。
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-(thinking|high|medium|low|max))?$/i.exec(id);
   if (claude) {
-    return claude[3]
+    const base = claude[3]
       ? `${cap(claude[1])} ${claude[2]}.${claude[3]}`
       : `${cap(claude[1])} ${claude[2]}`;
+    return claude[4] ? `${base} ${cap(claude[4])}` : base;
+  }
+
+  // 5) Gemini:gemini-<version>-(pro|flash)(-lite)? → 'Gemini <version> Pro/Flash'
+  const gemini = /^gemini-([\d.]+)-(pro|flash)(?:-(lite))?$/i.exec(id);
+  if (gemini) {
+    return `Gemini ${gemini[1]} ${cap(gemini[2])}${gemini[3] ? ` ${cap(gemini[3])}` : ''}`;
   }
 
   // 5) GPT:gpt-<version>(-mini|-nano)? → 'GPT-<version>'( + ' Mini'/' Nano')

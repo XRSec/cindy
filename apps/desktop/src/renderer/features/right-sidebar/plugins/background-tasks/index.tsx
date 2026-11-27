@@ -9,7 +9,7 @@
  *  - 注册:模块顶层 import-side-effect,由 plugins/index.ts 汇总。
  */
 
-import { lazy, useCallback, useRef, useSyncExternalStore } from 'react';
+import { lazy, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { ListTodo } from 'lucide-react';
 
 import type { Message } from '@/lib/ccAgent.types';
@@ -22,6 +22,10 @@ import {
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin, TabPillRenderProps } from '../../types';
 import { listSessionTasks } from './listSessionTasks';
+import {
+  hasAntigravityBrainSignal,
+  useAntigravitySessionSubagents,
+} from './useAntigravitySessionSubagents';
 
 const BackgroundTasksBody = lazy(() =>
   import('./BackgroundTasksBody').then((module) => ({ default: module.BackgroundTasksBody })),
@@ -34,19 +38,27 @@ export interface BackgroundTasksState {
 
 const DEFAULT_STATE: BackgroundTasksState = {};
 
+interface PillStoreSnapshot {
+  messages: ChatMessage[];
+  taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
+  isStreaming: boolean;
+}
+
+const EMPTY_PILL_MESSAGES: ChatMessage[] = [];
+const EMPTY_PILL_SNAPSHOT: PillStoreSnapshot = {
+  messages: EMPTY_PILL_MESSAGES,
+  taskUpdates: EMPTY_TASK_UPDATES,
+  isStreaming: false,
+};
+
 function useRunningBackgroundTasksCount(sessionId: string | null): number {
-  const cacheRef = useRef<{
-    messages: ChatMessage[];
-    taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
-    isStreaming: boolean;
-    count: number;
-  } | null>(null);
+  const cacheRef = useRef<PillStoreSnapshot | null>(null);
   const subscribe = useCallback(
     (cb: () => void) => (sessionId ? makerChatStore.subscribe(sessionId, cb) : () => {}),
     [sessionId],
   );
-  const getSnapshot = useCallback((): number => {
-    if (!sessionId) return 0;
+  const getSnapshot = useCallback((): PillStoreSnapshot => {
+    if (!sessionId) return EMPTY_PILL_SNAPSHOT;
     const s = makerChatStore.getSnapshot(sessionId);
     const taskUpdates = s.taskUpdates ?? EMPTY_TASK_UPDATES;
     const cached = cacheRef.current;
@@ -56,23 +68,52 @@ function useRunningBackgroundTasksCount(sessionId: string | null): number {
       cached.taskUpdates === taskUpdates &&
       cached.isStreaming === s.isStreaming
     ) {
-      return cached.count;
+      return cached;
     }
-    const { running } = listSessionTasks({
-      messages: s.messages as unknown as readonly Message[],
-      taskUpdates,
-      isSessionStreaming: s.isStreaming,
-    });
-    const count = running.length;
-    cacheRef.current = {
+    const next: PillStoreSnapshot = {
       messages: s.messages,
       taskUpdates,
       isStreaming: s.isStreaming,
-      count,
     };
-    return count;
+    cacheRef.current = next;
+    return next;
   }, [sessionId]);
-  return useSyncExternalStore(subscribe, getSnapshot);
+
+  const storeSnap = useSyncExternalStore(subscribe, getSnapshot);
+  const hasAgSignal = useMemo(
+    () => hasAntigravityBrainSignal(storeSnap.messages, storeSnap.taskUpdates),
+    [storeSnap.messages, storeSnap.taskUpdates],
+  );
+  const hasRunningAgUpdate = useMemo(() => {
+    for (const u of storeSnap.taskUpdates.values()) {
+      if (u.provider === 'antigravity' && u.status === 'running') return true;
+    }
+    return false;
+  }, [storeSnap.taskUpdates]);
+
+  const antigravitySubagents = useAntigravitySessionSubagents({
+    sessionId,
+    enabled: true,
+    hasSignal: hasAgSignal,
+    keepPolling: storeSnap.isStreaming || hasRunningAgUpdate,
+  });
+
+  return useMemo(() => {
+    if (!sessionId) return 0;
+    const { running } = listSessionTasks({
+      messages: storeSnap.messages as unknown as readonly Message[],
+      taskUpdates: storeSnap.taskUpdates,
+      isSessionStreaming: storeSnap.isStreaming,
+      antigravitySubagents,
+    });
+    return running.length;
+  }, [
+    antigravitySubagents,
+    sessionId,
+    storeSnap.isStreaming,
+    storeSnap.messages,
+    storeSnap.taskUpdates,
+  ]);
 }
 
 function BackgroundTasksTabPillTitle({ sessionId, t }: TabPillRenderProps<BackgroundTasksState>) {

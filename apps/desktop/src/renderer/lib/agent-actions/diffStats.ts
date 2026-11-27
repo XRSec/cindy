@@ -9,6 +9,7 @@
  */
 
 import { diffLines } from 'diff';
+import { normalizeAntigravityToolName } from '@cindy/maker-shared/tool-use-descriptor';
 
 export interface DiffStat {
   add: number;
@@ -278,8 +279,30 @@ export function computeUnifiedDiffStats(raw: string): DiffStat | null {
 }
 
 function readRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
+
+function pickString(
+  rec: Record<string, unknown> | null | undefined,
+  keys: readonly string[],
+): string {
+  if (!rec) return '';
+  for (const key of keys) {
+    const value = rec[key];
+    if (typeof value === 'string') return value;
+  }
+  return '';
+}
+
+const ANTIGRAVITY_WRITE_DIFF_TOOLS = new Set([
+  'write_file',
+  'write_to_file',
+  'create_file',
+  'write_text_file',
+  'fs/write_text_file',
+]);
 
 function boundedPiEditSources(inp: Record<string, unknown>): ToolDiffSources {
   const segments: ToolDiffSegmentInput[] = [];
@@ -309,14 +332,15 @@ function boundedPiEditSources(inp: Record<string, unknown>): ToolDiffSources {
   return { segments, truncated };
 }
 
-/** Normalize Edit/Write/MultiEdit/pi edit input once for stats and details. */
+/** Normalize Edit/Write/MultiEdit/pi edit/Antigravity file edit & write input once for stats and details. */
 export function diffSourcesForToolCall(
   toolName: string,
   toolInput: unknown,
 ): ToolDiffSources | null {
   const inp = readRecord(toolInput);
   if (!inp) return null;
-  if (toolName === 'Edit') {
+  const normalizedName = normalizeAntigravityToolName(toolName);
+  if (normalizedName === 'Edit') {
     return {
       segments: [
         {
@@ -328,7 +352,19 @@ export function diffSourcesForToolCall(
       truncated: false,
     };
   }
-  if (toolName === 'Write' || toolName === 'write') {
+  if (normalizedName === 'edit_file' || normalizedName === 'replace_file_content') {
+    return {
+      segments: [
+        {
+          key: 'edit:0',
+          oldString: pickString(inp, ['Target', 'TargetContent', 'old_string']),
+          newString: pickString(inp, ['Replacement', 'ReplacementContent', 'new_string']),
+        },
+      ],
+      truncated: false,
+    };
+  }
+  if (normalizedName === 'Write' || normalizedName === 'write') {
     return {
       segments: [
         {
@@ -340,8 +376,20 @@ export function diffSourcesForToolCall(
       truncated: false,
     };
   }
-  if (toolName === 'edit') return boundedPiEditSources(inp);
-  if (toolName === 'MultiEdit') {
+  if (ANTIGRAVITY_WRITE_DIFF_TOOLS.has(normalizedName)) {
+    return {
+      segments: [
+        {
+          key: 'write:0',
+          oldString: '',
+          newString: pickString(inp, ['Content', 'CodeContent', 'Text', 'content']),
+        },
+      ],
+      truncated: false,
+    };
+  }
+  if (normalizedName === 'edit') return boundedPiEditSources(inp);
+  if (normalizedName === 'MultiEdit') {
     const rawEdits = Array.isArray(inp.edits) ? inp.edits : [];
     const truncated = rawEdits.length > DIFF_MAX_SEGMENTS;
     const segments: ToolDiffSegmentInput[] = [];
@@ -351,6 +399,20 @@ export function diffSourcesForToolCall(
         key: `edit:${index}`,
         oldString: typeof edit?.old_string === 'string' ? edit.old_string : '',
         newString: typeof edit?.new_string === 'string' ? edit.new_string : '',
+      });
+    }
+    return { segments, truncated };
+  }
+  if (normalizedName === 'multi_replace_file_content') {
+    const rawChunks = Array.isArray(inp.ReplacementChunks) ? inp.ReplacementChunks : [];
+    const truncated = rawChunks.length > DIFF_MAX_SEGMENTS;
+    const segments: ToolDiffSegmentInput[] = [];
+    for (let index = 0; index < Math.min(rawChunks.length, DIFF_MAX_SEGMENTS); index += 1) {
+      const chunk = readRecord(rawChunks[index]);
+      segments.push({
+        key: `edit:${index}`,
+        oldString: pickString(chunk, ['TargetContent', 'Target', 'old_string']),
+        newString: pickString(chunk, ['ReplacementContent', 'Replacement', 'new_string']),
       });
     }
     return { segments, truncated };
@@ -621,7 +683,8 @@ export function requestToolDiffDetails(
 export function statsForToolCall(toolName: string, toolInput: unknown): DiffStat | null {
   const inp = readRecord(toolInput);
   if (!inp) return null;
-  if (toolName === 'file_change') {
+  const normalizedName = normalizeAntigravityToolName(toolName);
+  if (normalizedName === 'file_change') {
     const changes = Array.isArray(inp.changes) ? inp.changes : [];
     let add = 0;
     let del = 0;
@@ -637,7 +700,7 @@ export function statsForToolCall(toolName: string, toolInput: unknown): DiffStat
     }
     return hasDiff ? { add, del } : null;
   }
-  const sources = diffSourcesForToolCall(toolName, inp);
+  const sources = diffSourcesForToolCall(normalizedName, inp);
   if (!sources || sources.truncated) return null;
   const totalChars = sources.segments.reduce(
     (total, segment) => total + segment.oldString.length + segment.newString.length,

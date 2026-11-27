@@ -2052,4 +2052,148 @@ describe('AntigravityAgent native Cindy contract', () => {
     }
   });
 
+  it('tracks background run_workflow with immediate promotion, mailbox settlement, and idle session wakeup', async () => {
+    vi.useFakeTimers();
+    const h = setup(false, true);
+    await h.session.close();
+    let emitNativeExit!: (exit: AntigravityCommandExit) => void;
+    const canWakeAfterCommandExit = vi.fn(() => true);
+    const { agent } = makeAgent(h, {
+      canWakeAfterCommandExit,
+      watchCommandExits: (_sessionId, onExit) => {
+        emitNativeExit = onExit;
+        return () => {};
+      },
+    });
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'ask',
+    });
+    const prompts = () => h.sent.filter(request => request.method === 'session/prompt');
+    const update = (data: AcpRecord) =>
+      h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: data } });
+    try {
+      const events = handle.events()[Symbol.asyncIterator]();
+      await handle.send({ type: 'user', content: 'run /boost orchestration' });
+      expect((await events.next()).value).toMatchObject({ type: 'status' });
+
+      // Default WaitMsBeforeAsync (0 / omitted) promotes immediately as local_workflow with workflowName.
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'wf-call-1',
+        title: 'Run run_workflow',
+        name: 'default_api:run_workflow',
+        rawInput: {
+          Description: 'Multi-angle audit',
+          ScriptPath: '/workspace/scratch/audit_workflow.py',
+        },
+        status: 'in_progress',
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'tool_use',
+        data: { toolUseId: 'wf-call-1', toolName: 'run_workflow' },
+      });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          provider: 'antigravity',
+          taskId: 'wf-call-1',
+          parentToolUseId: 'wf-call-1',
+          status: 'running',
+          taskType: 'local_workflow',
+          title: 'Multi-angle audit',
+          workflowName: 'Multi-angle audit',
+        },
+      });
+      expect(handle.listBackgroundTasks?.()).toEqual([
+        expect.objectContaining({
+          provider: 'antigravity',
+          taskId: 'wf-call-1',
+          toolUseId: 'wf-call-1',
+          taskType: 'local_workflow',
+          title: 'Multi-angle audit',
+        }),
+      ]);
+
+      // Background handoff receipt updates taskId to native-1/task-4 and arms commandWake.
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'wf-call-1',
+        status: 'completed',
+        content: [{
+          type: 'content',
+          content: {
+            type: 'text',
+            text: 'Tool is running as a background task with task id: "native-1/task-4"',
+          },
+        }],
+      });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result_full' });
+      expect((await events.next()).value).toMatchObject({ type: 'tool_result' });
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          provider: 'antigravity',
+          taskId: 'native-1/task-4',
+          parentToolUseId: 'wf-call-1',
+          status: 'running',
+          taskType: 'local_workflow',
+          workflowName: 'Multi-angle audit',
+        },
+      });
+      expect(handle.countPendingWakeContinuations?.()).toBe(1);
+
+      // End parent turn; workflow remains active in background tasks.
+      h.inbound({ id: prompts().at(-1)?.id, result: { stopReason: 'end_turn' } });
+      expect((await events.next()).value).toMatchObject({ type: 'done' });
+      expect(handle.listBackgroundTasks?.()).toEqual([
+        expect.objectContaining({
+          provider: 'antigravity',
+          taskId: 'native-1/task-4',
+          toolUseId: 'wf-call-1',
+          taskType: 'local_workflow',
+          title: 'Multi-angle audit',
+        }),
+      ]);
+
+      // Native mailbox exit settles the workflow with Logs/Output summary AND wakes the idle session!
+      emitNativeExit(
+        attachAntigravityExitMeta(
+          { taskId: 'native-1/task-4', toolUseId: 'wf-call-1' },
+          {
+            eventKind: 'command_exit',
+            status: 'completed',
+            summary: 'Logs:\n[Discover] 4 modules\nOutput:\nSynthesis ready.',
+          },
+        ),
+      );
+      expect((await events.next()).value).toMatchObject({
+        type: 'agent_task_update',
+        turnScope: 'background',
+        data: {
+          provider: 'antigravity',
+          taskId: 'native-1/task-4',
+          parentToolUseId: 'wf-call-1',
+          status: 'completed',
+          taskType: 'local_workflow',
+          workflowName: 'Multi-angle audit',
+          summary: 'Logs:\n[Discover] 4 modules\nOutput:\nSynthesis ready.',
+        },
+      });
+      expect(handle.listBackgroundTasks?.()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(prompts()).toHaveLength(2);
+      expect(prompts()[1]?.params).toMatchObject({
+        sessionId: 'native-1',
+        prompt: [{ type: 'text', text: expect.stringContaining('background command') }],
+      });
+    } finally {
+      await handle.close();
+      vi.useRealTimers();
+    }
+  });
+
 });

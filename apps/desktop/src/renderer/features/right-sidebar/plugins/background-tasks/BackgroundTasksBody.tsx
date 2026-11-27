@@ -43,7 +43,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { cleanSubagentPreviewText, stripSubagentMarkup } from '@cindy/maker-shared/agent-task';
+import {
+  cleanSubagentPreviewText,
+  isSubagentResultError,
+  stripSubagentMarkup,
+} from '@cindy/maker-shared/agent-task';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type {
   SubagentProvider,
   SubagentRunDetail,
@@ -86,6 +91,7 @@ import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { cn } from '@/lib/utils';
 import type {
+  AntigravityChildStep,
   AntigravityChildStepToolCall,
   AntigravitySubagentRecord,
 } from '../../../../../shared/antigravityChildWork';
@@ -106,6 +112,10 @@ import {
   sortRunningTasksForPane,
   type SessionTaskItem,
 } from './listSessionTasks';
+import {
+  hasAntigravityBrainSignal,
+  useAntigravitySessionSubagents,
+} from './useAntigravitySessionSubagents';
 import {
   buildWorkflowTreeModel,
   fileStatusToTaskStatus,
@@ -870,17 +880,306 @@ function BashTaskDetail({
 // Agent 子代理详情(`code-subagent-pane`:Antigravity Brain + Claude/Codex subagent_runs 统一视图)
 // ---------------------------------------------------------------------------
 
-function AntigravityStepToolRow({ call }: { call: AntigravityChildStepToolCall }) {
-  const Icon = stepToolIcon(call.name);
+const STEP_CODE_BLOCK_CLASS =
+  'max-h-60 select-text overflow-auto whitespace-pre-wrap break-words ' +
+  'rounded-lg border border-[var(--msg-code-block-border)] bg-[var(--msg-code-block-bg)] ' +
+  'p-2 font-mono text-11 leading-4 text-[var(--msg-tool-card-text)]';
+
+function formatStepInputPreview(toolName: string, inputJson: string): string {
+  try {
+    const parsed = JSON.parse(inputJson) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      const lower = toolName.toLowerCase();
+      if (lower.includes('command') || lower === 'bash' || lower === 'exec') {
+        const cmd =
+          typeof obj.CommandLine === 'string'
+            ? obj.CommandLine
+            : typeof obj.command === 'string'
+              ? obj.command
+              : undefined;
+        if (cmd) return `$ ${cmd}`;
+      }
+      return JSON.stringify(obj, null, 2);
+    }
+  } catch {
+    // Truncated JSON falls back to raw text.
+  }
+  return inputJson;
+}
+
+function summarizeClaudeSidechainTool(toolName: string, toolInput: unknown): {
+  displayToolName: string;
+  summary?: string;
+  inputJson?: string;
+} {
+  const desc = describeToolUse(toolName, toolInput);
+  let summary: string | undefined;
+  if (desc.kind === 'command') {
+    summary = desc.description ?? (desc.command ? desc.command.replace(/\s+/g, ' ').trim() : undefined);
+  } else if (desc.kind === 'file') {
+    summary = desc.fileName || desc.filePath;
+  } else if (desc.kind === 'search') {
+    summary = desc.path ? `${desc.pattern} (${desc.path})` : desc.pattern;
+  } else if (desc.kind === 'web') {
+    summary = desc.target;
+  } else if (desc.kind === 'mcp') {
+    summary = desc.detail ? `${desc.toolLabel} · ${desc.detail}` : desc.toolLabel;
+  } else if (desc.kind === 'collab' || desc.kind === 'dynamic') {
+    summary = desc.detail ?? desc.toolLabel;
+  } else if (desc.kind === 'task') {
+    summary = desc.description ?? desc.subagentType;
+  } else if (desc.kind === 'generic') {
+    summary = desc.detail;
+  }
+  if (summary && summary.length > 120) {
+    summary = `${summary.slice(0, 119)}…`;
+  }
+  let inputJson: string | undefined;
+  if (typeof toolInput === 'string' && toolInput.trim()) {
+    inputJson = toolInput.trim().slice(0, 4_000);
+  } else if (toolInput && typeof toolInput === 'object') {
+    const keys = Array.isArray(toolInput) ? toolInput.length : Object.keys(toolInput).length;
+    if (keys > 0) {
+      try {
+        inputJson = JSON.stringify(toolInput, null, 2).slice(0, 4_000);
+      } catch {
+        inputJson = undefined;
+      }
+    }
+  }
+  const displayToolName = desc.kind === 'mcp' ? `${desc.server}:${desc.tool}` : desc.toolName;
+  return {
+    displayToolName: displayToolName || toolName,
+    ...(summary ? { summary } : {}),
+    ...(inputJson ? { inputJson } : {}),
+  };
+}
+
+function buildClaudeSidechainSteps(
+  messages: readonly ChatMessage[],
+  parentToolUseId: string | undefined,
+  taskRunning: boolean,
+): AntigravityChildStep[] {
+  if (!parentToolUseId) return [];
+  const childMsgs = messages.filter((m) => m.parentToolUseId === parentToolUseId);
+  if (childMsgs.length === 0) return [];
+
+  const resultByToolUseId = new Map<string, { text: string; isError: boolean }>();
+  for (const m of childMsgs) {
+    if (m.role !== 'tool_result' || !m.toolUseId) continue;
+    const rawText = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2);
+    resultByToolUseId.set(m.toolUseId, {
+      text: rawText.slice(0, 4_000),
+      isError: isSubagentResultError(rawText),
+    });
+  }
+
+  const steps: AntigravityChildStep[] = [];
+  for (let i = 0; i < childMsgs.length; i++) {
+    const m = childMsgs[i];
+    if (m.role === 'tool_use') {
+      const c =
+        m.content && typeof m.content === 'object'
+          ? (m.content as Record<string, unknown>)
+          : undefined;
+      const rawToolName =
+        typeof m.toolName === 'string'
+          ? m.toolName
+          : typeof c?.toolName === 'string'
+            ? c.toolName
+            : 'tool';
+      const rawInput = c && 'input' in c ? c.input : m.toolInput;
+      const toolUseId =
+        m.toolUseId ?? (typeof c?.toolUseId === 'string' ? c.toolUseId : undefined);
+      let paired = toolUseId ? resultByToolUseId.get(toolUseId) : undefined;
+      if (!paired && i + 1 < childMsgs.length && childMsgs[i + 1].role === 'tool_result') {
+        const next = childMsgs[i + 1];
+        if (!next.toolUseId) {
+          const rawText =
+            typeof next.content === 'string' ? next.content : JSON.stringify(next.content, null, 2);
+          paired = {
+            text: rawText.slice(0, 4_000),
+            isError: isSubagentResultError(rawText),
+          };
+        }
+      }
+      const { displayToolName, summary, inputJson } = summarizeClaudeSidechainTool(
+        rawToolName,
+        rawInput,
+      );
+      steps.push({
+        stepIndex: steps.length + 1,
+        toolCalls: [
+          {
+            name: displayToolName,
+            ...(summary ? { summary } : {}),
+            ...(inputJson ? { inputJson } : {}),
+            ...(paired?.text ? { result: paired.text } : {}),
+            ...(paired?.isError ? { isError: true } : {}),
+            done: Boolean(paired) || !taskRunning,
+          },
+        ],
+      });
+    } else if (m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {
+      const cleaned = stripSubagentMarkup(m.content);
+      if (cleaned) {
+        steps.push({
+          stepIndex: steps.length + 1,
+          text: cleaned.slice(0, 2_000),
+          toolCalls: [],
+        });
+      }
+    }
+  }
+  return steps;
+}
+
+function ExpandableStepToolRow({ call }: { call: AntigravityChildStepToolCall }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const done = call.done !== false;
+  const isError = call.isError === true;
+  const Icon = !done ? LoaderCircle : isError ? AlertCircle : stepToolIcon(call.name);
+  const hasInput = Boolean(call.inputJson?.trim());
+  const hasResult = Boolean(call.result?.trim());
+  const expandable = hasInput || hasResult || !done;
+
+  const formattedInput = useMemo(
+    () => (call.inputJson ? formatStepInputPreview(call.name, call.inputJson) : undefined),
+    [call.inputJson, call.name],
+  );
+
+  if (!expandable) {
+    return (
+      <div className="flex items-start gap-2 px-1.5 py-1 text-12 leading-[1.45]">
+        <Icon size={13} className="mt-0.5 shrink-0 text-[var(--text-tertiary)]" aria-hidden="true" />
+        <span className="min-w-0 flex-1 break-words text-[var(--text-secondary)]">
+          <span className="font-medium text-[var(--text-primary)]">{call.name}</span>
+          {call.summary ? (
+            <span className="text-[var(--text-tertiary)]">{` · ${call.summary}`}</span>
+          ) : null}
+        </span>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex items-start gap-2 py-0.5 text-12 leading-[1.45]">
-      <Icon size={13} className="mt-0.5 shrink-0 text-[var(--text-tertiary)]" aria-hidden="true" />
-      <span className="min-w-0 flex-1 break-words text-[var(--text-secondary)]">
-        <span className="font-medium text-[var(--text-primary)]">{call.name}</span>
-        {call.summary ? (
-          <span className="text-[var(--text-tertiary)]">{` · ${call.summary}`}</span>
+    <div data-subagent-step-tool={call.name} data-subagent-step-state={done ? (isError ? 'failed' : 'done') : 'running'}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className={`flex w-full items-start gap-2 rounded-lg px-1.5 py-1 text-left text-12 leading-[1.45] hover:bg-[var(--surface-hover)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+      >
+        <Spinner
+          icon={Icon}
+          size={13}
+          spinning={!done}
+          className={cn(
+            'mt-0.5 shrink-0 text-[var(--text-tertiary)]',
+            isError && 'text-[var(--error-fg)]',
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">
+          <span className="font-medium text-[var(--text-primary)]">{call.name}</span>
+          {call.summary ? (
+            <span className="text-[var(--text-tertiary)]">{` · ${call.summary}`}</span>
+          ) : null}
+        </span>
+        {isError ? (
+          <span className="shrink-0 text-10 leading-[1.4] text-[var(--error-fg)]">
+            {t('rightSidebar.subagents.tool.failed')}
+          </span>
         ) : null}
-      </span>
+        <ChevronRight
+          size={13}
+          aria-hidden="true"
+          className={cn(
+            'mt-0.5 shrink-0 text-[var(--text-tertiary)]',
+            CHAT_CHEVRON_TRANSITION_CLASS,
+            expanded && 'rotate-90',
+          )}
+        />
+      </button>
+      <Collapse open={expanded}>
+        <div className="mt-1 mb-1.5 ml-5 space-y-2 rounded-lg border border-[var(--msg-tool-card-border)] bg-[var(--msg-tool-card-bg)] px-2.5 py-2">
+          {formattedInput ? (
+            <div>
+              <div className="mb-1 select-none text-10 leading-4 text-[var(--msg-tool-card-chevron)]">
+                {t('rightSidebar.subagents.tool.input')}
+              </div>
+              <pre className={STEP_CODE_BLOCK_CLASS}>{formattedInput}</pre>
+            </div>
+          ) : null}
+          {hasResult && call.result ? (
+            <div>
+              <div className="mb-1 select-none text-10 leading-4 text-[var(--msg-tool-card-chevron)]">
+                {t('rightSidebar.subagents.tool.result')}
+              </div>
+              <pre className={STEP_CODE_BLOCK_CLASS}>{call.result}</pre>
+            </div>
+          ) : !done ? (
+            <p className="text-11 leading-4 text-[var(--text-tertiary)]">
+              {t('rightSidebar.subagents.tool.running')}
+            </p>
+          ) : null}
+        </div>
+      </Collapse>
+    </div>
+  );
+}
+
+function CollapsibleStepTextRow({
+  text,
+  isThinking = false,
+}: {
+  text: string;
+  isThinking?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const preview = useMemo(() => cleanSubagentPreviewText(text, 140) ?? text, [text]);
+  const isLong = text.length > 140 || text.includes('\n');
+
+  if (!isLong && !isThinking) {
+    return (
+      <p className="px-1.5 py-0.5 select-text whitespace-pre-wrap break-words text-12 leading-[1.45] text-[var(--text-secondary)]">
+        {text}
+      </p>
+    );
+  }
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className={`flex w-full items-start gap-2 rounded-lg px-1.5 py-1 text-left text-12 leading-[1.45] hover:bg-[var(--surface-hover)] ${CHAT_COLOR_TRANSITION_CLASS} ${CHAT_FOCUS_CLASS}`}
+      >
+        <ChevronRight
+          size={13}
+          aria-hidden="true"
+          className={cn(
+            'mt-0.5 shrink-0 text-[var(--text-tertiary)]',
+            CHAT_CHEVRON_TRANSITION_CLASS,
+            expanded && 'rotate-90',
+          )}
+        />
+        <span
+          className={cn(
+            'min-w-0 flex-1 truncate',
+            isThinking ? 'italic text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]',
+          )}
+        >
+          {preview}
+        </span>
+      </button>
+      <Collapse open={expanded}>
+        <p className="mt-0.5 mb-1 ml-5 rounded-lg bg-[var(--surface-elevated)] px-2.5 py-2 select-text whitespace-pre-wrap break-words text-12 leading-[1.5] text-[var(--text-secondary)]">
+          {text}
+        </p>
+      </Collapse>
     </div>
   );
 }
@@ -888,6 +1187,7 @@ function AntigravityStepToolRow({ call }: { call: AntigravityChildStepToolCall }
 function AgentTaskDetail({
   item,
   ctx,
+  messages,
   visible,
   stoppingTaskIds,
   onStopTask,
@@ -895,6 +1195,7 @@ function AgentTaskDetail({
 }: {
   item: SessionTaskItem;
   ctx: TabKindHostContext;
+  messages: readonly ChatMessage[];
   visible: boolean;
   stoppingTaskIds: ReadonlySet<string>;
   onStopTask: (taskId: string) => void;
@@ -981,7 +1282,7 @@ function AgentTaskDetail({
     };
   }, [ctx.deviceLinkDeviceId, isAntigravity, item.provider, item.status, runAlias, sessionId, visible]);
 
-  const effectiveStatus = item.status;
+  const effectiveStatus = agDetail?.status ?? item.status;
   const title = agDetail?.title ?? durableDetail?.title ?? (item.title || t(fallbackTitleKey('agent')));
   const subagentType = agDetail?.subagentType ?? item.subagentType;
   const showTypeChip = Boolean(
@@ -1046,7 +1347,19 @@ function AgentTaskDetail({
     item.update?.summary,
   ]);
 
-  const agSteps = agDetail?.steps ?? [];
+  const claudeParentToolUseId = item.toolUseId ?? item.update?.parentToolUseId;
+  const claudeSidechainSteps = useMemo(
+    () =>
+      item.provider === 'claude-code'
+        ? buildClaudeSidechainSteps(messages, claudeParentToolUseId, effectiveStatus === 'running')
+        : [],
+    [claudeParentToolUseId, effectiveStatus, item.provider, messages],
+  );
+  const richSteps = isAntigravity ? (agDetail?.steps ?? []) : claudeSidechainSteps;
+  const hasInFlightRichToolCall = useMemo(
+    () => richSteps.some((step) => step.toolCalls.some((tc) => tc.done === false)),
+    [richSteps],
+  );
   const durableActivity = durableDetail?.activity ?? [];
   const stoppableId = resolveStoppableTaskId(item);
   const isStopping = Boolean(stoppableId && stoppingTaskIds.has(stoppableId));
@@ -1134,25 +1447,33 @@ function AgentTaskDetail({
           )}
 
           {/* 执行步骤轨迹 */}
-          {(agSteps.length > 0 || durableActivity.length > 0 || effectiveStatus === 'running') && (
+          {(richSteps.length > 0 || durableActivity.length > 0 || effectiveStatus === 'running') && (
             <section>
               <SectionTitle>{t('rightSidebar.subagents.activity')}</SectionTitle>
-              {agSteps.length > 0 ? (
-                <div className="space-y-2.5 border-l border-[var(--border-default)] pl-3">
-                  {agSteps.map((step) => (
-                    <div key={step.stepIndex} className="space-y-1">
-                      {step.toolCalls.map((call, idx) => (
-                        <AntigravityStepToolRow key={`${step.stepIndex}-${idx}`} call={call} />
-                      ))}
-                      {step.text && step.toolCalls.length === 0 && (
-                        <p className="line-clamp-2 text-12 leading-[1.45] text-[var(--text-tertiary)]">
-                          {cleanSubagentPreviewText(step.text, 160) ?? step.text}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                  {effectiveStatus === 'running' && (
-                    <div className="flex items-center gap-2 pt-0.5 text-12 leading-[1.45] text-[var(--text-tertiary)]">
+              {richSteps.length > 0 ? (
+                <div className="space-y-1.5 border-l border-[var(--border-default)] pl-2">
+                  {richSteps.map((step, stepIdx) => {
+                    const isLastStep = stepIdx === richSteps.length - 1;
+                    const showStepText = Boolean(
+                      step.text &&
+                        (!isLastStep || !finalOutput || step.text.trim() !== finalOutput.trim()),
+                    );
+                    return (
+                      <div key={step.stepIndex} className="space-y-0.5">
+                        {step.thinking ? (
+                          <CollapsibleStepTextRow text={step.thinking} isThinking />
+                        ) : null}
+                        {step.toolCalls.map((call, idx) => (
+                          <ExpandableStepToolRow key={`${step.stepIndex}-${idx}`} call={call} />
+                        ))}
+                        {showStepText && step.text ? (
+                          <CollapsibleStepTextRow text={step.text} />
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {effectiveStatus === 'running' && !hasInFlightRichToolCall && (
+                    <div className="flex items-center gap-2 px-1.5 pt-0.5 text-12 leading-[1.45] text-[var(--text-tertiary)]">
                       <Spinner icon={LoaderCircle} spinning size={13} />
                       <span className="truncate">
                         {liveStepLine ?? t('rightSidebar.subagents.waitingForReply')}
@@ -1255,69 +1576,25 @@ export function BackgroundTasksBody({
       }`
     : 'local';
 
-  // Antigravity Brain 子代理列表水合
-  const [antigravitySubagents, setAntigravitySubagents] = useState<
-    readonly AntigravitySubagentRecord[]
-  >([]);
-  const hasAntigravitySignal = useMemo(() => {
-    for (const u of inputs.taskUpdates.values()) {
-      if (u.provider === 'antigravity') return true;
-    }
-    for (const m of inputs.messages) {
-      if (m.role !== 'tool_use') continue;
-      const c = m.content && typeof m.content === 'object' ? (m.content as Record<string, unknown>) : undefined;
-      const toolName = typeof m.toolName === 'string'
-        ? m.toolName
-        : typeof c?.toolName === 'string'
-          ? c.toolName
-          : '';
-      if (toolName === 'invoke_subagent' || toolName === 'Run invoke_subagent') return true;
-    }
-    return false;
-  }, [inputs.messages, inputs.taskUpdates]);
-
-  const hasRunningAntigravity = useMemo(() => {
+  // Antigravity Brain 子代理列表水合(含 invoke_subagent 与 /swarm 成员列表)
+  const hasAntigravitySignal = useMemo(
+    () => hasAntigravityBrainSignal(inputs.messages, inputs.taskUpdates),
+    [inputs.messages, inputs.taskUpdates],
+  );
+  const hasRunningAntigravityUpdate = useMemo(() => {
     for (const u of inputs.taskUpdates.values()) {
       if (u.provider === 'antigravity' && u.status === 'running') return true;
     }
-    return antigravitySubagents.some((s) => s.status === 'running');
-  }, [antigravitySubagents, inputs.taskUpdates]);
+    return false;
+  }, [inputs.taskUpdates]);
 
-  useEffect(() => {
-    setAntigravitySubagents([]);
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (
-      !visible ||
-      !sessionId ||
-      !hasAntigravitySignal ||
-      typeof makerTransport.getAntigravitySubagentsFor !== 'function'
-    ) {
-      return;
-    }
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const sync = async () => {
-      try {
-        const res = await makerTransport.getAntigravitySubagentsFor(sessionId);
-        if (!disposed && Array.isArray(res?.subagents)) {
-          setAntigravitySubagents(res.subagents);
-        }
-      } catch {
-        // 静默:非 Antigravity 会话或目录不存在时返回空列表。
-      } finally {
-        if (!disposed && hasRunningAntigravity) {
-          timer = setTimeout(() => void sync(), 2500);
-        }
-      }
-    };
-    void sync();
-    return () => {
-      disposed = true;
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }, [deviceConnectivity, hasAntigravitySignal, hasRunningAntigravity, sessionId, visible]);
+  const antigravitySubagents = useAntigravitySessionSubagents({
+    sessionId,
+    enabled: visible,
+    hasSignal: hasAntigravitySignal,
+    keepPolling: inputs.isStreaming || hasRunningAntigravityUpdate,
+    connectivityKey: deviceConnectivity,
+  });
 
   useEffect(() => {
     if (!sessionId) return;
@@ -1609,6 +1886,7 @@ export function BackgroundTasksBody({
         key={selectedItem.key}
         item={selectedItem}
         ctx={ctx}
+        messages={inputs.messages}
         visible={visible}
         stoppingTaskIds={stoppingTaskIds}
         onStopTask={handleStopTask}

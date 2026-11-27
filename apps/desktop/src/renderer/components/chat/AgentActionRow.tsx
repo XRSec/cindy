@@ -59,6 +59,7 @@ import { useInRouterContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   describeToolUse,
+  normalizeAntigravityToolName,
   normalizeDisplayCommand,
   piEditReplacements,
   truncateToolText,
@@ -130,16 +131,63 @@ import {
 } from '@cindy/maker-shared/tool-result-compaction';
 
 /**
- * 点击走「文件类」交互(diff / 文稿 / 图片 lightbox)的工具:CC 大写 + pi 小写
- * (pi 内置工具名全小写、文件字段为 path,见 toolUseDescriptor.ts)。
+ * 点击走「文件类」交互(diff / 文稿 / 图片 lightbox)的工具:CC 大写 + pi 小写 +
+ * Antigravity 文件读写/编辑工具(见 toolUseDescriptor.ts)。
  *
- * 注意这**不是**「所有 kind='file' 描述符」的集合:pi 的 `ls` 也被归一化成
- * kind='file'(读取语义)并渲染文件 chip,但**刻意不列入本集合** —— 它的目标是
- * 目录,开文稿/图片 lightbox 没有意义,因此点击仍走命令类的就地展开路径
- * (isInlineExpand)。新增工具时按「点击后该看到什么」判断是否入列,别按
- * 描述符 kind 判断。
+ * 注意这**不是**「所有 kind='file' 描述符」的集合:pi 的 `ls` 与 Antigravity 的
+ * `list_dir` 也被归一化成 kind='file'(读取语义)并渲染文件 chip,但**刻意不列入
+ * 本集合** —— 它们的目标是目录,开文稿/图片 lightbox 没有意义,因此点击仍走命令类
+ * 的就地展开路径(isInlineExpand)。新增工具时按「点击后该看到什么」判断是否入列,
+ * 别按描述符 kind 判断。
  */
-const FILE_PATH_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'Read', 'edit', 'write', 'read']);
+const FILE_PATH_TOOLS = new Set([
+  'Edit',
+  'Write',
+  'MultiEdit',
+  'Read',
+  'edit',
+  'write',
+  'read',
+  'read_file',
+  'view_file',
+  'edit_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'write_file',
+  'write_to_file',
+  'create_file',
+  'write_text_file',
+  'fs/write_text_file',
+]);
+
+const READ_FILE_PREVIEW_TOOLS = new Set(['Read', 'read', 'read_file', 'view_file']);
+
+const ANTIGRAVITY_WRITE_TOOLS = new Set([
+  'write_file',
+  'write_to_file',
+  'create_file',
+  'write_text_file',
+  'fs/write_text_file',
+]);
+
+function pickStringField(
+  rec: Record<string, unknown> | null | undefined,
+  keys: readonly string[],
+): string {
+  if (!rec) return '';
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === 'string') return val;
+  }
+  return '';
+}
+
+function extractReadInitialLine(inp: Record<string, unknown> | null): number | undefined {
+  if (!inp) return undefined;
+  const raw = inp.StartLine ?? inp.offset;
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return raw;
+  return undefined;
+}
 
 /**
  * v10 (2026-04-20): 命令类工具(Bash/Grep/Glob/WebFetch/WebSearch/...)的
@@ -983,7 +1031,8 @@ function buildDiffPayload(
   }
   if (descriptor.kind !== 'file' || descriptor.action === 'read' || !inp) return null;
 
-  const { filePath, toolName } = descriptor;
+  const { filePath } = descriptor;
+  const toolName = normalizeAntigravityToolName(descriptor.toolName);
   if (toolName === 'Edit') {
     const o = typeof inp.old_string === 'string' ? inp.old_string : '';
     const n = typeof inp.new_string === 'string' ? inp.new_string : '';
@@ -1000,8 +1049,39 @@ function buildDiffPayload(
       ],
     };
   }
+  if (toolName === 'edit_file' || toolName === 'replace_file_content') {
+    const o = pickStringField(inp, ['Target', 'TargetContent', 'old_string']);
+    const n = pickStringField(inp, ['Replacement', 'ReplacementContent', 'new_string']);
+    return {
+      kind: 'diff',
+      files: [
+        {
+          key: filePath,
+          filePath,
+          diffs: [
+            { key: 'edit:0', oldString: o, newString: n, analysis: detailByKey.get('edit:0') },
+          ],
+        },
+      ],
+    };
+  }
   if (toolName === 'Write' || toolName === 'write') {
     const c = typeof inp.content === 'string' ? inp.content : '';
+    return {
+      kind: 'diff',
+      files: [
+        {
+          key: filePath,
+          filePath,
+          diffs: [
+            { key: 'write:0', oldString: '', newString: c, analysis: detailByKey.get('write:0') },
+          ],
+        },
+      ],
+    };
+  }
+  if (ANTIGRAVITY_WRITE_TOOLS.has(toolName)) {
+    const c = pickStringField(inp, ['Content', 'CodeContent', 'Text', 'content']);
     return {
       kind: 'diff',
       files: [
@@ -1081,6 +1161,43 @@ function buildDiffPayload(
       ],
     };
   }
+  if (toolName === 'multi_replace_file_content') {
+    const allChunks = Array.isArray(inp.ReplacementChunks) ? inp.ReplacementChunks : [];
+    const chunks = allChunks.slice(0, DIFF_MAX_SEGMENTS);
+    const readChunkPair = (raw: unknown) => {
+      const cr =
+        raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : null;
+      return {
+        oldString: pickStringField(cr, ['TargetContent', 'Target', 'old_string']),
+        newString: pickStringField(cr, ['ReplacementContent', 'Replacement', 'new_string']),
+      };
+    };
+    return {
+      kind: 'diff',
+      files: [
+        {
+          key: filePath,
+          filePath,
+          diffs: chunks.map((chunk, index) => ({
+            key: `edit:${index}`,
+            ...readChunkPair(chunk),
+            analysis: detailByKey.get(`edit:${index}`),
+          })),
+          ...(allChunks.length > chunks.length
+            ? {
+                copyDiffs: allChunks.map((chunk, index) => ({
+                  key: `edit:${index}`,
+                  ...readChunkPair(chunk),
+                })),
+                omittedDiffCount: allChunks.length - chunks.length,
+              }
+            : {}),
+        },
+      ],
+    };
+  }
   return null;
 }
 
@@ -1108,7 +1225,7 @@ export interface AgentActionRowProps {
 
 type LightboxState =
   | { kind: 'none' }
-  | { kind: 'file'; path: string; name: string }
+  | { kind: 'file'; path: string; name: string; initialLine?: number }
   | { kind: 'image'; src: string }
   | { kind: 'payload'; payload: ToolPayloadMode };
 
@@ -1157,8 +1274,16 @@ export function AgentActionRow({
   // 会话文件来源:remote 时 Read 图片走远程媒体改写、文件打开走远程分流。
   const fileCtx = useChatSessionFile();
   const toolName = message.toolName ?? '';
-  const inp = (message.toolInput as Record<string, unknown> | null) ?? null;
-  const unwrappedCall = useMemo(() => unwrapMcpGatewayCall(toolName, inp), [toolName, inp]);
+  const inp =
+    message.toolInput && typeof message.toolInput === 'object' && !Array.isArray(message.toolInput)
+      ? (message.toolInput as Record<string, unknown>)
+      : null;
+  const unwrappedCall = useMemo(
+    () => unwrapMcpGatewayCall(toolName, message.toolInput),
+    [toolName, message.toolInput],
+  );
+  const effectiveToolName = unwrappedCall.toolName;
+  const effectiveInput = unwrappedCall.effectiveInput ?? inp;
 
   // 意识召唤行(ghost_call):以意识身份渲染(「名字」· 工具名),
   // 两条触发路径($硬指令 / 花名册语义召回)在**调用点**获得统一可视化
@@ -1191,10 +1316,10 @@ export function AgentActionRow({
 
   const descriptor = useMemo(() => {
     if (descriptorOverride) return descriptorOverride;
-    const resolved = describeToolUse(toolName, inp);
+    const resolved = describeToolUse(toolName, message.toolInput);
     if (!intentOverride || resolved.kind !== 'command' || resolved.description) return resolved;
     return { ...resolved, intent: intentOverride };
-  }, [toolName, inp, intentOverride, descriptorOverride]);
+  }, [toolName, message.toolInput, intentOverride, descriptorOverride]);
   const sessionHandoff = descriptor.kind === 'collab' ? descriptor.sessionHandoff : undefined;
   const handoffReceipt = useMemo(
     () => (sessionHandoff && sanitizedResultText ? parseSessionHandoffReceipt(sanitizedResultText) : null),
@@ -1257,7 +1382,10 @@ export function AgentActionRow({
   const userFacingToolResult = displayedToolResult
     ? (humanizeDocumentToolResult(unwrappedCall.toolName, displayedToolResult) ?? displayedToolResult)
     : null;
-  const diffSources = useMemo(() => diffSourcesForToolCall(toolName, inp), [toolName, inp]);
+  const diffSources = useMemo(
+    () => diffSourcesForToolCall(effectiveToolName, effectiveInput),
+    [effectiveToolName, effectiveInput],
+  );
   const syncDiff = useMemo<ToolDiffDetails | null>(() => {
     if (!diffSources || diffSources.truncated) return null;
     // Apply the budget to the complete tool call, not each segment. A
@@ -1287,8 +1415,8 @@ export function AgentActionRow({
     };
   }, [diffSources]);
   const initialStats = useMemo(
-    () => syncDiff?.stats ?? statsForToolCall(toolName, inp),
-    [inp, syncDiff, toolName],
+    () => syncDiff?.stats ?? statsForToolCall(effectiveToolName, effectiveInput),
+    [effectiveInput, effectiveToolName, syncDiff],
   );
   const [asyncDiff, setAsyncDiff] = useState<ToolDiffDetails | null>(null);
 
@@ -1302,20 +1430,23 @@ export function AgentActionRow({
         active = false;
       };
     }
-    void requestToolDiffDetails(toolName, inp).then((result) => {
+    void requestToolDiffDetails(effectiveToolName, effectiveInput).then((result) => {
       if (active) setAsyncDiff(result);
     });
     return () => {
       active = false;
     };
-  }, [diffSources, initialStats, inp, syncDiff, toolName]);
+  }, [diffSources, effectiveInput, effectiveToolName, initialStats, syncDiff]);
   const stats = asyncDiff?.truncated ? null : (asyncDiff?.stats ?? initialStats);
-  const isFilePathTool = FILE_PATH_TOOLS.has(toolName);
+  const isFilePathTool =
+    FILE_PATH_TOOLS.has(effectiveToolName) ||
+    (descriptor.kind === 'file' &&
+      FILE_PATH_TOOLS.has(normalizeAntigravityToolName(descriptor.toolName)));
   const filePath = descriptor.kind === 'file' ? descriptor.filePath : '';
   const singleFileChange =
     isFileChange && descriptor.changes.length === 1 ? descriptor.changes[0] : null;
   const chipFilePath = filePath || singleFileChange?.movePath || singleFileChange?.path || '';
-  // v10:命令类工具走就地展开；Claude/Codex 文件编辑统一走 diff lightbox。
+  // v10:命令类工具走就地展开；Claude/Codex/Antigravity 文件编辑统一走 diff lightbox。
   const isInlineExpand = !isFilePathTool && !isFileChange;
 
   const [lightbox, setLightbox] = useState<LightboxState>({ kind: 'none' });
@@ -1330,15 +1461,15 @@ export function AgentActionRow({
   /**
    * 行/chevron 激活时的分流:
    *   - 命令类(isInlineExpand) → toggle 就地展开,绝不开 lightbox
-   *   - Claude/Codex 文件编辑 → 同一个 diff lightbox
-   *   - Read → 文稿/图片 lightbox
+   *   - Claude/Codex/Antigravity 文件编辑 → 同一个 diff lightbox
+   *   - Read / read_file / view_file → 文稿/图片 lightbox
    */
   const onActivate = async (anchor: HTMLElement) => {
     if (onActivateOverride) {
       onActivateOverride();
       return;
     }
-    const diffPayload = buildDiffPayload(descriptor, inp, asyncDiff ?? syncDiff);
+    const diffPayload = buildDiffPayload(descriptor, effectiveInput, asyncDiff ?? syncDiff);
     if (diffPayload) {
       triggerRef.current = anchor;
       if (previewHost) {
@@ -1358,7 +1489,11 @@ export function AgentActionRow({
       return;
     }
     triggerRef.current = anchor;
-    if ((toolName === 'Read' || toolName === 'read') && filePath) {
+    const isReadPreviewTool =
+      READ_FILE_PREVIEW_TOOLS.has(effectiveToolName) ||
+      (descriptor.kind === 'file' &&
+        READ_FILE_PREVIEW_TOOLS.has(normalizeAntigravityToolName(descriptor.toolName)));
+    if (isReadPreviewTool && filePath) {
       // 模型可能给相对路径(runtime 按会话工作目录解析后 Read 照样成功),而
       // 预览 / 定位 IPC 一律要求绝对路径 —— 先按 workingDir 补齐,镜像 runtime
       // 语义,保证 chip 打开的就是 agent 实际读到的那个文件。
@@ -1378,6 +1513,7 @@ export function AgentActionRow({
         });
       } else {
         if (!(await shouldOpenTextLightboxForOrigin(fileCtx, absPath))) return;
+        const initialLine = extractReadInitialLine(effectiveInput);
         if (previewHost) {
           previewHost.open({
             kind: 'document',
@@ -1387,7 +1523,12 @@ export function AgentActionRow({
             triggerRef,
           });
         } else {
-          setLightbox({ kind: 'file', path: absPath, name: basename(absPath) });
+          setLightbox({
+            kind: 'file',
+            path: absPath,
+            name: basename(absPath),
+            ...(initialLine !== undefined ? { initialLine } : {}),
+          });
         }
       }
       return;
@@ -1739,6 +1880,7 @@ export function AgentActionRow({
         <TextLightbox
           filePath={lightbox.path}
           fileName={lightbox.name}
+          initialLine={lightbox.initialLine}
           triggerRef={triggerRef}
           onClose={closeLightbox}
         />

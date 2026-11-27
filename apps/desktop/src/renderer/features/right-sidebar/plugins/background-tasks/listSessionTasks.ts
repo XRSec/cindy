@@ -21,9 +21,11 @@ import {
   cleanSubagentPreviewText,
   deriveAgentTaskStatus,
   extractTaskBriefFallbackTitle,
+  extractWorkflowTitleFromInput,
   isAgentTaskToolName,
   isAntigravityRunCommandToolName,
   isAntigravitySubagentToolName,
+  isAntigravityWorkflowToolName,
   isClaudeSubagentToolName,
   isSubagentResultError,
   lookupSubagentRunStatus,
@@ -150,7 +152,7 @@ function readToolCall(m: Message): ToolCallShape {
 function deriveKind(toolName: string | undefined, update: AgentTaskUpdate | undefined): SessionTaskItem['kind'] {
   const taskType = update?.taskType;
   if (taskType) return KNOWN_TASK_TYPE_KIND[taskType] ?? 'other';
-  if (toolName === 'Workflow') return 'workflow';
+  if (toolName === 'Workflow' || isAntigravityWorkflowToolName(toolName)) return 'workflow';
   if (toolName === 'Bash' || isAntigravityRunCommandToolName(toolName)) return 'bash';
   return 'agent';
 }
@@ -187,7 +189,8 @@ function deriveTitle(
       compactText(
         update?.workflowName ??
           update?.title ??
-          readInputString(toolInput, ['description', 'task', 'name', 'Role', 'TypeName', 'Name', 'toolSummary', 'Task']) ??
+          extractWorkflowTitleFromInput(toolInput) ??
+          readInputString(toolInput, ['task', 'name', 'Role', 'TypeName', 'Name', 'Task']) ??
           promptTitle,
         TITLE_MAX,
       ) ?? ''
@@ -241,9 +244,10 @@ export function extractWorkflowTaskId(content: unknown): string | undefined {
     return undefined;
   }
   const match =
-    /"task_?id"\s*:\s*"([A-Za-z0-9_-]{4,64})"/i.exec(text) ??
-    /\bTask ID:\s*([A-Za-z0-9_-]{4,64})\b/.exec(text);
-  return match?.[1];
+    /"task_?id"\s*:\s*"([A-Za-z0-9_/-]{4,96})"/i.exec(text) ??
+    /\bTask ID:\s*([A-Za-z0-9_-]{4,64})\b/.exec(text) ??
+    /Tool is running as a background task with task id:\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s.,;)]+))/i.exec(text);
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4])?.trim() || undefined;
 }
 
 /** workflow 最终输出的兜底展示上限(详情视图无进度树时用)。 */
@@ -366,7 +370,7 @@ export function listSessionTasks(input: {
 
     const update = findUpdate(taskUpdates, toolUseId, msg.clientId);
     const isTaskTool = isAgentTaskToolName(toolName);
-    const isWorkflowTool = toolName === 'Workflow';
+    const isWorkflowTool = toolName === 'Workflow' || isAntigravityWorkflowToolName(toolName);
     const isDaemonRunCommand =
       isAntigravityRunCommandToolName(toolName) &&
       isRecord(toolInput) &&
@@ -441,7 +445,13 @@ export function listSessionTasks(input: {
       ? undefined
       : lookupSubagentRunStatus(subagentRunStatuses, toolUseId, update) ?? agSubagent?.status;
     const status: AgentTaskStatus = isWorkflowTool
-      ? update?.status ?? (settled ? 'completed' : isSessionStreaming ? 'running' : 'stopped')
+      ? update?.status
+        ?? persistedStatus
+        ?? (settled
+          ? (isLaunchReceipt && isSessionStreaming ? 'running' : 'completed')
+          : isSessionStreaming
+            ? 'running'
+            : 'stopped')
       : update
         ? deriveAgentTaskStatus(update.status, resultText, {
             persistedStatus,
@@ -468,12 +478,16 @@ export function listSessionTasks(input: {
         ? 'codex'
         : toolName === PI_SUBAGENT_TOOL_NAME
           ? 'pi'
-          : isAntigravitySubagentToolName(toolName) || isAntigravityRunCommandToolName(toolName)
+          : isAntigravitySubagentToolName(toolName)
+            || isAntigravityRunCommandToolName(toolName)
+            || isAntigravityWorkflowToolName(toolName)
             ? 'antigravity'
             : 'claude-code');
 
     const taskId = update?.taskId ?? derivedTaskId;
-    const resultPreview = kind === 'workflow' ? clipResultText(resultContent) : undefined;
+    const resultPreview = kind === 'workflow'
+      ? ((!isLaunchReceipt ? clipResultText(resultContent) : undefined) ?? clipResultText(update?.summary))
+      : undefined;
     const rawPrompt = readInputString(toolInput, ['prompt', 'Prompt', 'task', 'Task']);
     const briefFallback = extractTaskBriefFallbackTitle(rawPrompt);
     const subagentType = kind === 'agent'
@@ -518,7 +532,9 @@ export function listSessionTasks(input: {
         )
       : kind === 'bash'
         ? (update?.summary ?? (!isLaunchReceipt ? resultText : undefined))
-        : undefined;
+        : kind === 'workflow'
+          ? update?.summary
+          : undefined;
     const command = kind === 'bash'
       ? (update?.command ?? readInputString(toolInput, ['command', 'CommandLine']))
       : undefined;
@@ -565,9 +581,9 @@ export function listSessionTasks(input: {
   // 计数自相矛盾,且用户失去单停入口);终态孤儿仅会话运行中列出(LIVE 占位;
   // 空闲态是陈旧残留,不复播)。map 按 taskId + parentToolUseId 多 key 存同一
   // update,按 taskId 去重。
+  let orphanOrder = messages.length;
   if (taskUpdates) {
     const seenTaskIds = new Set<string>();
-    let orphanOrder = messages.length;
     for (const update of taskUpdates.values()) {
       const agSubagent = update.provider === 'antigravity' && update.taskType !== 'local_bash'
         ? antigravityByChildId.get(update.taskId)
@@ -589,6 +605,11 @@ export function listSessionTasks(input: {
         continue;
       }
       seenTaskIds.add(update.taskId);
+      seenAliasKeys.add(update.taskId);
+      seenAliasKeys.add(primaryKey);
+      if (agSubagent?.childConversationId) {
+        seenAliasKeys.add(agSubagent.childConversationId);
+      }
       const kind = deriveKind(undefined, update);
       const runSummary = kind === 'agent'
         ? lookupSubagentRunSummary(subagentRunSummaries, undefined, update)
@@ -630,6 +651,47 @@ export function listSessionTasks(input: {
         ...(update.backgroundCommandKind ? { backgroundCommandKind: update.backgroundCommandKind } : {}),
         ...(agSubagent?.prompt ? { prompt: agSubagent.prompt } : {}),
         ...(childConversationId ? { childConversationId } : {}),
+        orderIndex: orphanOrder++,
+      });
+    }
+  }
+
+  // Antigravity Brain 独立子代理记录(如 `/swarm` 多路 fan-out worker 或滑出消息分页窗口的历史子代理):
+  // 无一对一 `invoke_subagent` 消息或孤儿 taskUpdate 时直接按 childConversationId 上榜。
+  if (antigravitySubagents) {
+    for (const record of antigravitySubagents) {
+      if (
+        seenAliasKeys.has(record.childConversationId) ||
+        (record.toolUseId !== undefined && seenAliasKeys.has(record.toolUseId))
+      ) {
+        continue;
+      }
+      seenAliasKeys.add(record.childConversationId);
+      if (record.toolUseId) seenAliasKeys.add(record.toolUseId);
+      const summary = stripSubagentMarkup(
+        record.status === 'running'
+          ? (record.liveSummary ?? record.summary)
+          : (record.finalReport ?? record.summary),
+      );
+      items.push({
+        key: record.childConversationId,
+        taskId: record.childConversationId,
+        kind: 'agent',
+        title: deriveTitle('agent', undefined, undefined, record.title),
+        status: record.status,
+        provider: 'antigravity',
+        ...(record.subagentType ? { subagentType: record.subagentType } : {}),
+        ...(record.model ? { model: record.model } : {}),
+        ...(record.durationMs !== undefined ? { durationMs: record.durationMs } : {}),
+        ...(record.totalTokens !== undefined ? { totalTokens: record.totalTokens } : {}),
+        ...(record.toolUses !== undefined ? { toolUses: record.toolUses } : {}),
+        ...(record.startedAtMs !== undefined ? { startedAtMs: record.startedAtMs } : {}),
+        ...(record.status === 'running' && record.lastToolName
+          ? { lastToolName: record.lastToolName }
+          : {}),
+        ...(summary ? { summary } : {}),
+        ...(record.prompt ? { prompt: record.prompt } : {}),
+        childConversationId: record.childConversationId,
         orderIndex: orphanOrder++,
       });
     }

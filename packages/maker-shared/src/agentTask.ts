@@ -14,6 +14,8 @@
  * `applyAgentTaskUpdateEvent`; the render layer links either source to its originating tool-call.
  */
 
+import { basenameRemotePath } from './filePreview.js';
+
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
@@ -404,6 +406,7 @@ export function lookupSubagentRunSummary(
 const COLLAB_SPAWN_TOOL_RE = /^collab:spawn/i;
 const ANTIGRAVITY_SUBAGENT_TOOL_RE = /^(?:Run\s+)?(?:default_api:)?invoke_subagent$/i;
 const ANTIGRAVITY_RUN_COMMAND_TOOL_RE = /^(?:Run\s+)?(?:default_api:)?run_command$/i;
+const ANTIGRAVITY_WORKFLOW_TOOL_RE = /^(?:Run\s+)?(?:default_api:)?run_workflow$/i;
 const ANTIGRAVITY_CONVERSATION_UUID_RE =
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
@@ -413,6 +416,25 @@ export function isAntigravitySubagentToolName(toolName: string | undefined): boo
 
 export function isAntigravityRunCommandToolName(toolName: string | undefined): boolean {
   return typeof toolName === 'string' && ANTIGRAVITY_RUN_COMMAND_TOOL_RE.test(toolName.trim());
+}
+
+export function isAntigravityWorkflowToolName(toolName: string | undefined): boolean {
+  return typeof toolName === 'string' && ANTIGRAVITY_WORKFLOW_TOOL_RE.test(toolName.trim());
+}
+
+/**
+ * Extract human-readable workflow title from `run_workflow` / `Workflow` inputs:
+ * prefers `Description` / `description` / `toolSummary`, falling back to `ScriptPath` basename.
+ */
+export function extractWorkflowTitleFromInput(toolInput: unknown): string | undefined {
+  const desc = readInputString(toolInput, ['Description', 'description', 'toolSummary']);
+  if (desc) return desc;
+  const scriptPath = readInputString(toolInput, ['ScriptPath', 'scriptPath', 'script_path']);
+  if (scriptPath) {
+    const base = basenameRemotePath(scriptPath);
+    if (base) return base;
+  }
+  return undefined;
 }
 
 /**
@@ -547,6 +569,8 @@ export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: Ag
     lastToolName: next.lastToolName ?? prev.lastToolName,
     subagentType: next.subagentType ?? prev.subagentType,
     backgroundCommandKind: next.backgroundCommandKind ?? prev.backgroundCommandKind,
+    workflowName: next.workflowName ?? prev.workflowName,
+    taskType: next.taskType ?? prev.taskType,
     // CLI 节流帧不带 workflowProgress(undefined = 沿用旧树),必须保留上一帧。
     workflowProgress: next.workflowProgress ?? prev.workflowProgress,
     createdAt: prev.createdAt ?? next.createdAt,
@@ -846,8 +870,8 @@ export function subagentSpawnResultIndicatesRunning(
     }
     return false;
   }
-  // Antigravity background `run_command` handoff receipt (`Tool is running as a background task with task id: ...`).
-  if (isAntigravityRunCommandToolName(toolName)) {
+  // Antigravity background `run_command` / `run_workflow` handoff receipt (`Tool is running as a background task with task id: ...`).
+  if (isAntigravityRunCommandToolName(toolName) || isAntigravityWorkflowToolName(toolName)) {
     return /Tool is running as a background task with task id:\s*\S+/i.test(trimmed);
   }
   if (toolName !== 'collab:spawnAgent') return false;
@@ -877,6 +901,10 @@ export function buildAgentTaskCardModel(input: {
   durableStatus?: AgentTaskStatus;
 }): AgentTaskCardModel {
   const { toolName, toolInput, update, result, persistedStatus, durableStatus } = input;
+  const isWorkflow =
+    update?.taskType === 'local_workflow'
+    || toolName === 'Workflow'
+    || isAntigravityWorkflowToolName(toolName);
   // `<tool_use_error>` is only a trustworthy failure witness for Claude
   // subagent tools (Agent/Task). PI `subagent` / Codex `collab:*` results are
   // arbitrary work products that may legitimately start with that marker, so
@@ -890,12 +918,14 @@ export function buildAgentTaskCardModel(input: {
       ? 'codex'
       : toolName === PI_SUBAGENT_TOOL_NAME
         ? 'pi'
-        : isAntigravitySubagentToolName(toolName) || isAntigravityRunCommandToolName(toolName)
+        : isAntigravitySubagentToolName(toolName)
+          || isAntigravityRunCommandToolName(toolName)
+          || isAntigravityWorkflowToolName(toolName)
           ? 'antigravity'
           : 'claude-code');
-  const claudeProtocolResult = toolName !== undefined
+  const claudeProtocolResult = !isWorkflow && (toolName !== undefined
     ? isClaudeSubagentToolName(toolName)
-    : providerFallback === 'claude-code';
+    : providerFallback === 'claude-code');
   const status = deriveAgentTaskStatus(update?.status, result, {
     persistedStatus,
     durableStatus,
@@ -909,26 +939,32 @@ export function buildAgentTaskCardModel(input: {
   const briefFallback = provider === 'antigravity'
     ? extractTaskBriefFallbackTitle(rawPrompt)
     : {};
-  const subagentType =
-    update?.subagentType
-    ?? readInputString(toolInput, ['TypeName', 'subagent_type', 'agentType'])
-    ?? briefFallback.subagentType;
+  const subagentType = isWorkflow
+    ? undefined
+    : (update?.subagentType
+      ?? readInputString(toolInput, ['TypeName', 'subagent_type', 'agentType'])
+      ?? briefFallback.subagentType);
   const title = compactText(
-    formatAgentTaskTitle(provider, update?.title
-      ?? readInputString(toolInput, ['description', 'name', 'Role', 'Name', 'toolSummary'])
-      ?? briefFallback.title
-      ?? readInputString(toolInput, ['TypeName', 'task', 'Task'])
-      ?? (provider === 'antigravity' ? cleanSubagentPreviewText(rawPrompt, 96) : rawPrompt)),
+    formatAgentTaskTitle(
+      provider,
+      (isWorkflow ? update?.workflowName : undefined)
+        ?? update?.title
+        ?? (isWorkflow ? extractWorkflowTitleFromInput(toolInput) : undefined)
+        ?? readInputString(toolInput, ['Description', 'description', 'name', 'Role', 'Name', 'toolSummary'])
+        ?? briefFallback.title
+        ?? readInputString(toolInput, ['TypeName', 'task', 'Task'])
+        ?? (provider === 'antigravity' ? cleanSubagentPreviewText(rawPrompt, 96) : rawPrompt),
+    ),
     96,
   );
   const description = provider === 'antigravity'
     ? cleanSubagentPreviewText(
         update?.description
-          ?? readInputString(toolInput, ['Prompt', 'Task', 'prompt', 'task', 'description', 'toolSummary']),
+          ?? readInputString(toolInput, ['Prompt', 'Task', 'prompt', 'task', 'Description', 'description', 'toolSummary']),
       )
     : compactText(
         update?.description
-          ?? readInputString(toolInput, ['prompt', 'description', 'task', 'Prompt', 'Task', 'toolSummary']),
+          ?? readInputString(toolInput, ['prompt', 'description', 'task', 'Prompt', 'Task', 'Description', 'toolSummary']),
       );
   const spawnReceiptName = subagentSpawnReceiptName(toolName, toolInput, result);
   // 有实时 update(子线程送来的 tokens / 工具调用数 / 终态)时不再暴露启动回执:
@@ -938,9 +974,13 @@ export function buildAgentTaskCardModel(input: {
   const spawnedAgentName = update ? undefined : formatAgentTaskTitle(provider, spawnReceiptName);
   // 启动回执命中时 summary 不携带裸路径(路径已在 spawnedAgentName / title 中),
   // 否则手机端会把 agentPath 原样当摘要展示。
-  // Claude / Antigravity 异步子代理的启动回执是写给模型的内部元数据,不当摘要展示。
-  const claudeLaunchReceipt = (toolName === 'Agent' || toolName === 'Task' || isAntigravitySubagentToolName(toolName))
-    && subagentSpawnResultIndicatesRunning(toolName, result);
+  // Claude / Antigravity 异步子代理与后台 workflow 的启动回执是写给模型的内部元数据,不当摘要展示。
+  const claudeLaunchReceipt = (
+    toolName === 'Agent'
+    || toolName === 'Task'
+    || isAntigravitySubagentToolName(toolName)
+    || isAntigravityWorkflowToolName(toolName)
+  ) && subagentSpawnResultIndicatesRunning(toolName, result);
   const cleanedUpdateSummary = provider === 'antigravity'
     ? stripSubagentMarkup(update?.summary)
     : update?.summary;

@@ -149,7 +149,7 @@ export function parseAntigravityCommandExit(
     typeof stepIndex !== 'number' ||
     !Number.isSafeInteger(stepIndex) ||
     stepIndex < 0 ||
-    toolName !== 'run_command' ||
+    (toolName !== 'run_command' && toolName !== 'run_workflow') ||
     typeof tool?.id !== 'string' ||
     !tool.id ||
     typeof entry.content !== 'string'

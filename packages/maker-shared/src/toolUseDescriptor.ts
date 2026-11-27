@@ -347,6 +347,11 @@ export const ANTIGRAVITY_NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'define_subagent',
   'manage_subagents',
   'browser_subagent',
+  'swarm',
+  'read_board',
+  'post_message',
+  'swarm_wait',
+  'run_workflow',
   'update_steps',
   'run_command',
   'manage_task',
@@ -702,6 +707,11 @@ export function describeToolUse(rawToolName: string, rawInput: unknown): ToolUse
     case 'send_message':
     case 'manage_task':
     case 'schedule':
+    case 'swarm':
+    case 'read_board':
+    case 'post_message':
+    case 'swarm_wait':
+    case 'run_workflow':
       return antigravityCollabDescriptor(toolName, inp);
     default:
       return genericDescriptor(toolName, inp, fallbackSummary);
@@ -711,7 +721,17 @@ export function describeToolUse(rawToolName: string, rawInput: unknown): ToolUse
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
 function antigravityCollabDescriptor(
-  toolName: 'define_subagent' | 'manage_subagents' | 'send_message' | 'manage_task' | 'schedule',
+  toolName:
+    | 'define_subagent'
+    | 'manage_subagents'
+    | 'send_message'
+    | 'manage_task'
+    | 'schedule'
+    | 'swarm'
+    | 'read_board'
+    | 'post_message'
+    | 'swarm_wait'
+    | 'run_workflow',
   inp: Record<string, unknown> | null,
 ): ToolUseDescriptor {
   const baseLabel = humanizeToolToken(toolName);
@@ -764,6 +784,53 @@ function antigravityCollabDescriptor(
         ?? readNonEmptyString(inp?.toolSummary)
         ?? readNonEmptyString(inp?.prompt)
         ?? qualifier;
+      break;
+    }
+    case 'swarm': {
+      const action = readNonEmptyString(inp?.action) ?? readNonEmptyString(inp?.Action);
+      const name = readNonEmptyString(inp?.name) ?? readNonEmptyString(inp?.Name);
+      const fanoutCount = Array.isArray(inp?.tasks) && inp.tasks.length > 1
+        ? inp.tasks.length
+        : typeof inp?.n === 'number' && Number.isInteger(inp.n) && inp.n > 1
+          ? inp.n
+          : undefined;
+      const target = name && fanoutCount ? `${name}-1..${name}-${fanoutCount}` : name;
+      qualifier = action && target ? `${action} · ${target}` : (action ?? target);
+      detailRaw = readNonEmptyString(inp?.title)
+        ?? readNonEmptyString(inp?.brief)
+        ?? readNonEmptyString(inp?.model)
+        ?? readNonEmptyString(inp?.toolSummary)
+        ?? target
+        ?? action;
+      break;
+    }
+    case 'post_message': {
+      detailRaw = readNonEmptyString(inp?.message)
+        ?? readNonEmptyString(inp?.text)
+        ?? readNonEmptyString(inp?.content)
+        ?? readNonEmptyString(inp?.Message)
+        ?? readNonEmptyString(inp?.toolSummary);
+      break;
+    }
+    case 'read_board':
+    case 'swarm_wait': {
+      const since = typeof inp?.since === 'number' && Number.isFinite(inp.since)
+        ? `#${inp.since}+`
+        : undefined;
+      qualifier = since;
+      detailRaw = readNonEmptyString(inp?.toolSummary) ?? since;
+      break;
+    }
+    case 'run_workflow': {
+      const scriptPath = readNonEmptyString(inp?.ScriptPath)
+        ?? readNonEmptyString(inp?.scriptPath)
+        ?? readNonEmptyString(inp?.script_path);
+      const scriptName = scriptPath ? (basenameRemotePath(scriptPath) || scriptPath) : undefined;
+      const desc = readNonEmptyString(inp?.Description)
+        ?? readNonEmptyString(inp?.description)
+        ?? readNonEmptyString(inp?.toolSummary);
+      qualifier = scriptName;
+      detailRaw = desc ?? scriptName;
       break;
     }
   }

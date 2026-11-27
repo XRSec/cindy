@@ -32,29 +32,70 @@ import {
   formatToolResultCompactionBytes,
   parseToolResultCompactionMarker,
 } from '@cindy/maker-shared/tool-result-compaction';
+import { normalizeAntigravityToolName } from '@cindy/maker-shared/tool-use-descriptor';
 
-// text-lightbox F1: only these 4 tools get the preview entry chip-row.
-// Bash/Grep/Glob etc. are explicitly out of scope per the spec's 非目标 list.
-const TEXT_LIGHTBOX_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit']);
+// text-lightbox F1: file read/write/edit tools get the preview entry chip-row.
+// Bash/Grep/Glob/list_dir/ls etc. are explicitly out of scope.
+const TEXT_LIGHTBOX_TOOLS = new Set([
+  'Read',
+  'Write',
+  'Edit',
+  'MultiEdit',
+  'read',
+  'write',
+  'edit',
+  'read_file',
+  'view_file',
+  'edit_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'write_file',
+  'write_to_file',
+  'create_file',
+  'write_text_file',
+  'fs/write_text_file',
+]);
+
+const SINGLE_DIFF_EDIT_TOOLS = new Set(['Edit', 'edit_file', 'replace_file_content']);
+
+function pickNonEmptyString(
+  inp: Record<string, unknown> | null,
+  keys: readonly string[],
+): string | undefined {
+  if (!inp) return undefined;
+  for (const key of keys) {
+    const val = inp[key];
+    if (typeof val === 'string' && val.trim().length > 0) return val;
+  }
+  return undefined;
+}
+
+function pickStringOrUndefined(
+  inp: Record<string, unknown> | null,
+  keys: readonly string[],
+): string | undefined {
+  if (!inp) return undefined;
+  for (const key of keys) {
+    const val = inp[key];
+    if (typeof val === 'string') return val;
+  }
+  return undefined;
+}
 
 /**
- * text-lightbox F1: extract the file_path(s) from a tool input. Read/Write/
- * Edit each have a single `file_path`; MultiEdit also has a single `file_path`
- * (the edits array shares one target file). Returns the path verbatim as the
- * model emitted it — may be RELATIVE (resolved against the session workingDir
- * at the click site via resolveToolFilePath).
- *
- * Currently the extraction logic is identical for all four tools (`file_path`
- * key on the input record), so we don't branch on toolName — but the caller
- * already pre-filters via `TEXT_LIGHTBOX_TOOLS`, so adding the param here
- * would just be ceremony.
+ * text-lightbox F1: extract the file path(s) from a tool input across Claude
+ * (`file_path`), pi (`path`), and Antigravity (`Path` / `TargetFile` /
+ * `AbsolutePath`). Returns the path verbatim as the model emitted it — may be
+ * RELATIVE (resolved against the session workingDir at the click site via
+ * resolveToolFilePath).
  */
 function extractTextFilePaths(input: unknown): string[] {
-  const inp = input as Record<string, unknown> | null;
-  if (!inp) return [];
-  const fp = inp.file_path;
-  if (typeof fp === 'string' && fp) return [fp];
-  return [];
+  const inp =
+    input && typeof input === 'object' && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : null;
+  const fp = pickNonEmptyString(inp, ['file_path', 'path', 'Path', 'TargetFile', 'AbsolutePath']);
+  return fp ? [fp] : [];
 }
 
 interface ToolCallCardProps {
@@ -71,18 +112,35 @@ interface ToolCallCardProps {
  */
 const KEY_PARAM_MAP: Record<string, string[]> = {
   Read: ['file_path', 'path'],
+  read: ['path', 'file_path'],
+  read_file: ['Path', 'TargetFile', 'file_path', 'path'],
+  view_file: ['AbsolutePath', 'Path', 'TargetFile', 'file_path', 'path'],
   Edit: ['file_path'],
+  edit: ['path', 'file_path'],
+  edit_file: ['Path', 'TargetFile', 'file_path', 'path'],
+  replace_file_content: ['TargetFile', 'Path', 'file_path', 'path'],
+  multi_replace_file_content: ['TargetFile', 'Path', 'file_path', 'path'],
   Write: ['file_path'],
+  write: ['path', 'file_path'],
+  write_file: ['Path', 'TargetFile', 'file_path', 'path'],
+  write_to_file: ['TargetFile', 'Path', 'file_path', 'path'],
+  create_file: ['Path', 'TargetFile', 'path', 'file_path'],
+  write_text_file: ['path', 'Path', 'file_path'],
+  'fs/write_text_file': ['path', 'Path', 'file_path'],
   Bash: ['command'],
+  run_command: ['CommandLine', 'command'],
   Glob: ['pattern'],
+  find_by_name: ['Pattern', 'pattern'],
   Grep: ['pattern'],
+  grep_search: ['Query', 'Pattern', 'pattern'],
 };
 
 export function getToolSummary(toolName: string, input: unknown): string {
   const inp = input as Record<string, unknown> | null;
   if (!inp) return `${toolName}()`;
 
-  const paramKeys = KEY_PARAM_MAP[toolName];
+  const normalizedName = normalizeAntigravityToolName(toolName);
+  const paramKeys = KEY_PARAM_MAP[normalizedName];
   if (paramKeys) {
     for (const key of paramKeys) {
       if (inp[key]) {
@@ -114,15 +172,41 @@ export function ToolCallCard({ toolName, toolInput, summary, toolResult }: ToolC
   // one lightbox can be open at a time per card.
   const activeChipRef = useRef<HTMLButtonElement | null>(null);
 
-  const isEditTool = toolName === 'Edit';
-  const inp = toolInput as Record<string, unknown> | null;
+  const normalizedToolName = normalizeAntigravityToolName(toolName);
+  const inp =
+    toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)
+      ? (toolInput as Record<string, unknown>)
+      : null;
 
   // text-lightbox F1/F2: collect previewable file paths for the chip-row.
-  const previewablePaths = TEXT_LIGHTBOX_TOOLS.has(toolName) ? extractTextFilePaths(toolInput) : [];
+  const previewablePaths = TEXT_LIGHTBOX_TOOLS.has(normalizedToolName)
+    ? extractTextFilePaths(toolInput)
+    : [];
+  const rawStartLine = inp?.StartLine ?? inp?.offset;
+  const previewInitialLine =
+    typeof rawStartLine === 'number' && Number.isInteger(rawStartLine) && rawStartLine > 0
+      ? rawStartLine
+      : undefined;
 
-  // Check if Edit tool has old_string/new_string for diff rendering
-  const canRenderDiff =
-    isEditTool && inp && typeof inp.old_string === 'string' && typeof inp.new_string === 'string';
+  // Single-block Edit / edit_file / replace_file_content diff rendering
+  const diffOldString = SINGLE_DIFF_EDIT_TOOLS.has(normalizedToolName)
+    ? normalizedToolName === 'Edit'
+      ? pickStringOrUndefined(inp, ['old_string'])
+      : pickStringOrUndefined(inp, ['Target', 'TargetContent', 'old_string'])
+    : undefined;
+  const diffNewString = SINGLE_DIFF_EDIT_TOOLS.has(normalizedToolName)
+    ? normalizedToolName === 'Edit'
+      ? pickStringOrUndefined(inp, ['new_string'])
+      : pickStringOrUndefined(inp, ['Replacement', 'ReplacementContent', 'new_string'])
+    : undefined;
+  const canRenderDiff = diffOldString !== undefined && diffNewString !== undefined;
+  const diffFilePath = pickNonEmptyString(inp, [
+    'file_path',
+    'path',
+    'Path',
+    'TargetFile',
+    'AbsolutePath',
+  ]);
 
   return (
     <div className="flex w-full justify-start">
@@ -220,12 +304,12 @@ export function ToolCallCard({ toolName, toolInput, summary, toolResult }: ToolC
                   Diff
                 </div>
                 <DiffView
-                  oldString={inp.old_string as string}
-                  newString={inp.new_string as string}
+                  oldString={diffOldString}
+                  newString={diffNewString}
                 />
-                {typeof inp.file_path === 'string' && inp.file_path && (
+                {diffFilePath && (
                   <div className="mt-1 font-mono text-xs text-[var(--msg-tool-card-chevron)] select-text">
-                    {inp.file_path}
+                    {diffFilePath}
                   </div>
                 )}
               </div>
@@ -281,6 +365,7 @@ export function ToolCallCard({ toolName, toolInput, summary, toolResult }: ToolC
         <TextLightbox
           filePath={previewPath}
           fileName={basename(previewPath)}
+          initialLine={previewInitialLine}
           triggerRef={activeChipRef}
           onClose={() => setPreviewPath(null)}
         />

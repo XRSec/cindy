@@ -762,6 +762,63 @@ describe('Antigravity native tools & Run/<default_api:> unwrapping (AC-05)', () 
       toolLabel: 'schedule · 30s',
       detail: 'Check build status',
     });
+
+    expect(
+      describeToolUse('Run swarm', {
+        action: 'add',
+        name: 'det',
+        tasks: ['slice 1', 'slice 2', 'slice 3'],
+        brief: 'Investigate order flow anomalies',
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'swarm',
+      tool: 'swarm',
+      toolLabel: 'swarm · add · det-1..det-3',
+      detail: 'Investigate order flow anomalies',
+    });
+
+    expect(describeToolUse('swarm_wait', { since: 13 })).toEqual({
+      kind: 'collab',
+      toolName: 'swarm_wait',
+      tool: 'swarm_wait',
+      toolLabel: 'swarm wait · #13+',
+      detail: '#13+',
+    });
+
+    expect(describeToolUse('post_message', { message: '@coordinator [done] M1 complete' })).toEqual({
+      kind: 'collab',
+      toolName: 'post_message',
+      tool: 'post_message',
+      toolLabel: 'post message',
+      detail: '@coordinator [done] M1 complete',
+    });
+
+    expect(
+      describeToolUse('Run run_workflow', {
+        Description: 'Multi-angle codebase review',
+        ScriptPath: '/workspace/scratch/review_fanout.py',
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'run_workflow',
+      tool: 'run_workflow',
+      toolLabel: 'run workflow · review_fanout.py',
+      detail: 'Multi-angle codebase review',
+    });
+
+    expect(
+      describeToolUse('default_api:run_workflow', {
+        Description: 'Inline parallel check',
+        Script: 'await parallel(...)',
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'run_workflow',
+      tool: 'run_workflow',
+      toolLabel: 'run workflow',
+      detail: 'Inline parallel check',
+    });
   });
 
   it('unwraps MCP gateway calls (call_tool / run_tool / cindy_mcp_call_tool) and enriches list_tools / describe_tool', () => {

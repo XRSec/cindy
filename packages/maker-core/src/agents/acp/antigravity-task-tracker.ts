@@ -255,12 +255,13 @@ export function parseAntigravityBackgroundCommandOutput(
 }
 
 interface TrackedAntigravityTask {
-  kind: 'subagent' | 'bash';
+  kind: 'subagent' | 'bash' | 'workflow';
   taskId: string;
   parentToolUseId: string;
   childConversationId?: string;
   nativeTaskId?: string;
   title?: string;
+  workflowName?: string;
   subagentType?: string;
   description?: string;
   model?: string;
@@ -280,6 +281,21 @@ interface TrackedAntigravityTask {
   nativeBackgrounded: boolean;
   startedAt: number;
   promoteTimer?: ReturnType<typeof setTimeout>;
+}
+
+function taskTypeForKind(
+  kind: TrackedAntigravityTask['kind'],
+): 'local_agent' | 'local_bash' | 'local_workflow' {
+  if (kind === 'subagent') return 'local_agent';
+  if (kind === 'workflow') return 'local_workflow';
+  return 'local_bash';
+}
+
+function scriptBasename(scriptPath: string | undefined): string | undefined {
+  if (!scriptPath) return undefined;
+  const normalized = scriptPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = path.posix.basename(normalized);
+  return base || undefined;
 }
 
 export interface AntigravityTaskTrackerDeps {
@@ -314,14 +330,15 @@ export class AntigravityTaskTracker {
     const snapshots: BackgroundTaskSnapshot[] = [];
     for (const entry of this.byToolUseId.values()) {
       if (entry.settled || !entry.promoted) continue;
+      const resolvedTitle = entry.workflowName ?? entry.title;
       snapshots.push({
         taskId: entry.taskId,
-        taskType: entry.kind === 'subagent' ? 'local_agent' : 'local_bash',
+        taskType: taskTypeForKind(entry.kind),
         ...(entry.kind === 'bash' && entry.backgroundCommandKind
           ? { backgroundCommandKind: entry.backgroundCommandKind }
           : {}),
         toolUseId: entry.parentToolUseId,
-        ...(entry.title ? { title: entry.title } : {}),
+        ...(resolvedTitle ? { title: resolvedTitle } : {}),
         ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
         provider: 'antigravity',
         ...(entry.outputFile ? { outputFile: entry.outputFile } : {}),
@@ -439,6 +456,45 @@ export class AntigravityTaskTracker {
         timer.unref?.();
         entry.promoteTimer = timer;
       }
+      return;
+    }
+
+    if (name === 'run_workflow') {
+      const scriptPath = readStr(input, ['ScriptPath', 'scriptPath', 'script_path']);
+      const title =
+        readStr(input, ['Description', 'description', 'toolSummary'])
+        ?? scriptBasename(scriptPath);
+      const description = scriptPath && scriptPath !== title ? scriptPath : undefined;
+      const waitMs = readFiniteNum(input.WaitMsBeforeAsync ?? input.wait_ms_before_async);
+      const entry: TrackedAntigravityTask = {
+        kind: 'workflow',
+        taskId: toolUseId,
+        parentToolUseId: toolUseId,
+        ...(title ? { title, workflowName: title } : {}),
+        ...(description ? { description } : {}),
+        background,
+        promoted: false,
+        settled: false,
+        toolCompleted: false,
+        asyncLaunched: false,
+        nativeAliveConfirmed: false,
+        nativeBackgrounded: false,
+        startedAt: this.now(),
+      };
+      this.byToolUseId.set(toolUseId, entry);
+      if (!alreadyTerminal && (waitMs === undefined || waitMs <= 500)) {
+        this.promoteEntry(entry, background);
+        this.deps.ensureNativeWatcher?.();
+      } else if (!alreadyTerminal && this.promoteMs > 0) {
+        const timer = setTimeout(() => {
+          entry.promoteTimer = undefined;
+          if (entry.settled || entry.promoted) return;
+          this.promoteEntry(entry, entry.background);
+          this.deps.ensureNativeWatcher?.();
+        }, this.promoteMs);
+        timer.unref?.();
+        entry.promoteTimer = timer;
+      }
     }
   }
 
@@ -493,38 +549,60 @@ export class AntigravityTaskTracker {
       return;
     }
 
-    // kind === 'bash'
+    // kind === 'bash' | 'workflow'
     let metaChanged = false;
-    const nextCommand = readStr(input, ['CommandLine', 'command']);
-    if (nextCommand && nextCommand !== entry.command) {
-      entry.command = nextCommand;
-      entry.description ??= nextCommand;
-      metaChanged = true;
-    }
-    const nextSummary = readStr(input, ['toolSummary', 'description']);
-    const nextTitle = nextSummary ?? (entry.command || undefined);
-    if (nextTitle && nextTitle !== entry.title) {
-      entry.title = nextTitle;
-      metaChanged = true;
-    }
-    if (input.IsDaemon === true || input.is_daemon === true) {
-      if (!entry.isDaemon) {
-        entry.isDaemon = true;
-        entry.backgroundCommandKind = 'service';
+    if (entry.kind === 'workflow') {
+      const scriptPath = readStr(input, ['ScriptPath', 'scriptPath', 'script_path']);
+      const nextTitle =
+        readStr(input, ['Description', 'description', 'toolSummary'])
+        ?? scriptBasename(scriptPath);
+      if (nextTitle && nextTitle !== entry.title) {
+        entry.title = nextTitle;
+        entry.workflowName = nextTitle;
         metaChanged = true;
       }
-    } else if (entry.command && !entry.isDaemon) {
-      const classified = classifyBackgroundCommand(entry.command);
-      if (classified !== entry.backgroundCommandKind) {
-        entry.backgroundCommandKind = classified;
+      if (scriptPath && scriptPath !== entry.title && scriptPath !== entry.description) {
+        entry.description = scriptPath;
         metaChanged = true;
       }
-    }
-    const waitMs = readFiniteNum(input.WaitMsBeforeAsync ?? input.wait_ms_before_async);
-    if (!entry.promoted && (entry.isDaemon || (waitMs !== undefined && waitMs <= 500))) {
-      this.clearTimer(entry);
-      this.promoteEntry(entry, background);
-      this.deps.ensureNativeWatcher?.();
+      const waitMs = readFiniteNum(input.WaitMsBeforeAsync ?? input.wait_ms_before_async);
+      if (!entry.promoted && (waitMs === undefined || waitMs <= 500)) {
+        this.clearTimer(entry);
+        this.promoteEntry(entry, background);
+        this.deps.ensureNativeWatcher?.();
+      }
+    } else {
+      const nextCommand = readStr(input, ['CommandLine', 'command']);
+      if (nextCommand && nextCommand !== entry.command) {
+        entry.command = nextCommand;
+        entry.description ??= nextCommand;
+        metaChanged = true;
+      }
+      const nextSummary = readStr(input, ['toolSummary', 'description']);
+      const nextTitle = nextSummary ?? (entry.command || undefined);
+      if (nextTitle && nextTitle !== entry.title) {
+        entry.title = nextTitle;
+        metaChanged = true;
+      }
+      if (input.IsDaemon === true || input.is_daemon === true) {
+        if (!entry.isDaemon) {
+          entry.isDaemon = true;
+          entry.backgroundCommandKind = 'service';
+          metaChanged = true;
+        }
+      } else if (entry.command && !entry.isDaemon) {
+        const classified = classifyBackgroundCommand(entry.command);
+        if (classified !== entry.backgroundCommandKind) {
+          entry.backgroundCommandKind = classified;
+          metaChanged = true;
+        }
+      }
+      const waitMs = readFiniteNum(input.WaitMsBeforeAsync ?? input.wait_ms_before_async);
+      if (!entry.promoted && (entry.isDaemon || (waitMs !== undefined && waitMs <= 500))) {
+        this.clearTimer(entry);
+        this.promoteEntry(entry, background);
+        this.deps.ensureNativeWatcher?.();
+      }
     }
 
     const bgOut = parseAntigravityBackgroundCommandOutput(fullText, rawOutput);
@@ -632,7 +710,20 @@ export class AntigravityTaskTracker {
       return { keepBackgroundRunning: false };
     }
 
-    // kind === 'bash'
+    // kind === 'bash' | 'workflow'
+    if (entry.kind === 'workflow') {
+      const scriptPath = readStr(input, ['ScriptPath', 'scriptPath', 'script_path']);
+      const nextTitle =
+        readStr(input, ['Description', 'description', 'toolSummary'])
+        ?? scriptBasename(scriptPath);
+      if (nextTitle && nextTitle !== entry.title) {
+        entry.title = nextTitle;
+        entry.workflowName = nextTitle;
+      }
+      if (scriptPath && scriptPath !== entry.title && !entry.description) {
+        entry.description = scriptPath;
+      }
+    }
     const bgOut = parseAntigravityBackgroundCommandOutput(fullText, rawOutput);
     if (!isError && (bgOut.nativeTaskId || entry.nativeBackgrounded)) {
       if (bgOut.nativeTaskId) {
@@ -683,7 +774,7 @@ export class AntigravityTaskTracker {
         continue;
       }
       entry.background = true;
-      if (entry.kind === 'bash' && !entry.toolCompleted && !entry.promoted) {
+      if ((entry.kind === 'bash' || entry.kind === 'workflow') && !entry.toolCompleted && !entry.promoted) {
         this.promoteEntry(entry, true);
         this.deps.ensureNativeWatcher?.();
       }
@@ -776,8 +867,8 @@ export class AntigravityTaskTracker {
       return { matchedToolUseId: entry.parentToolUseId, isSubagent: true };
     }
 
-    // Native background `run_command` exit receipt.
-    const entry = this.findBashForNativeExit(exit.taskId, exit.toolUseId);
+    // Native background `run_command` / `run_workflow` exit receipt.
+    const entry = this.findTaskForCommandExit(exit.taskId, exit.toolUseId);
     const commandMeta: AntigravityExitMeta = meta ?? {
       eventKind: 'command_exit',
       status: 'completed',
@@ -864,8 +955,9 @@ export class AntigravityTaskTracker {
         taskId: entry.taskId,
         parentToolUseId: entry.parentToolUseId,
         status: 'running',
-        taskType: entry.kind === 'subagent' ? 'local_agent' : 'local_bash',
+        taskType: taskTypeForKind(entry.kind),
         ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.workflowName ? { workflowName: entry.workflowName } : {}),
         ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
         ...(entry.description ? { description: entry.description } : {}),
         ...(entry.model ? { model: entry.model } : {}),
@@ -910,8 +1002,9 @@ export class AntigravityTaskTracker {
         taskId: entry.taskId,
         parentToolUseId: entry.parentToolUseId,
         status,
-        taskType: entry.kind === 'subagent' ? 'local_agent' : 'local_bash',
+        taskType: taskTypeForKind(entry.kind),
         ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.workflowName ? { workflowName: entry.workflowName } : {}),
         ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
         ...(entry.description ? { description: entry.description } : {}),
         ...(entry.model ? { model: entry.model } : {}),
@@ -973,17 +1066,19 @@ export class AntigravityTaskTracker {
     return undefined;
   }
 
-  private findBashForNativeExit(
+  private findTaskForCommandExit(
     taskId: string | undefined,
     toolUseId: string | undefined,
   ): TrackedAntigravityTask | undefined {
     if (toolUseId) {
       const byCall = this.byToolUseId.get(toolUseId);
-      return byCall && byCall.kind === 'bash' && !byCall.settled ? byCall : undefined;
+      return byCall && (byCall.kind === 'bash' || byCall.kind === 'workflow') && !byCall.settled
+        ? byCall
+        : undefined;
     }
     if (taskId) {
       for (const entry of this.byToolUseId.values()) {
-        if (entry.kind !== 'bash' || entry.settled) continue;
+        if ((entry.kind !== 'bash' && entry.kind !== 'workflow') || entry.settled) continue;
         if (entry.nativeTaskId === taskId || entry.taskId === taskId) {
           return entry;
         }

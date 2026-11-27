@@ -797,7 +797,13 @@ export class AntigravityAgent extends BaseAgent {
             ? tool.rawOutput
             : (call.rawOutput ?? tool.rawOutput);
           const fullText = renderAcpToolContent(effectiveContent, effectiveRawOutput);
-          if (call.canonicalName === 'run_command' || (tool.name && normalizeAntigravityToolName(tool.name) === 'run_command')) {
+          const unwrappedToolName = tool.name ? normalizeAntigravityToolName(tool.name) : undefined;
+          if (
+            call.canonicalName === 'run_command'
+            || call.canonicalName === 'run_workflow'
+            || unwrappedToolName === 'run_command'
+            || unwrappedToolName === 'run_workflow'
+          ) {
             call.nativeCommand = true;
           }
           const input = record(call.rawInput ?? tool.rawInput);
