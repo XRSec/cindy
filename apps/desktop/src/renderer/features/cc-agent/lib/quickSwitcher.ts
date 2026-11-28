@@ -123,6 +123,23 @@ export interface QuickSwitcherComposeTarget {
   };
 }
 
+export interface QuickSwitcherBotItem {
+  id: string;
+  name: string;
+  subtitle?: string | null;
+  route: { to: string; state?: unknown };
+  activity?: number;
+}
+
+export interface QuickSwitcherBotGroupItem {
+  id: string;
+  name: string;
+  subtitle?: string | null;
+  route: { to: string };
+  activity?: number;
+  memberNames?: readonly string[];
+}
+
 export type QuickSwitcherSectionId =
   | 'running'
   | 'recent'
@@ -149,6 +166,8 @@ export type QuickSwitcherResult = {
       worktreeBranch?: string | null;
       contentHit?: ConversationSearchContentHit | null;
     }
+  | { kind: 'bot'; bot: QuickSwitcherBotItem }
+  | { kind: 'bot-group'; group: QuickSwitcherBotGroupItem }
   | { kind: 'action'; action: QuickSwitcherActionDefinition }
   | { kind: 'compose-target'; target: QuickSwitcherComposeTarget }
   | { kind: 'archived-toggle'; count: number }
@@ -235,9 +254,9 @@ export function consumeQuickSwitcherPrefix(
   rawInput: string,
   existingPills: readonly QuickSwitcherFilterPill[],
 ): { query: string; pills: QuickSwitcherFilterPill[]; consumed: boolean } {
-  if (rawInput === '/' && !existingPills.some((pill) => pill.kind === 'command')) {
+  if (rawInput.startsWith('/') && !existingPills.some((pill) => pill.kind === 'command')) {
     return {
-      query: '',
+      query: rawInput.slice(1),
       pills: [...existingPills, { kind: 'command', label: '/' }],
       consumed: true,
     };
@@ -632,6 +651,8 @@ export function searchQuickSwitcher(args: {
   query: string;
   sessions: readonly Session[];
   projects: readonly ProjectNode[];
+  bots?: readonly QuickSwitcherBotItem[];
+  botGroups?: readonly QuickSwitcherBotGroupItem[];
   hiddenProjectKeys: ReadonlySet<string>;
   platform: string;
   unnamedLabel: string;
@@ -854,6 +875,61 @@ export function searchQuickSwitcher(args: {
       } else {
         activeCandidates.push(candidate);
       }
+    }
+  }
+
+  if (effectiveTab === 'all' || effectiveTab === 'chats') {
+    for (const bot of args.bots ?? []) {
+      if (projectFilter) continue;
+      const nameMatch = fuzzyMatch(bot.name, query);
+      const idMatch = fuzzyMatch(bot.id, query);
+      const subtitleMatch = bot.subtitle ? fuzzyMatch(bot.subtitle, query) : null;
+      const best = nameMatch ?? subtitleMatch ?? idMatch;
+      if (!best) continue;
+      const nameLower = bot.name.toLowerCase();
+      const exact = nameLower === queryLower;
+      const prefix = nameLower.startsWith(queryLower);
+      activeCandidates.push({
+        tier: exact || prefix ? 4 : nameMatch ? 3 : 2,
+        result: {
+          kind: 'bot',
+          key: `bot:${bot.id}`,
+          title: bot.name,
+          score: nameMatch ? nameMatch.score * 0.65 : best.score * 0.35,
+          exact,
+          activity: bot.activity ?? 0,
+          section: 'results',
+          titleIndices: nameMatch?.indices,
+          bot,
+        },
+      });
+    }
+    for (const group of args.botGroups ?? []) {
+      if (projectFilter) continue;
+      const nameMatch = fuzzyMatch(group.name, query);
+      const memberMatch = (group.memberNames ?? [])
+        .map((member) => fuzzyMatch(member, query))
+        .filter((m): m is NonNullable<typeof m> => m !== null)
+        .sort((a, b) => b.score - a.score)[0];
+      const best = nameMatch ?? memberMatch;
+      if (!best) continue;
+      const nameLower = group.name.toLowerCase();
+      const exact = nameLower === queryLower;
+      const prefix = nameLower.startsWith(queryLower);
+      activeCandidates.push({
+        tier: exact || prefix ? 4 : nameMatch ? 3 : 2,
+        result: {
+          kind: 'bot-group',
+          key: `bot-group:${group.id}`,
+          title: group.name,
+          score: nameMatch ? nameMatch.score * 0.65 : best.score * 0.35,
+          exact,
+          activity: group.activity ?? 0,
+          section: 'results',
+          titleIndices: nameMatch?.indices,
+          group,
+        },
+      });
     }
   }
 

@@ -281,44 +281,54 @@ describe('chat interaction controls', () => {
   // rejected mark-read must keep the mention visible and allow the same write
   // to be retried without personal replies. Loading alone missed this branch.
   it('shows and retries a failed mention read when personal replies are paused', async () => {
-    const mention = { messageId: 'question', sequence: '1', authorName: 'Peer', text: 'Please confirm' };
-    let unread = true, rejected = false;
-    mocks.mentions.mockImplementation(async ({ readIds }) => {
-      if (readIds) {
-        if (!rejected) { rejected = true; return { ok: false, errorCode: 'NETWORK_ERROR' }; }
-        unread = false;
+    const paused = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(false);
+    try {
+      const mention = { messageId: 'question', sequence: '1', authorName: 'Peer', text: 'Please confirm' };
+      let unread = true, rejected = false;
+      mocks.mentions.mockImplementation(async ({ readIds }) => {
+        if (readIds) {
+          if (!rejected) { rejected = true; return { ok: false, errorCode: 'NETWORK_ERROR' }; }
+          unread = false;
+        }
+        return { ok: true, mentions: unread ? [mention] : [], hasMore: false };
+      });
+      function Inbox() {
+        const history = useGroupMentionHistory('room');
+        return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
+          mentions={history?.unreadMentions} saving={history?.saving}
+          onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
       }
-      return { ok: true, mentions: unread ? [mention] : [], hasMore: false };
-    });
-    function Inbox() {
-      const history = useGroupMentionHistory('room');
-      return <BotGroupThreadHint threads={[]} openRootId={null} onOpen={vi.fn()}
-        mentions={history?.unreadMentions} saving={history?.saving}
-        onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
-    }
-    render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
-    fireEvent.click(await screen.findByTestId('group-attention-hint'));
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('bots.groupChat.mask.catchup.markReadFailed');
-    expect(screen.getByText('Please confirm')).toBeTruthy();
+      render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
+      fireEvent.click(await screen.findByTestId('group-attention-hint'));
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
+      expect((await screen.findByRole('alert')).textContent).toContain('bots.groupChat.mask.catchup.markReadFailed');
+      expect(screen.getByText('Please confirm')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(screen.queryByText('Please confirm')).toBeNull();
-    const writes = mocks.mentions.mock.calls.filter(([input]) => input.readIds);
-    expect(writes).toHaveLength(2);
-    expect(writes[1]![0]).toMatchObject({ readIds: ['question'], operationId: writes[0]![0].operationId });
-    expect(mocks.mask).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      expect(screen.queryByText('Please confirm')).toBeNull();
+      const writes = mocks.mentions.mock.calls.filter(([input]) => input.readIds);
+      expect(writes).toHaveLength(2);
+      expect(writes[1]![0]).toMatchObject({ readIds: ['question'], operationId: writes[0]![0].operationId });
+      expect(mocks.mask).not.toHaveBeenCalled();
+    } finally {
+      paused.mockRestore();
+    }
   });
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
-    mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
-    const joined = vi.fn();
-    render(<ChatInviteDialog initialLink="cindy://chat-invite/test" onClose={vi.fn()} onJoined={joined} />);
-    await screen.findByText('Invited group');
-    const toggle = screen.queryByRole('checkbox', { name: 'bots.groupChat.mask.joinSetup' });
-    expect(toggle).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: k('accept') }));
-    await waitFor(() => expect(joined).toHaveBeenCalledWith('room'));
+    const paused = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(false);
+    try {
+      mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
+      const joined = vi.fn();
+      render(<ChatInviteDialog initialLink="cindy://chat-invite/test" onClose={vi.fn()} onJoined={joined} />);
+      await screen.findByText('Invited group');
+      const toggle = screen.queryByRole('checkbox', { name: 'bots.groupChat.mask.joinSetup' });
+      expect(toggle).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: k('accept') }));
+      await waitFor(() => expect(joined).toHaveBeenCalledWith('room'));
+    } finally {
+      paused.mockRestore();
+    }
   });
 
   // Unit regression for the human-read contract: prior inbox tests covered opening/dismissal,

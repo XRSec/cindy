@@ -709,7 +709,7 @@ describe('AntigravityAgent native Cindy contract', () => {
       await handle.close();
     }
   });
-  it('starts a V2 teammate with its host identity and project context, while rejecting a classic isolated profile', async () => {
+  it('starts both V2 project-context teammates and isolated/group-chat teammates (omitting personal userPrompt for isolated)', async () => {
     const h = setup(); await h.session.close(); const { agent } = makeAgent(h);
     const profile = { botId: 'google-bot', profileVersion: 1, projectContext: true,
       skillPolicy: { mode: 'inherit' as const, configured: [], catalog: [] },
@@ -718,14 +718,22 @@ describe('AntigravityAgent native Cindy contract', () => {
     const options = { workingDir: '/teammate/workspace', providerId: 'google-antigravity-subscription',
       model: 'gemini-test', permissionMode: 'bypassPermissions' as const, botRuntimeProfile: profile,
       botProfilePrompt: 'You are the Gemini validation teammate.', botProfileContextPrompt: 'Reply to the requesting parent.',
+      userPrompt: 'Personal owner instructions.',
       [TASK_SYSTEM_PROMPT]: 'Cindy task instructions' };
     const handle = await agent.startSession(options);
     expect(h.sent.find(x => x.method === 'session/new')?.params).toMatchObject({ _meta: { antigravity: { systemPrompt: {
-      append: 'Cindy task instructions\n\nYou are the Gemini validation teammate.\n\nReply to the requesting parent.',
+      append: 'Cindy task instructions\n\nYou are the Gemini validation teammate.\n\nPersonal owner instructions.\n\nReply to the requesting parent.',
     } } } });
     expect(handle.agentKind).toBe('antigravity');
     await handle.close();
-    await expect(agent.startSession({ ...options, botRuntimeProfile: { ...profile, projectContext: false } })).rejects.toThrow('ANTIGRAVITY_LOCAL_SESSION_ONLY');
+
+    h.sent.length = 0;
+    const isolatedHandle = await agent.startSession({ ...options, botRuntimeProfile: { ...profile, projectContext: false } });
+    expect(h.sent.find(x => x.method === 'session/new')?.params).toMatchObject({ _meta: { antigravity: { systemPrompt: {
+      append: 'Cindy task instructions\n\nYou are the Gemini validation teammate.\n\nReply to the requesting parent.',
+    } } } });
+    expect(isolatedHandle.agentKind).toBe('antigravity');
+    await isolatedHandle.close();
   });
   // Unit: some calls first appear in a terminal update. They still need a
   // tool_use anchor so the persist pipeline can attach the native result.

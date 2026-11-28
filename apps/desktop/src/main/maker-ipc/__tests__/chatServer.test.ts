@@ -493,14 +493,19 @@ describe('Chat Server result delivery and refresh', () => {
   // Unit: even a server with an enabled legacy configuration cannot make this
   // release claim a reply/digest or change settings. Ordinary work still runs.
   it('takes ordinary work without claiming or enabling personal replies', async () => {
-    fixture.handle.mockImplementation(route => route === '/me'
-      ? { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } }
-      : response(route));
-    await start();
-    expect((await service.chatServer!.status()).personalMask).not.toBe(true);
-    expect(await service.chatServer!.mask!({groupId: roomId, action: {type: 'digest'}}))
-      .toMatchObject({ok: false, errorCode: 'UNSUPPORTED_OPERATION'});
-    expect(fixture.handle.mock.calls.some(([route]) => route.includes('/mask'))).toBe(false);
+    const paused = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(false);
+    try {
+      fixture.handle.mockImplementation(route => route === '/me'
+        ? { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } }
+        : response(route));
+      await start();
+      expect((await service.chatServer!.status()).personalMask).not.toBe(true);
+      expect(await service.chatServer!.mask!({groupId: roomId, action: {type: 'digest'}}))
+        .toMatchObject({ok: false, errorCode: 'UNSUPPORTED_OPERATION'});
+      expect(fixture.handle.mock.calls.some(([route]) => route.includes('/mask'))).toBe(false);
+    } finally {
+      paused.mockRestore();
+    }
   });
 
   // Regression: the paired reply is a content projection, not a full Message with author.kind.

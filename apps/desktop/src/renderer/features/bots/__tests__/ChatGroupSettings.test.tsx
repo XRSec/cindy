@@ -36,7 +36,7 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: (
 vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
-vi.mock('../groupMaskPresentation', () => ({ useGroupMask: () => mocks.mask }));
+vi.mock('../groupMaskPresentation', () => ({ useGroupMask: () => mocks.mask, useGroupMaskControls: () => mocks.mask }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true }));
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 const LEAVE = 'bots.groupChat.lifecycle.leave';
@@ -710,24 +710,24 @@ it('offers a single AI reply buddy option under 没有 @ 人的时候 instead of
     expect(sectionOf(combobox)).toBe(key('replies'));
     expect(combobox.textContent).toContain(key('replyModeAssistant'));
 
-    // Only one AI reply buddy option is added; individual companions are not injected into the dropdown.
+    // Companions are listed directly in the dropdown alongside mentioned/assistant options.
     fireEvent.click(combobox);
-    expect(screen.getByRole('option', { name: key('replyModeMaskCompanion') })).toBeTruthy();
-    expect(screen.queryByRole('option', { name: 'moAdmin' })).toBeNull();
-    expect(screen.queryByRole('option', { name: 'moCode' })).toBeNull();
+    expect(screen.getByRole('option', { name: 'moAdmin' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'moCode' })).toBeTruthy();
 
-    // Selecting AI reply buddy sets responseMode='mentioned' (so Cindy stays quiet) and enables replyWithMaskCompanion.
-    fireEvent.click(screen.getByRole('option', { name: key('replyModeMaskCompanion') }));
+    // Selecting a different companion updates mask.settings.companionId, sets responseMode='mentioned', and enables replyWithMaskCompanion.
+    fireEvent.click(screen.getByRole('option', { name: 'moCode' }));
+    expect(updateMask).toHaveBeenCalledWith({ companionId: 'c2' });
     await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
       groupId: 'room',
       action: expect.objectContaining({ type: 'update', responseMode: 'mentioned', replyWithMaskCompanion: true }),
     }));
-    expect(updateMask).not.toHaveBeenCalled();
 
-    // Once reflected on the group summary, the hint names the bound AI reply buddy and switching back to Cindy clears replyWithMaskCompanion without wiping mask.settings.companionId.
+    // Once reflected on the group summary, the combobox shows the bound companion name and switching back to Cindy clears replyWithMaskCompanion without wiping mask.settings.companionId.
     mocks.manage.mockClear();
+    updateMask.mockClear();
     view.update({ ...group(true), revision: 2, replyMode: 'mentioned', replyWithMaskCompanion: true, supportsGroupAssistant: true, assistantEnabled: true });
-    expect(screen.getByRole('combobox', { name: `${SHARED}replyMode` }).textContent).toContain(key('replyModeMaskCompanion'));
+    expect(screen.getByRole('combobox', { name: `${SHARED}replyMode` }).textContent).toContain('moAdmin');
     expect(screen.getByText(`${key('replyModeMaskCompanionNamedNote')}:moAdmin`)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('combobox', { name: `${SHARED}replyMode` }));

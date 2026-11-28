@@ -2,7 +2,7 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { normalizeAntigravityToolName } from '@cindy/maker-shared/tool-use-descriptor';
 import { isAntigravitySubscriptionModel } from './model-policy.js';
 export { isAntigravitySubscriptionModel } from './model-policy.js';
-import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, type AgentDeps, type AgentSessionHandle, type OneShotOptions, type StartSessionOptions, type SendOptions } from '../base-agent.js';
+import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, isolatedBotProfile, type AgentDeps, type AgentSessionHandle, type OneShotOptions, type StartSessionOptions, type SendOptions } from '../base-agent.js';
 import { scanPiCustomizations } from '../pi/customization-scanner.js';
 import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
 import type { Capabilities } from '../../types/capabilities.js';
@@ -14,6 +14,12 @@ import { AcpSubscriptionSession, type AcpAvailableCommand, type AcpDiscoveredMod
 import { AcpError, record, type AcpRecord, type AcpResponse, type AcpTransport } from './client.js';
 import { normalizeToolCallFields, type AcpToolCallStatus } from './protocol.js';
 import { acpToolDisplayName, renderAcpToolContent } from './translator.js';
+import {
+  formatAntigravityErrorMessage,
+  isAntigravityRetryNotice,
+  isAntigravityWarningChunk,
+  orderAntigravityModels,
+} from './antigravity-errors.js';
 import {
   AntigravityTaskTracker,
   attachAntigravityExitMeta,
@@ -337,7 +343,7 @@ export class AntigravityAgent extends BaseAgent {
     }));
   }
   private updateModels(models: AcpDiscoveredModel[], { allowEmpty = false }: { allowEmpty?: boolean } = {}): void {
-    const admitted = models.filter(m => isAntigravitySubscriptionModel(m.id));
+    const admitted = orderAntigravityModels(models.filter(m => isAntigravitySubscriptionModel(m.id)));
     if (!allowEmpty && admitted.length === 0 && this.nativeModels.length > 0) return;
     this.nativeModels = admitted.map(model => {
       const previous = this.nativeModels.find(value => value.id === model.id);
@@ -415,9 +421,10 @@ export class AntigravityAgent extends BaseAgent {
   }
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
     // No silent downgrade of profile, device, review or permission semantics.
-    if (opts.providerId !== 'google-antigravity-subscription' || opts.remoteHostId || opts.deviceHosted || (opts.botRuntimeProfile && !opts.botRuntimeProfile.projectContext) || opts.reviewMode) {
+    if (opts.providerId !== 'google-antigravity-subscription' || opts.remoteHostId || opts.deviceHosted || opts.reviewMode) {
       throw new AgentStartupStoppedError(new Error('ANTIGRAVITY_LOCAL_SESSION_ONLY'));
     }
+    const isolatedBot = Boolean(isolatedBotProfile(opts.botRuntimeProfile));
     assertPermission(opts.permissionMode);
     if (opts.fastMode) throw new AgentStartupStoppedError(new Error('ANTIGRAVITY_FAST_MODE_UNSUPPORTED'));
     if (this.locallyDisconnected) throw new AgentStartupStoppedError(new Error('Google 订阅连接已断开，请先重新连接。'));
@@ -434,7 +441,14 @@ export class AntigravityAgent extends BaseAgent {
     const queue = createAsyncQueue<AgentEvent>();
     let resolver: InteractionResolver = async () => ({ kind: 'permission', behavior: 'deny' });
     let usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
-    let active = false; let closed = false; let promptDispatched = false; let currentText = '';
+    let active = false; let closed = false; let promptDispatched = false; let currentText = ''; let heldWarning = '';
+    const flushHeldWarning = () => {
+      if (!heldWarning) return;
+      const chunk = heldWarning;
+      heldWarning = '';
+      currentText += chunk;
+      emit('text', { text: chunk, isFinal: false });
+    };
     let backgroundText = '';
     let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
     let thinkingSeq = 0;
@@ -694,7 +708,7 @@ export class AntigravityAgent extends BaseAgent {
       emit('text', { text, isFinal: true, isFullText: true }, true);
     };
     const createSession = (current: typeof connection) => new AcpSubscriptionSession({
-      ...current, cwd: opts.workingDir, systemPrompt: [opts[TASK_SYSTEM_PROMPT], opts.botProfilePrompt, opts.userPrompt, opts.botProfileContextPrompt].filter(Boolean).join("\n\n"),
+      ...current, cwd: opts.workingDir, systemPrompt: [opts[TASK_SYSTEM_PROMPT], opts.botProfilePrompt, isolatedBot ? undefined : opts.userPrompt, opts.botProfileContextPrompt].filter(Boolean).join("\n\n"),
       onClose() {
         if (current !== connection || closed) return;
         closed = true; usable = false; turnController?.abort();
@@ -729,7 +743,13 @@ export class AntigravityAgent extends BaseAgent {
           if (content.type === 'text' && typeof content.text === 'string') {
             if (background && content.text.trim()) lastNativeBackgroundOutputAt = Date.now();
             if (type === 'agent_message_chunk') {
+              if (!background && isAntigravityRetryNotice(content.text)) return;
               closeThinking();
+              if (!background && !currentText && !heldWarning && isAntigravityWarningChunk(content.text)) {
+                heldWarning = content.text;
+                return;
+              }
+              if (!background) flushHeldWarning();
               if (background) {
                 backgroundText += content.text;
                 if (backgroundTimer) clearTimeout(backgroundTimer);
@@ -738,6 +758,7 @@ export class AntigravityAgent extends BaseAgent {
               } else currentText += content.text;
               emit('text', { text: content.text, isFinal: false }, background);
             } else if (content.text.length > 0) {
+              if (!background) flushHeldWarning();
               if (activeThinking && activeThinking.background !== background) closeThinking();
               if (!background && currentText) {
                 emit('text', { text: currentText, isFinal: true, isFullText: true });
@@ -785,6 +806,7 @@ export class AntigravityAgent extends BaseAgent {
             // An unrecognized update can be a late metadata patch, not a new call.
             if (type === 'tool_call_update' && tool.status === undefined) return;
             closeThinking();
+            if (!background) flushHeldWarning();
             if (background) flushBackgroundText();
             else if (currentText) {
               emit('text', { text: currentText, isFinal: true, isFullText: true });
@@ -1147,7 +1169,7 @@ export class AntigravityAgent extends BaseAgent {
       };
       const claimTurn = () => {
         closeThinking();
-        turnController = controller; active = true; activeTurn = turn; currentText = '';
+        turnController = controller; active = true; activeTurn = turn; currentText = ''; heldWarning = '';
         turn.model = session.currentModel ?? lastModel ?? opts.model;
         usage = {
           tokenUsage: 0,
@@ -1195,16 +1217,19 @@ export class AntigravityAgent extends BaseAgent {
         closeThinking();
         const text = currentText;
         currentText = '';
+        const terminalWarning = !text ? heldWarning : '';
+        heldWarning = '';
         const result = 'result' in outcome ? outcome.result : {};
         const cancelledOutcome = turn.cancelledByCaller || result.stopReason === 'cancelled';
         const mayArmWake = !closed && turn.epoch === inputEpoch && result.stopReason === 'end_turn' &&
-          !cancelledOutcome && (!turn.wake || commandWake === turn.wake);
+          !cancelledOutcome && !terminalWarning && (!turn.wake || commandWake === turn.wake);
         if (turn.wake && !mayArmWake && commandWake === turn.wake) clearCommandWake();
         release();
         if (text) emit('text', { text, isFinal: true, isFullText: true });
         const terminalFailureOrCancel =
           cancelledOutcome
           || 'error' in outcome
+          || Boolean(terminalWarning)
           || (result.stopReason === 'refusal' && !text);
         for (const [toolUseId, call] of openTools) {
           if (call.background) continue;
@@ -1224,7 +1249,11 @@ export class AntigravityAgent extends BaseAgent {
           taskTracker.onTurnEnd(true);
         }
         if ('error' in outcome && !turn.cancelledByCaller) {
-          emit('error', { message: outcome.error.message, isTerminal: true });
+          emit('error', { message: formatAntigravityErrorMessage(outcome.error.message), isTerminal: true });
+          return;
+        }
+        if (terminalWarning && !cancelledOutcome) {
+          emit('error', { message: formatAntigravityErrorMessage(terminalWarning), isTerminal: true });
           return;
         }
         if (result.stopReason === 'refusal' && !text && !cancelledOutcome) {

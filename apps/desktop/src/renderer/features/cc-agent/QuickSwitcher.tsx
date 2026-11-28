@@ -11,6 +11,7 @@ import {
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Archive,
+  Bot,
   Folder,
   MessageSquare,
   MessageSquarePlus,
@@ -18,6 +19,7 @@ import {
   Search,
   Send,
   Settings,
+  Users,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -36,6 +38,9 @@ import {
   isDataOwnerGenerationCurrent,
   isDataOwnerPushCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { useBotGroupList } from '@/features/bots/botGroupStore';
+import { botOpenRoute } from '@/features/bots/botNavigation';
+import { useBotProfiles } from '@/features/bots/botStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   remoteProjectsStore,
@@ -105,6 +110,8 @@ import {
   splitHighlightedSnippet,
   type HighlightSegment,
   type QuickSwitcherActionDefinition,
+  type QuickSwitcherBotGroupItem,
+  type QuickSwitcherBotItem,
   type QuickSwitcherComposeTarget,
   type QuickSwitcherFilterPill,
   type QuickSwitcherMode,
@@ -602,9 +609,41 @@ function QuickSwitcherBody({
     [visibleCatalog, aliases, recent, platform],
   );
 
+  const botProfiles = useBotProfiles();
+  const botGroupList = useBotGroupList();
+
+  const searchableBots = useMemo<QuickSwitcherBotItem[]>(
+    () =>
+      botProfiles
+        .filter((bot) => bot.status !== 'archived' && bot.status !== 'deleting')
+        .map((bot) => ({
+          id: bot.id,
+          name: bot.name,
+          subtitle: bot.description?.trim() || bot.templateId || null,
+          route: botOpenRoute(bot),
+          activity: bot.createdAt,
+        })),
+    [botProfiles],
+  );
+
+  const searchableBotGroups = useMemo<QuickSwitcherBotGroupItem[]>(
+    () =>
+      botGroupList.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        subtitle: t('bots.group.memberCount', { count: group.members.length, defaultValue: `${group.members.length}` }),
+        route: { to: `/bots/groups/${encodeURIComponent(group.id)}` },
+        activity: group.updatedAt ?? group.createdAt,
+        memberNames: group.members.map((m) => m.name).filter(Boolean),
+      })),
+    [botGroupList.groups, t],
+  );
+
   // Exclude the currently open route's session from organic switch rows (Claude Desktop `Wv` deduplication).
   const currentSessionKey = useMemo(() => {
-    const currentId = /^\/cc-agent\/(?:files\/)?([^/]+)$/.exec(location.pathname)?.[1];
+    const ccId = /^\/cc-agent\/(?:files\/)?([^/]+)$/.exec(location.pathname)?.[1];
+    const botSessionId = /^\/bots\/[^/]+\/session\/([^/]+)$/.exec(location.pathname)?.[1];
+    const currentId = ccId ?? botSessionId;
     if (!currentId || currentId === 'new') return null;
     return `${remoteProjectsStore.getSessionDeviceId(currentId) ?? 'local'}:${currentId}`;
   }, [location.pathname]);
@@ -780,6 +819,8 @@ function QuickSwitcherBody({
       query: committedQuery,
       sessions: visibleCatalog,
       projects,
+      bots: searchableBots,
+      botGroups: searchableBotGroups,
       hiddenProjectKeys,
       platform,
       unnamedLabel,
@@ -801,6 +842,8 @@ function QuickSwitcherBody({
     committedQuery,
     visibleCatalog,
     projects,
+    searchableBots,
+    searchableBotGroups,
     hiddenProjectKeys,
     platform,
     unnamedLabel,
@@ -897,6 +940,24 @@ function QuickSwitcherBody({
       revealSidebar();
       close();
       navigate('/cc-agent/new');
+      return;
+    }
+
+    if (result.kind === 'bot') {
+      selectedOnClose.current = true;
+      clearQuickSwitcherDraft(ownerId);
+      revealSidebar();
+      close();
+      navigate(result.bot.route.to, result.bot.route.state ? { state: result.bot.route.state } : undefined);
+      return;
+    }
+
+    if (result.kind === 'bot-group') {
+      selectedOnClose.current = true;
+      clearQuickSwitcherDraft(ownerId);
+      revealSidebar();
+      close();
+      navigate(result.group.route.to);
       return;
     }
 
@@ -1157,21 +1218,45 @@ function QuickSwitcherBody({
       }
       return;
     }
+    if (
+      mode === 'search' &&
+      !isCommandOnly &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      /^[1-5]$/.test(event.key)
+    ) {
+      const targetTab = QUICK_SWITCHER_TABS[Number(event.key) - 1];
+      if (targetTab) {
+        event.preventDefault();
+        ++selectionGeneration.current;
+        setPills((prev) => prev.filter((p) => p.kind !== 'type'));
+        setTab(targetTab);
+        setArchivedExpanded(false);
+        byPointerRef.current = false;
+        chooseKey(null);
+        return;
+      }
+    }
     if (queryRef.current !== query) return;
     const currentChoice =
       results.find((result) => result.key === selectedKeyRef.current) ??
       (selectedKeyRef.current === null ? results[0] : undefined);
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const isNext =
+      event.key === 'ArrowDown' || (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'n');
+    const isPrev =
+      event.key === 'ArrowUp' || (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'p');
+    if (isNext || isPrev) {
       event.preventDefault();
       if (results.length === 0) return;
       byPointerRef.current = false;
       const index = currentChoice ? results.indexOf(currentChoice) : -1;
       const next =
         index < 0
-          ? event.key === 'ArrowDown'
+          ? isNext
             ? 0
             : results.length - 1
-          : (index + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+          : (index + (isNext ? 1 : -1) + results.length) % results.length;
       chooseKey(results[next]?.key ?? null);
     } else if (event.key === 'Enter') {
       if (mode === 'compose' && event.shiftKey) return;
@@ -1191,9 +1276,8 @@ function QuickSwitcherBody({
 
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" onClick={close} />
       <Dialog.Content
-        onPointerDownOutside={(event) => event.preventDefault()}
         onClick={(event) => {
           if (
             !(
@@ -1314,16 +1398,20 @@ function QuickSwitcherBody({
                   onCompositionStart={() => {
                     composing.current = true;
                   }}
-                  onCompositionEnd={() => {
+                  onCompositionEnd={(event) => {
                     composing.current = false;
-                    const parsed = consumeQuickSwitcherPrefix(queryRef.current, pillsRef.current);
+                    const value = event.currentTarget.value;
+                    queryRef.current = value;
+                    const parsed = consumeQuickSwitcherPrefix(value, pillsRef.current);
                     if (parsed.consumed) {
                       setPills(parsed.pills);
                       queryRef.current = parsed.query;
                       setQuery(parsed.query);
                       setCommittedQuery(parsed.query);
+                      chooseKey(null);
                     } else {
-                      setCommittedQuery(queryRef.current);
+                      setQuery(value);
+                      setCommittedQuery(value);
                     }
                   }}
                   onChange={(event) => handleInputChange(event.target.value)}
@@ -1421,18 +1509,24 @@ function QuickSwitcherBody({
             const Icon =
               result.kind === 'project'
                 ? Folder
-                : result.kind === 'action'
-                  ? result.action.id === 'open-settings'
-                    ? Settings
-                    : Plus
-                  : result.kind === 'compose-target'
-                    ? Send
-                    : result.kind === 'archived-toggle'
-                      ? Archive
-                      : MessageSquare;
+                : result.kind === 'bot'
+                  ? Bot
+                  : result.kind === 'bot-group'
+                    ? Users
+                    : result.kind === 'action'
+                      ? result.action.id === 'open-settings'
+                        ? Settings
+                        : Plus
+                      : result.kind === 'compose-target'
+                        ? Send
+                        : result.kind === 'archived-toggle'
+                          ? Archive
+                          : MessageSquare;
 
             const isTileIcon =
               result.kind === 'project' ||
+              result.kind === 'bot' ||
+              result.kind === 'bot-group' ||
               result.kind === 'action' ||
               result.kind === 'compose-target';
 
@@ -1471,9 +1565,13 @@ function QuickSwitcherBody({
                 ? result.action.subtitle
                 : result.kind === 'compose-target'
                   ? result.target.subtitle
-                  : result.kind === 'project'
-                    ? formatQuickSwitcherSubtitlePath(result.project.workingDir)
-                    : null;
+                  : result.kind === 'bot'
+                    ? result.bot.subtitle
+                    : result.kind === 'bot-group'
+                      ? result.group.subtitle
+                      : result.kind === 'project'
+                        ? formatQuickSwitcherSubtitlePath(result.project.workingDir)
+                        : null;
 
             return (
               <div key={result.key}>

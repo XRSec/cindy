@@ -201,9 +201,17 @@ export class AcpSubscriptionSession {
   }
   async authenticate(): Promise<void> {
     await this.options.assertSubscriptionOnly(); this.authenticated = false; this.tier = undefined;
-    const reply = await this.client.request('authenticate', { methodId: 'oauth-personal' }, 330_000);
-    this.readTier(reply);
-    this.authenticated = true;
+    const stallTimer = setTimeout(() => {
+      console.warn('[antigravity] Google OAuth has not completed after 30s; check network/proxy or broken IPv6 connectivity.');
+    }, 30_000);
+    stallTimer.unref?.();
+    try {
+      const reply = await this.client.request('authenticate', { methodId: 'oauth-personal' }, 330_000);
+      this.readTier(reply);
+      this.authenticated = true;
+    } finally {
+      clearTimeout(stallTimer);
+    }
   }
   async open(input: { resumeId?: string; probeSessionId?: string; mcpServers?: AcpRecord[]; mode?: string; cachedAuthentication?: boolean } = {}): Promise<string> {
     if ((!this.authenticated && !input.cachedAuthentication) || this.sessionId) throw new AcpError(-32000);

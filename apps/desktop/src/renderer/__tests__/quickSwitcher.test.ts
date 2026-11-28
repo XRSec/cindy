@@ -435,3 +435,39 @@ describe('complete directory pagination', () => {
     ).toBeNull();
   });
 });
+
+describe('companion, group, and slash-paste support', () => {
+  it('matches companions and bot groups by name or member name', () => {
+    const out = searchQuickSwitcher({
+      query: 'rea',
+      sessions: [],
+      projects: [],
+      bots: [
+        { id: 'bot-rea', name: 'Rea', subtitle: 'Research Partner', route: { to: '/bots/bot-rea' }, activity: 100 },
+        { id: 'bot-dev', name: 'Dev', subtitle: 'Coding Partner', route: { to: '/bots/bot-dev' }, activity: 50 },
+      ],
+      botGroups: [
+        {
+          id: 'grp-1',
+          name: 'Research Squad',
+          subtitle: '2',
+          route: { to: '/bots/groups/grp-1' },
+          activity: 80,
+          memberNames: ['Rea', 'Dev'],
+        },
+      ],
+      hiddenProjectKeys: new Set(),
+      platform: 'darwin',
+      unnamedLabel: 'Untitled Task',
+    });
+    expect(out.results.map((r) => r.key)).toEqual(['bot:bot-rea', 'bot-group:grp-1']);
+  });
+
+  it('parses pasted /command strings into command pill mode', () => {
+    expect(consumeQuickSwitcherPrefix('/settings', [])).toEqual({
+      query: 'settings',
+      pills: [{ kind: 'command', label: '/' }],
+      consumed: true,
+    });
+  });
+});

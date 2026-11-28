@@ -436,10 +436,10 @@ describe('quick switch dialog', () => {
     await waitFor(() => expect(screen.getByTestId('route').textContent).toBe('/cc-agent/a'));
   });
 
-  it('keeps the dialog open on scrim click and ignores a late directory result after closing via Escape and reopening', async () => {
+  it('dismisses the dialog on scrim click and ignores a late directory result after reopening', async () => {
     const pending = deferred<QuickSwitcherCatalogPage>();
     h.catalog.mockReturnValueOnce(pending.promise);
-    const input = setup();
+    setup();
     await act(async () => {
       await Promise.resolve();
     });
@@ -448,9 +448,6 @@ describe('quick switch dialog', () => {
     fireEvent.pointerDown(overlay!, { button: 0, pointerType: 'mouse' });
     fireEvent.pointerUp(overlay!, { button: 0, pointerType: 'mouse' });
     fireEvent.click(overlay!, { button: 0 });
-    expect(screen.getByRole('dialog')).toBeTruthy();
-
-    fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await act(async () => {
       fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true });

@@ -330,18 +330,27 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
     // reply (bot-group-chat.md「群里的 Cindy」); turned off, or on older servers, the rows read as before.
     const assistantAnswers = group.supportsGroupAssistant === true && switchOn('assistantEnabled');
     const maskAvailable = Boolean(mask);
-    const maskCompanionName = mask && !mask.loading
-      ? mask.companions.find(c => c.id === mask.settings.companionId)?.name
+    const maskCompanions = mask && !mask.loading ? mask.companions : [];
+    const maskCompanionId = mask && !mask.loading ? mask.settings.companionId : null;
+    const maskCompanionName = maskCompanionId
+      ? maskCompanions.find(c => c.id === maskCompanionId)?.name
       : undefined;
-    const replyModeValue = maskAvailable && replyWithMaskCompanion ? 'mask' : replyMode;
+    const isMaskMode = maskAvailable && replyWithMaskCompanion;
+    const replyModeValue = isMaskMode
+      ? (maskCompanionId && maskCompanions.some(c => c.id === maskCompanionId) ? `mask:${maskCompanionId}` : 'mask')
+      : replyMode;
     const replyModeOptions = [
       ...(['mentioned', 'all'] as const).map(value => ({
         value,
         label: t(value === 'all' && assistantAnswers ? key('replyModeAssistant') : REPLY_MODE_LABELS[value]),
       })),
-      ...(maskAvailable ? [{ value: 'mask', label: t(key('replyModeMaskCompanion')) }] : []),
+      ...(maskAvailable
+        ? maskCompanions.length > 0
+          ? maskCompanions.map(c => ({ value: `mask:${c.id}`, label: c.name }))
+          : [{ value: 'mask', label: t(key('replyModeMaskCompanion')) }]
+        : []),
     ];
-    const replyModeHint = replyModeValue === 'mask'
+    const replyModeHint = isMaskMode
       ? maskCompanionName
         ? t(key('replyModeMaskCompanionNamedNote'), { name: maskCompanionName })
         : t(key('replyModeMaskCompanionNote'))
@@ -369,7 +378,13 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
             trailing={<Select label={t(shared('replyMode'))} value={replyModeValue} disabled={busy || Boolean(mask?.saving)} size="compact" truncateOptions
               options={replyModeOptions}
               onValueChange={value => {
-                if (value === 'mask') {
+                if (value.startsWith('mask:')) {
+                  const companionId = value.slice('mask:'.length);
+                  if (mask && mask.settings.companionId !== companionId) {
+                    mask.update({ companionId });
+                  }
+                  void saveRules({ replyMode: 'mentioned', replyWithMaskCompanion: true });
+                } else if (value === 'mask') {
                   if (mask && !mask.loading && !mask.settings.companionId && mask.companions[0]) {
                     mask.update({ companionId: mask.companions[0].id });
                   }
