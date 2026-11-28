@@ -1,7 +1,7 @@
 name: Release Desktop (macOS & Windows)
 run-name: >-
   Release Desktop ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || 'unversioned' }}
-  (${{ inputs.region || 'global' }})
+  (${{ inputs.region || 'cn' }})
 
 # 面向私有仓的桌面端发行构建 Workflow：
 # - 复用上游 apps/desktop/scripts/package-desktop.mjs，不改动构建/签名脚本本身；
@@ -16,13 +16,13 @@ on:
         default: ''
         type: string
       region:
-        description: 'Release region (global or cn)'
+        description: 'Release region (cn or global)'
         required: false
-        default: 'global'
+        default: 'cn'
         type: choice
         options:
-          - global
           - cn
+          - global
       allow_unsigned:
         description: 'Allow unsigned / ad-hoc fallback when signing secrets are absent'
         required: false
@@ -131,7 +131,7 @@ jobs:
           HAS_APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD != '' }}
         run: |
           set -euo pipefail
-          region="${INPUT_REGION:-global}"
+          region="${INPUT_REGION:-cn}"
           version="$INPUT_VERSION"
           if [ -z "$version" ] && [ "$REF_TYPE" = "tag" ]; then
             version="${REF_NAME#v}"
@@ -241,7 +241,7 @@ jobs:
           HAS_SIGN_CMD: ${{ secrets.CINDY_WIN_SIGN_CMD != '' || secrets.WIN_CERT_PFX_BASE64 != '' }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $region = if ($env:INPUT_REGION) { $env:INPUT_REGION } else { 'global' }
+          $region = if ($env:INPUT_REGION) { $env:INPUT_REGION } else { 'cn' }
           $version = $env:INPUT_VERSION
           if (-not $version -and $env:REF_TYPE -eq 'tag') {
             $version = $env:REF_NAME -replace '^v', ''
