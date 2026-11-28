@@ -9,9 +9,11 @@ import { Badge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { displayNameOfStoredModelId } from '@cindy/model-providers';
 import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDispatchRoute, type MessageRoute } from '@cindy/maker-shared/message-source';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { useProviders } from '@/hooks/useProviders';
+import { localizedModelName } from '@/lib/modelDisplayNames';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 /**
@@ -916,13 +918,7 @@ export function UserMessage({
       ? 'Google'
       : rawProviderLabel;
     const matchedModel = capabilities?.availableModels?.find((m) => m.id === route.model)?.displayName;
-    const modelLabel = matchedModel || route.model
-      .split(/[-_]+/)
-      .filter(Boolean)
-      .map((part) => (/^(?:gpt|glm|o\d+|pro|max|mini|nano)$/i.test(part) && part.length <= 4
-        ? part.toUpperCase()
-        : part.charAt(0).toUpperCase() + part.slice(1)))
-      .join(' ');
+    const modelLabel = localizedModelName(matchedModel ?? displayNameOfStoredModelId(route.model), t);
     return messageDispatchRouteLabel(route, t('newChat.pluginEngines.genericName'), {
       ...(providerLabel ? { providerLabel } : {}),
       modelLabel,
