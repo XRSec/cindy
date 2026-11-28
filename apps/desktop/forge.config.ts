@@ -914,7 +914,8 @@ async function applyMacUniqueExecutableUuid(buildPath: string, platform: string)
   const electronVersion = (_require('electron/package.json') as { version: string }).version;
   const apps = fs.readdirSync(buildPath).filter((n) => n.endsWith('.app'));
   for (const appDir of apps) {
-    const exePath = path.join(buildPath, appDir, 'Contents', 'MacOS', CINDY_EXE);
+    const appPath = path.join(buildPath, appDir);
+    const exePath = path.join(appPath, 'Contents', 'MacOS', CINDY_EXE);
     if (!fs.existsSync(exePath)) {
       throw new Error(`[forge:postPackage] macOS executable missing at ${exePath}`);
     }
@@ -935,8 +936,22 @@ async function applyMacUniqueExecutableUuid(buildPath: string, platform: string)
           fs.writeFileSync(entitlementsPath, entitlements, { mode: 0o600 });
           args.push('--entitlements', entitlementsPath);
         }
-        const resign = spawnSync('codesign', [...args, exePath]);
+        let resign = spawnSync('codesign', [...args, exePath]);
         if (resign.error) throw resign.error;
+        if (
+          resign.status !== 0 &&
+          resign.stderr.toString().includes('code object is not signed at all')
+        ) {
+          // Cross-arch / unsigned intermediate .app bundles (e.g. darwin-x64 on arm64 CI)
+          // have unsigned nested Helpers; ad-hoc deep-sign the bundle first, then re-apply
+          // the main executable's entitlements.
+          const deepResign = spawnSync('codesign', ['--force', '--deep', '--sign', '-', appPath]);
+          if (deepResign.error) throw deepResign.error;
+          if (deepResign.status === 0) {
+            resign = spawnSync('codesign', [...args, exePath]);
+            if (resign.error) throw resign.error;
+          }
+        }
         if (resign.status !== 0) {
           const detail = resign.stderr.toString().trim() || resign.signal || resign.status;
           throw new Error(
