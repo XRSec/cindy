@@ -260,6 +260,7 @@ const PROVIDER_LOGO_KIND_BY_ID: Readonly<Record<string, ProviderLogoKind>> = {
   'aliyun-bailian-token-plan-cn': 'alibaba',
   'aliyun-bailian-token-plan-team-cn': 'alibaba',
   'google-gemini-api': 'google',
+  'google-antigravity-subscription': 'google',
   litellm: 'litellm',
   'litellm-proxy': 'litellm',
   longcat: 'longcat',

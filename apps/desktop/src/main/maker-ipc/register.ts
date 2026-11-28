@@ -24522,9 +24522,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const targetContextWindow = (liveUsage?.contextWindow && liveUsage.contextWindow > 0
       ? liveUsage.contextWindow
       : row.contextWindow && row.contextWindow > 0 ? row.contextWindow : null);
+    const sourceAgentKind = row.agentKind === 'antigravity' ? 'antigravity' : 'acp';
+    const engineLabel = sourceAgentKind === 'antigravity' ? 'Antigravity' : 'the plugin engine';
     const { handoff: baseHandoff, handoffCoverage } = buildHandoff(source, {
-      fromLabel: 'the plugin engine',
-      toLabel: 'the plugin engine',
+      fromLabel: engineLabel,
+      toLabel: engineLabel,
       sessionId,
       targetContextWindow,
       reason: 'native-session-recovery',
@@ -24551,7 +24553,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       reason: 'native-session-recovery',
       handoffCoverage,
       sourceUserClientId: lastUser?.clientId ?? null,
-      sourceAgentKind: 'acp',
+      sourceAgentKind,
       sourceModel: row.model ?? null,
       sourceProviderId: row.providerId ?? null,
       expectedClearedAt: row.clearedAt,
@@ -24575,13 +24577,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ) {
     return withSendToSessionLock(sessionId, async () => {
       const liveKind = maker.getSession(sessionId)?.agentKind;
-      if (liveKind === 'acp') {
+      if (liveKind === 'acp' || liveKind === 'antigravity') {
         return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery);
       }
       if (!liveKind) {
         const [row] = await getDbClient().drizzle.select({ agentKind: sessions.agentKind })
           .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-        if (row?.agentKind === 'acp') {
+        if (row?.agentKind === 'acp' || row?.agentKind === 'antigravity') {
           return compactAcpSessionFromHost(sessionId, instructions, beforeMutation, beforeDelivery);
         }
       }

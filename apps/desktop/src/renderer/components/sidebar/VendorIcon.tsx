@@ -1,4 +1,3 @@
-import { Sparkles } from 'lucide-react';
 /**
  * VendorIcon — sidebar session 行的 Agent 身份 + running 状态指示器
  * ---------------------------------------------------------------------------
@@ -189,7 +188,9 @@ export function VendorIcon({
         ) : (
           <Puzzle size={size} aria-hidden strokeWidth={1.75} />
         )
-      ) : vendor === 'antigravity' ? <Sparkles size={size} /> : vendor === 'codex' ? (
+      ) : vendor === 'antigravity' ? (
+        <PluginEngineIcon size={size} iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} />
+      ) : vendor === 'codex' ? (
         <CodexMark size={size} />
       ) : vendor === 'pi' ? (
         <span

@@ -345,9 +345,10 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
         label: t(value === 'all' && assistantAnswers ? key('replyModeAssistant') : REPLY_MODE_LABELS[value]),
       })),
       ...(maskAvailable
-        ? maskCompanions.length > 0
-          ? maskCompanions.map(c => ({ value: `mask:${c.id}`, label: c.name }))
-          : [{ value: 'mask', label: t(key('replyModeMaskCompanion')) }]
+        ? [
+            { value: 'mask', label: t(key('replyModeMaskCompanion')) },
+            ...maskCompanions.map(c => ({ value: `mask:${c.id}`, label: c.name })),
+          ]
         : []),
     ];
     const replyModeHint = isMaskMode

@@ -710,10 +710,16 @@ it('offers a single AI reply buddy option under 没有 @ 人的时候 instead of
     expect(sectionOf(combobox)).toBe(key('replies'));
     expect(combobox.textContent).toContain(key('replyModeAssistant'));
 
-    // Companions are listed directly in the dropdown alongside mentioned/assistant options.
+    // AI 代答伙伴 appears after Cindy 回答 and before the individual companion options.
     fireEvent.click(combobox);
-    expect(screen.getByRole('option', { name: 'moAdmin' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'moCode' })).toBeTruthy();
+    const optionNames = screen.getAllByRole('option').map(option => option.textContent);
+    expect(optionNames).toEqual([
+      `${SHARED}replyModeMentioned`,
+      key('replyModeAssistant'),
+      key('replyModeMaskCompanion'),
+      'moAdmin',
+      'moCode',
+    ]);
 
     // Selecting a different companion updates mask.settings.companionId, sets responseMode='mentioned', and enables replyWithMaskCompanion.
     fireEvent.click(screen.getByRole('option', { name: 'moCode' }));

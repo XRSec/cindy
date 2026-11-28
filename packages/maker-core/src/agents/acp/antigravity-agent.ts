@@ -199,7 +199,7 @@ export class AntigravityAgent extends BaseAgent {
     switchModel: yes, availableModels: [], hasFastMode: false, effort: no, effortLevels: [], reasoningDisplay: ['off'],
     permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'acceptEdits', displayName: 'Accept edits' }, { id: 'auto', displayName: 'Auto' }, { id: 'bypassPermissions', displayName: 'Full access' }], setPermissionModeMidSession: yes, planMode: yes,
     multimodal: { text: yes, image: yes, file: yes }, fork: yes, rewind: yes, abort: yes,
-    sameTurnSteer: yes, extraDirs: no, memory: { supported: no },
+    manualCompact: yes, sameTurnSteer: yes, extraDirs: no, memory: { supported: no },
   };
   private loginSession?: AcpSubscriptionSession;
   private locallyDisconnected = false;
