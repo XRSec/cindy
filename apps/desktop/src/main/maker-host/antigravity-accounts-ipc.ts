@@ -1,7 +1,7 @@
 import { dialog, ipcMain } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
-import { ANTIGRAVITY_ACCOUNTS_CHANNEL, ANTIGRAVITY_ACCOUNT_BUSY } from '../../shared/antigravityAccounts.js';
+import { ANTIGRAVITY_ACCOUNTS_CHANNEL, ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_TOKEN_INVALID } from '../../shared/antigravityAccounts.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getAntigravityAccounts } from './antigravity-host.js';
 import { broadcast } from '../device-link/index.js';
@@ -39,6 +39,7 @@ export function registerAntigravityAccountsIpc(): void {
           return accounts.configure(picked.filePaths[0]);
         }
         if (command.action === 'add') return accounts.add();
+        if (command.action === 'importToken' && typeof command.token === 'string') return accounts.importToken(command.token);
         if (typeof command.id === 'string' && command.id.length <= 36) {
           if (command.action === 'select') return accounts.select(command.id);
           if (command.action === 'remove') return accounts.remove(command.id);
@@ -49,7 +50,7 @@ export function registerAntigravityAccountsIpc(): void {
       broadcast(MAKER_PUSH.AUTH_STATE_CHANGED, { agentKind: 'antigravity', authenticated: antigravityConnected(), authSource: 'oauth' });
       return result;
     } catch (error) {
-      if (error instanceof Error && error.message === ANTIGRAVITY_ACCOUNT_BUSY) throw error;
+      if (error instanceof Error && (error.message === ANTIGRAVITY_ACCOUNT_BUSY || error.message === ANTIGRAVITY_TOKEN_INVALID)) throw error;
       // Filesystem and remote errors may include private paths or request details.
       throw new Error('ANTIGRAVITY_ACCOUNTS_FAILED');
     }

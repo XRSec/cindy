@@ -4,12 +4,12 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as appSessionState from '../../appSessionState';
-import { buildAntigravityAgent, getAntigravityAccounts } from '../antigravity-host';
+import { buildAntigravityAgent, getAntigravityAccounts, parseAntigravityImportToken } from '../antigravity-host';
 import { createMakerLogger } from '../logger-adapter';
 import { createAntigravityCliUsageReader, createAntigravityUsageReader, parseAntigravityCliUsage, parseAntigravityQuota, windowMinutesOf } from '../antigravity-usage';
 import { getActiveCatalog } from '../active-catalog';
 import { antigravityProvider, setAntigravityState } from '../antigravity-state';
-import { ANTIGRAVITY_ACCOUNT_BUSY } from '../../../shared/antigravityAccounts';
+import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_TOKEN_INVALID } from '../../../shared/antigravityAccounts';
 import { supportsAntigravityRuntime } from '../antigravity-runtime';
 
 afterEach(() => setAntigravityState(null));
@@ -306,4 +306,51 @@ it.runIf(supportsAntigravityRuntime())('reuses a tokenless sign-in draft without
     owner.mockRestore();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+// Unit: parseAntigravityImportToken normalizes both raw refresh_token and full antigravity-oauth-token JSON.
+// Coverage gap: token import parser is new; invalid/empty payloads must fail with ANTIGRAVITY_TOKEN_INVALID.
+// Minimal failing input: '', '{}', or '{"token":{"refresh_token":"bad space"}}'; tier: unit.
+describe('parseAntigravityImportToken', () => {
+  it('auto-completes consumer StoredToken fields from a raw refresh_token', () => {
+    expect(parseAntigravityImportToken('  "1//0test-refresh-token"  ')).toEqual({
+      auth_method: 'consumer',
+      token: {
+        access_token: '',
+        token_type: 'Bearer',
+        refresh_token: '1//0test-refresh-token',
+        expiry: '1970-01-01T00:00:00Z',
+      },
+    });
+  });
+
+  it('preserves and normalizes full antigravity-oauth-token JSON', () => {
+    expect(parseAntigravityImportToken(JSON.stringify({
+      auth_method: 'consumer',
+      id_token_email: 'user@example.com',
+      token: {
+        access_token: 'ya29.test',
+        refresh_token: '1//0refresh-val',
+        token_type: 'Bearer',
+        expiry: '2026-11-29T00:00:00Z',
+        expires_in: 3599,
+      },
+    }))).toEqual({
+      auth_method: 'consumer',
+      id_token_email: 'user@example.com',
+      token: {
+        access_token: 'ya29.test',
+        refresh_token: '1//0refresh-val',
+        token_type: 'Bearer',
+        expiry: '2026-11-29T00:00:00Z',
+        expires_in: 3599,
+      },
+    });
+  });
+
+  it('rejects empty, malformed, or whitespace-containing tokens', () => {
+    for (const invalid of ['', '   ', '{}', '{"token":{}}', '{"token":{"refresh_token":"bad token"}}', 'has space']) {
+      expect(() => parseAntigravityImportToken(invalid)).toThrow(ANTIGRAVITY_TOKEN_INVALID);
+    }
+  });
 });

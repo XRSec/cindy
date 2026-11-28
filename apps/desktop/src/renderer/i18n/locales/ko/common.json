@@ -4778,7 +4778,16 @@
         "failed": "Google 계정 작업을 완료하지 못했습니다.",
         "installConfirmTitle": "Antigravity CLI를 설치할까요?",
         "installConfirmDescription": "이 컴퓨터에 아직 Antigravity CLI가 설치되어 있지 않습니다. 최신 버전을 자동 설치한 뒤 바로 Google 로그인을 진행할까요?",
-        "installConfirmButton": "설치 및 로그인"
+        "installConfirmButton": "설치 및 로그인",
+        "importToken": "Import Token",
+        "importTokenTitle": "Import Google Token",
+        "importTokenHint": "Paste a refresh_token directly, or paste / choose an antigravity-oauth-token file. Other fields are completed automatically.",
+        "importTokenPlaceholder": "1//0... or { \"auth_method\": \"consumer\", \"token\": { ... } }",
+        "importTokenChooseFile": "Choose file",
+        "importTokenInvalid": "Invalid or expired token. Check the refresh_token or JSON content and try again.",
+        "importTokenSuccess": "Google account imported.",
+        "importTokenSubmit": "Import",
+        "importingToken": "Importing…"
       }
     },
     "experimental": {
@@ -16710,7 +16719,9 @@
       "openInSidebarFailed": "사이드바 브라우저에서 열지 못했습니다",
       "openInCurrentWindow": "현재 창에서 열기",
       "locateProject": "프로젝트로 이동",
-      "shiftClick": "Shift+클릭"
+      "shiftClick": "Shift+클릭",
+      "expandCode": "Expand",
+      "collapseCode": "Collapse"
     },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",

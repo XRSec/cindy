@@ -4877,7 +4877,16 @@
         "failed": "Não foi possível concluir a operação da conta do Google.",
         "installConfirmTitle": "Instalar o Antigravity CLI?",
         "installConfirmDescription": "O Antigravity CLI ainda não está instalado neste computador. Deseja baixar e instalar a versão mais recente e continuar para o login do Google?",
-        "installConfirmButton": "Instalar e entrar"
+        "installConfirmButton": "Instalar e entrar",
+        "importToken": "Import Token",
+        "importTokenTitle": "Import Google Token",
+        "importTokenHint": "Paste a refresh_token directly, or paste / choose an antigravity-oauth-token file. Other fields are completed automatically.",
+        "importTokenPlaceholder": "1//0... or { \"auth_method\": \"consumer\", \"token\": { ... } }",
+        "importTokenChooseFile": "Choose file",
+        "importTokenInvalid": "Invalid or expired token. Check the refresh_token or JSON content and try again.",
+        "importTokenSuccess": "Google account imported.",
+        "importTokenSubmit": "Import",
+        "importingToken": "Importing…"
       }
     },
     "experimental": {
@@ -16890,7 +16899,9 @@
       "openInSidebarFailed": "Falha ao abrir no navegador da barra lateral",
       "openInCurrentWindow": "Abrir na janela atual",
       "locateProject": "Localizar projeto",
-      "shiftClick": "Shift+clique"
+      "shiftClick": "Shift+clique",
+      "expandCode": "Expand",
+      "collapseCode": "Collapse"
     },
     "ghostSummon": {
       "directiveLabel": "Diretriz anexada para o modelo",

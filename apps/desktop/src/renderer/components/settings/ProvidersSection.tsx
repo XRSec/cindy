@@ -39,6 +39,7 @@ import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
  */
 
 import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
@@ -55,6 +56,7 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -72,6 +74,7 @@ import { useXdAssetPrimaryAction } from '@/hooks/useXdAssetPrimaryAction';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -80,7 +83,7 @@ import { useProviderOAuthDeviceCode } from '@/hooks/useProviderOAuthDeviceCode';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useAntigravityAccountsCache } from '@/hooks/useAntigravityUsage';
-import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID, type AntigravityAccountsView, type AntigravityAccountCommand } from '../../../shared/antigravityAccounts';
+import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID, ANTIGRAVITY_TOKEN_INVALID, type AntigravityAccountsView, type AntigravityAccountCommand } from '../../../shared/antigravityAccounts';
 import { quotaWindowLabel } from '../status/usageCardModel';
 import { toast } from '@/lib/toast';
 import {
@@ -1590,6 +1593,11 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
   const { confirm } = useConfirmDialog();
   const [failure, setFailure] = useState<'failed' | 'accountBusy'>();
   const [pending, setPending] = useState<'login' | 'install' | 'change' | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importValue, setImportValue] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
   const pendingRef = useRef(false);
   const mounted = useRef(false);
   const loginOwner = useRef<string>(undefined);
@@ -1699,6 +1707,75 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
     }
   };
 
+  const openImportDialog = async () => {
+    const owner = getDataOwnerGeneration();
+    if (!api || pendingRef.current || owner.dataOwnerId !== dataOwnerId || !accounts) return;
+    if (!accounts.configured) {
+      const confirmed = await confirm({
+        title: text('installConfirmTitle'),
+        description: text('installConfirmDescription'),
+        confirmText: text('installConfirmButton'),
+        cancelText: t('settings.providers.custom.cancel'),
+      });
+      if (!confirmed || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+      pendingRef.current = true;
+      setPending('install');
+      setFailure(undefined);
+      try {
+        const value = await api({ action: 'install' }, { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+        if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+        updateView(owner, value);
+        if (!value.configured) {
+          setFailure('failed');
+          return;
+        }
+      } catch (error) {
+        if (mounted.current && isDataOwnerGenerationCurrent(owner)) {
+          setFailure(error instanceof Error && error.message.includes(ANTIGRAVITY_ACCOUNT_BUSY) ? 'accountBusy' : 'failed');
+        }
+        return;
+      } finally {
+        pendingRef.current = false;
+        if (mounted.current) setPending(null);
+      }
+    }
+    setImportError(null);
+    setImportOpen(true);
+  };
+
+  const submitImport = async () => {
+    const owner = getDataOwnerGeneration();
+    if (!api || importing || pendingRef.current || owner.dataOwnerId !== dataOwnerId || !importValue.trim()) return;
+    pendingRef.current = true;
+    setImporting(true);
+    setImportError(null);
+    try {
+      const scope = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+      const value = await api({ action: 'importToken', token: importValue }, scope);
+      if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+      updateView(owner, value);
+      setImportOpen(false);
+      setImportValue('');
+      toast.success(text('importTokenSuccess'));
+      void read('usage', () => false, true);
+      onChanged();
+    } catch (error) {
+      if (mounted.current && isDataOwnerGenerationCurrent(owner)) {
+        const msg = error instanceof Error ? error.message : '';
+        setImportError(
+          msg.includes(ANTIGRAVITY_TOKEN_INVALID)
+            ? text('importTokenInvalid')
+            : msg.includes(ANTIGRAVITY_ACCOUNT_BUSY)
+              ? text('accountBusy')
+              : text('failed'),
+        );
+      }
+    } finally {
+      pendingRef.current = false;
+      if (mounted.current) setImporting(false);
+    }
+  };
+
   return <DetailHeader provider={provider} icon={providerIcon(provider, 18)} title={provider.name}
     subtitle={t('settings.providers.genericOAuth.subtitle')}
     status={{ kind: connected ? 'connected' : 'neutral' }}
@@ -1718,6 +1795,10 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
       {accounts && !active && <div className="flex flex-wrap items-center gap-2">
         <Button data-settings-search-action="Configure custom Antigravity CLI path" variant="secondary" size="sm" disabled={pending !== null}
           onClick={() => void run({ action: 'configure' })}>{text('configure')}</Button>
+        <Button data-settings-search-action="Import a Google subscription token" variant="secondary" size="sm" disabled={pending !== null}
+          onClick={() => void openImportDialog()}>
+          <KeyRound size={14} />{text('importToken')}
+        </Button>
       </div>}
       {accounts && active ? <>
         <div className="flex flex-wrap items-end gap-2">
@@ -1728,6 +1809,10 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
           </div>
           <Button data-settings-search-action="Add a Google subscription account" variant="secondary" size="sm" disabled={pending !== null || !accounts.configured} onClick={() => void run({ action: 'add' })}>
             <Plus size={14} />{t('subscriptionAccounts.add')}
+          </Button>
+          <Button data-settings-search-action="Import a Google subscription token" variant="secondary" size="sm" disabled={pending !== null}
+            onClick={() => void openImportDialog()}>
+            <KeyRound size={14} />{text('importToken')}
           </Button>
           <Button data-settings-search-action="Configure custom Antigravity CLI path" variant="secondary" size="sm" disabled={pending !== null}
             onClick={() => void run({ action: 'configure' })}>{text('configure')}</Button>
@@ -1759,6 +1844,64 @@ function AntigravitySubscriptionHeader({ provider, onChanged, children }: { prov
       </div>}
     </section>}
     {children}
+    <Dialog.Root open={importOpen} onOpenChange={open => { if (!open && !importing) setImportOpen(false); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          onPointerDownOutside={event => { if (importing) event.preventDefault(); }}
+          className="modal-panel fixed left-1/2 top-1/2 z-modal-raised max-h-[85vh] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-6 text-[var(--text-primary)]"
+        >
+          <Dialog.Title className="mb-2 text-18 font-semibold">{text('importTokenTitle')}</Dialog.Title>
+          <p className="mb-4 text-13 text-[var(--text-secondary)]">{text('importTokenHint')}</p>
+          <form onSubmit={event => { event.preventDefault(); void submitImport(); }}>
+            <div className="space-y-3">
+              <Textarea
+                surface="ivory"
+                className="font-mono"
+                rows={5}
+                value={importValue}
+                onChange={value => { setImportValue(value); setImportError(null); }}
+                placeholder={text('importTokenPlaceholder')}
+                disabled={importing}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" variant="secondary" size="sm" disabled={importing} onClick={() => importFileRef.current?.click()}>
+                  <Upload size={14} />{text('importTokenChooseFile')}
+                </Button>
+                <span className="text-12 text-[var(--text-tertiary)]">antigravity-oauth-token</span>
+                <input
+                  hidden
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json,text/plain,*"
+                  onChange={event => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (!file) return;
+                    void file.text().then(content => {
+                      setImportValue(content);
+                      setImportError(null);
+                    }).catch(() => {
+                      setImportError(text('importTokenInvalid'));
+                    });
+                  }}
+                />
+              </div>
+              {importError && <p role="alert" className="text-13 text-[var(--error-text)]">{importError}</p>}
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button type="button" variant="secondary" size="md" disabled={importing} onClick={() => setImportOpen(false)}>
+                {t('settings.providers.custom.cancel')}
+              </Button>
+              <Button type="submit" variant="primary" size="md" disabled={importing || !importValue.trim()}>
+                {importing ? text('importingToken') : text('importTokenSubmit')}
+              </Button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   </DetailHeader>;
 }
 

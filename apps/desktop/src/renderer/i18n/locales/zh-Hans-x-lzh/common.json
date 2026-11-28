@@ -4778,7 +4778,16 @@
         "failed": "无法完成 Google 帐号操作。",
         "installConfirmTitle": "安装 Antigravity CLI？",
         "installConfirmDescription": "此机未装 Antigravity CLI。确认则自取新版安之，既成即启 Google 登入。",
-        "installConfirmButton": "安装并登入"
+        "installConfirmButton": "安装并登入",
+        "importToken": "导入 Token",
+        "importTokenTitle": "导入 Google Token",
+        "importTokenHint": "支持直接粘贴 refresh_token，或粘贴 / 选择 antigravity-oauth-token 文件内容，其余字段将自动补全并验证。",
+        "importTokenPlaceholder": "1//0... 或 { \"auth_method\": \"consumer\", \"token\": { ... } }",
+        "importTokenChooseFile": "选择文件",
+        "importTokenInvalid": "Token 格式无效或已失效，请检查 refresh_token 或 JSON 内容后重试。",
+        "importTokenSuccess": "Google 账号已导入",
+        "importTokenSubmit": "导入",
+        "importingToken": "正在导入…"
       }
     },
     "experimental": {
@@ -16701,7 +16710,9 @@
       "openInSidebarFailed": "于侧栏浏览器中开之未成",
       "openInCurrentWindow": "于此窗口开",
       "locateProject": "定位其案",
-      "shiftClick": "Shift+点"
+      "shiftClick": "Shift+点",
+      "expandCode": "展开全部",
+      "collapseCode": "收起代码"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",

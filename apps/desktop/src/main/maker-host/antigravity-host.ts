@@ -8,7 +8,7 @@ import { AntigravityAgent, antigravityNativeResumeId, isAntigravitySubscriptionM
 import { spawnAcp } from '@cindy/maker-core/agents/antigravity-transport';
 import type { AgentDeps } from '@cindy/maker-core';
 import { antigravitySubscriptionArgs, assertAntigravityGenerationAllowed, assertAntigravitySubscriptionSettings } from './antigravity-policy.js';
-import { ANTIGRAVITY_ACCOUNT_BUSY, type AntigravityAccountsView } from '../../shared/antigravityAccounts.js';
+import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_TOKEN_INVALID, type AntigravityAccountsView } from '../../shared/antigravityAccounts.js';
 import type { SubscriptionCodexUsageBucket } from '../../shared/subscriptionAccounts.js';
 import { readAntigravityToken, createAntigravityCliUsageReader, createAntigravityUsageReader } from './antigravity-usage.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
@@ -26,7 +26,84 @@ import { downloadAntigravityRelease, fetchAntigravityRelease, managedAntigravity
 const LEGACY_PROFILE = 'default';
 const PROFILE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const MAX_PROFILES = 32;
+const MAX_IMPORT_TOKEN_BYTES = 32 * 1024;
 type Connection = Record<string, unknown>;
+
+const PRINTABLE_ASCII = /^[!-~]+$/;
+
+/**
+ * Parse either a raw Google OAuth `refresh_token` string or a full
+ * `antigravity-oauth-token` JSON payload into the normalized `StoredToken` shape
+ * expected by `agy`.
+ */
+export function parseAntigravityImportToken(raw: string): Record<string, unknown> {
+  if (typeof raw !== 'string') throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+  const trimmed = raw.trim();
+  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > MAX_IMPORT_TOKEN_BYTES) {
+    throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+  }
+  if (trimmed.startsWith('{')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+    }
+    const obj = parsed as Record<string, unknown>;
+    const rawToken = obj.token;
+    if (!rawToken || typeof rawToken !== 'object' || Array.isArray(rawToken)) {
+      throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+    }
+    const tokenObj = rawToken as Record<string, unknown>;
+    const refreshToken = typeof tokenObj.refresh_token === 'string' ? tokenObj.refresh_token.trim() : '';
+    const accessToken = typeof tokenObj.access_token === 'string' ? tokenObj.access_token.trim() : '';
+    if ((!refreshToken || !PRINTABLE_ASCII.test(refreshToken)) && (!accessToken || !PRINTABLE_ASCII.test(accessToken))) {
+      throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+    }
+    if (refreshToken && !PRINTABLE_ASCII.test(refreshToken)) throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+    if (accessToken && !PRINTABLE_ASCII.test(accessToken)) throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+
+    const authMethod = typeof obj.auth_method === 'string' && obj.auth_method.trim() ? obj.auth_method.trim() : 'consumer';
+    const email = typeof obj.id_token_email === 'string' && obj.id_token_email.trim()
+      ? obj.id_token_email.trim().slice(0, 254)
+      : undefined;
+    const tokenType = typeof tokenObj.token_type === 'string' && tokenObj.token_type.trim()
+      ? tokenObj.token_type.trim()
+      : 'Bearer';
+    const expiry = typeof tokenObj.expiry === 'string' && tokenObj.expiry.trim()
+      ? tokenObj.expiry.trim()
+      : (!accessToken ? '1970-01-01T00:00:00Z' : undefined);
+
+    return {
+      auth_method: authMethod,
+      ...(email ? { id_token_email: email } : {}),
+      token: {
+        access_token: accessToken,
+        token_type: tokenType,
+        ...(refreshToken ? { refresh_token: refreshToken } : {}),
+        ...(expiry ? { expiry } : {}),
+        ...(typeof tokenObj.expires_in === 'number' && Number.isFinite(tokenObj.expires_in) ? { expires_in: tokenObj.expires_in } : {}),
+      },
+    };
+  }
+
+  const unquoted = trimmed.replace(/^(["'])(.*)\1$/, '$2').trim();
+  if (!unquoted || !PRINTABLE_ASCII.test(unquoted)) {
+    throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+  }
+  return {
+    auth_method: 'consumer',
+    token: {
+      access_token: '',
+      token_type: 'Bearer',
+      refresh_token: unquoted,
+      expiry: '1970-01-01T00:00:00Z',
+    },
+  };
+}
 
 async function resolveAntigravityHttpsProxy(): Promise<string | undefined> {
   if (hasProxyEnvConfig()) return undefined;
@@ -42,6 +119,7 @@ interface AntigravityAccounts {
   configure(binaryPath: string): Promise<AntigravityAccountsView>;
   install(): Promise<AntigravityAccountsView>;
   add(): Promise<AntigravityAccountsView>;
+  importToken(token: string): Promise<AntigravityAccountsView>;
   select(id: string): Promise<AntigravityAccountsView>;
   remove(id: string): Promise<AntigravityAccountsView>;
   usage(): Promise<AntigravityAccountsView>;
@@ -586,6 +664,74 @@ function createAntigravityAgent(
         const id = available ?? randomUUID();
         if (current) await quiesce(current, true);
         changeBinding(setDisconnected({ ...config, profiles: available ? profiles : [...profiles, id], activeProfile: id }, id, true));
+      });
+      return read();
+    },
+    async importToken(rawToken) {
+      const normalizedToken = parseAntigravityImportToken(rawToken);
+      await mutate(async () => {
+        const previousConfig = readConnection();
+        if (previousConfig.enabled !== true || typeof previousConfig.binaryPath !== 'string' || !path.isAbsolute(previousConfig.binaryPath)) {
+          throw new Error('ANTIGRAVITY_BINARY_UNAVAILABLE');
+        }
+        assertVerifiedAntigravityBinary(previousConfig.binaryPath);
+        const previousActive = activeId(previousConfig);
+        const profiles = profileIds(previousConfig);
+        const available = profiles.find(id => emptyProfile(previousConfig, id));
+        if (!available && profiles.length >= MAX_PROFILES) throw new Error('ANTIGRAVITY_ACCOUNT_LIMIT');
+        const id = available ?? randomUUID();
+        const target = tokenPath(id);
+        ownerDirectory(path.dirname(target), true);
+        const temporary = `${target}.${randomUUID()}.tmp`;
+        try {
+          fs.writeFileSync(temporary, JSON.stringify(normalizedToken, null, 2), { flag: 'wx', mode: 0o600 });
+          fs.renameSync(temporary, target);
+        } finally {
+          fs.rmSync(temporary, { force: true });
+        }
+
+        if (previousActive && previousActive !== id) await quiesce(previousActive, true);
+        const nextProfiles = available ? profiles : [...profiles, id];
+        const nextConfig = setDisconnected({ ...previousConfig, profiles: nextProfiles, activeProfile: id }, id, false);
+        if (nextConfig.profileIdentities && typeof nextConfig.profileIdentities === 'object' && !Array.isArray(nextConfig.profileIdentities)) {
+          const identities = { ...(nextConfig.profileIdentities as Record<string, unknown>) };
+          delete identities[id];
+          nextConfig.profileIdentities = identities;
+        }
+        if (nextConfig.probeSessionIds && typeof nextConfig.probeSessionIds === 'object' && !Array.isArray(nextConfig.probeSessionIds)) {
+          const probeIds = { ...(nextConfig.probeSessionIds as Record<string, unknown>) };
+          delete probeIds[id];
+          nextConfig.probeSessionIds = probeIds;
+        }
+        changeBinding(nextConfig);
+
+        let authOk = false;
+        try {
+          const auth = await agent.getAuthState();
+          assertOwner();
+          authOk = auth.authenticated;
+        } catch {
+          authOk = false;
+        }
+        if (!authOk) {
+          if (available) {
+            fs.rmSync(target, { force: true });
+            changeBinding(previousConfig);
+          } else {
+            await removeProfileDirectory(id, previousConfig, () => changeBinding(previousConfig));
+          }
+          throw new Error(ANTIGRAVITY_TOKEN_INVALID);
+        }
+
+        const refreshed = getToken(id);
+        const actualIdentity = identityDigest(refreshed?.identity);
+        if (actualIdentity) {
+          const currentConfig = readConnection();
+          const existingIdentities = currentConfig.profileIdentities && typeof currentConfig.profileIdentities === 'object' && !Array.isArray(currentConfig.profileIdentities)
+            ? (currentConfig.profileIdentities as Record<string, unknown>)
+            : {};
+          writeConnection({ ...currentConfig, profileIdentities: { ...existingIdentities, [id]: actualIdentity } });
+        }
       });
       return read();
     },

@@ -382,6 +382,52 @@ describe('ProvidersSection — 双栏管理', () => {
     })));
   });
 
+  // Unit: Antigravity header opens Import Token dialog and dispatches importToken IPC with pasted refresh_token.
+  // Coverage gap: new Import Token UI flow in ProvidersSection had no test coverage.
+  // Minimal failing input: clicking Import Token button and submitting '1//0refresh-token'; tier: unit(jsdom).
+  it('imports a Google refresh_token through the Import Token dialog', async () => {
+    const providerId = 'google-antigravity-subscription';
+    providerSnapshotState.customOverride = {
+      id: providerId, name: 'Google AI · Antigravity', source: 'builtin', agents: ['antigravity'],
+      auth: { method: 'oauth' }, routing: {}, models: { antigravity: [] }, connected: false,
+    };
+    providerSnapshotState.order = [providerId, 'xd', 'anthropic'];
+    const api = vi.fn<NonNullable<typeof window.electronAPI.antigravityAccounts>>(async command => {
+      if (command.action === 'importToken') {
+        return {
+          configured: true,
+          connected: true,
+          activeId: 'imported-1',
+          accounts: [{ id: 'imported-1', identity: 'imported@example.test' }],
+        };
+      }
+      return { configured: true, connected: false, activeId: null, accounts: [] };
+    });
+    window.electronAPI.antigravityAccounts = api;
+    window.electronAPI.maker.auth = {
+      onStateChanged: vi.fn(() => () => {}),
+      triggerLogin: vi.fn(async () => ({ authenticated: true })),
+      cancelLogin: vi.fn(async () => {}),
+      logout: vi.fn(async () => {}),
+    } as unknown as typeof window.electronAPI.maker.auth;
+    const { clearCachedAntigravityView } = await import('@/hooks/useAntigravityUsage');
+    clearCachedAntigravityView();
+
+    render(<MemoryRouter initialEntries={[`/settings?connect=${providerId}`]}><ProvidersSection /></MemoryRouter>);
+    const importBtn = await screen.findByRole('button', { name: 'settings.providers.antigravity.importToken' });
+    fireEvent.click(importBtn);
+
+    const textarea = await screen.findByPlaceholderText('settings.providers.antigravity.importTokenPlaceholder');
+    fireEvent.change(textarea, { target: { value: '1//0refresh-token' } });
+    const submitBtn = screen.getByRole('button', { name: 'settings.providers.antigravity.importTokenSubmit' });
+    await act(async () => { fireEvent.click(submitBtn); });
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith(
+      { action: 'importToken', token: '1//0refresh-token' },
+      { dataOwnerId: 'owner-1', ownerGeneration: getDataOwnerGeneration().generation },
+    ));
+  });
+
   // Unit: the real settings page and received store must keep the selected
   // share's retry reachable after one unavailable snapshot, then retire it on removal.
   it('offers a retry for the selected received share after its list fails', async () => {

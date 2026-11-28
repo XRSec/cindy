@@ -3,10 +3,12 @@ import type { SubscriptionCodexUsageBucket } from './subscriptionAccounts.js';
 export const ANTIGRAVITY_ACCOUNTS_CHANNEL = 'maker:antigravity-accounts';
 export const ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID = 'google-antigravity-subscription';
 export const ANTIGRAVITY_ACCOUNT_BUSY = 'ANTIGRAVITY_ACCOUNT_BUSY';
+export const ANTIGRAVITY_TOKEN_INVALID = 'ANTIGRAVITY_TOKEN_INVALID';
 
 export type AntigravityAccountCommand =
   | { action: 'read' | 'install' | 'configure' | 'add' | 'usage' }
-  | { action: 'select' | 'remove'; id: string };
+  | { action: 'select' | 'remove'; id: string }
+  | { action: 'importToken'; token: string };
 
 export interface AntigravityOwnerScope {
   dataOwnerId: string | null;
