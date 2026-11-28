@@ -338,6 +338,9 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
       'acp',
     )).toBe(false);
     expect(shouldPrependMobileClientPromptNote('open /pr', 'acp')).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/compact', 'antigravity')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/swarm fix it', 'antigravity')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/tmp/build.log 为什么失败', 'antigravity')).toBe(true);
   });
 });
 
