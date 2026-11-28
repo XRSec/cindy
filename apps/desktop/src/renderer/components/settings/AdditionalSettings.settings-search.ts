@@ -120,11 +120,11 @@ export const additionalSettings = defineSettings({
   },
   botDefaultPermission: {
     id: 'general.botDefaultPermission',
-    tab: 'model-groups',
+    tab: 'general',
     targetId: 'settings-bot-default-permission',
     titleKey: 'bots.globalSettings.defaultPermission',
     descriptionKey: 'bots.globalSettings.defaultPermissionHint',
-    sectionKey: 'modelGroups.buddies.title',
+    sectionKey: 'bots.globalSettings.title',
     aliases: ['新伙伴默认权限', '伙伴默认权限', 'default permission for new buddies', 'teammate default permission'],
   },
   buddyWorkspaceDirectory: {

@@ -182,4 +182,29 @@ describe('设置 › 伙伴', () => {
     expect(container.textContent).not.toContain('bots.globalSettings.portability');
     expect(container.textContent).not.toContain('bots.portability');
   });
+
+  it('wires new buddy default permission selection and restore across all three modes', async () => {
+    mocks.defaultPermissions = 'trusted';
+    mocks.permissionCustomized = true;
+    render(<BotsGlobalSettingsSection />);
+
+    const selector = screen.getByTestId('bot-default-permission-selector');
+    expect(selector.getAttribute('data-setting-id')).toBe('general.botDefaultPermission');
+    expect(selector.getAttribute('data-mode')).toBe('bypassPermissions');
+    expect(selector.getAttribute('data-allowed')).toBe('ask,auto,bypassPermissions');
+
+    fireEvent.click(screen.getByText('pick-ask'));
+    await waitFor(() =>
+      expect(mocks.setBotGlobalDefaultPermissions).toHaveBeenCalledWith('ask'),
+    );
+
+    fireEvent.click(screen.getByText('pick-trusted'));
+    await waitFor(() =>
+      expect(mocks.setBotGlobalDefaultPermissions).toHaveBeenCalledWith('trusted'),
+    );
+
+    const restoreBtn = screen.getByRole('button', { name: 'settings.defaults.restore' });
+    fireEvent.click(restoreBtn);
+    await waitFor(() => expect(mocks.resetBotGlobalDefaultPermissions).toHaveBeenCalledOnce());
+  });
 });
