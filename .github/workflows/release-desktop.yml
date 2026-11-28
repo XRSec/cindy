@@ -55,6 +55,7 @@ jobs:
         arch: [arm64, x64]
     env:
       NODE_OPTIONS: '--max-old-space-size=8192'
+      CINDY_VITE_CACHE: '1'
       GITHUB_TOKEN: ${{ github.token }}
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -178,6 +179,7 @@ jobs:
     timeout-minutes: 60
     env:
       NODE_OPTIONS: '--max-old-space-size=12288'
+      CINDY_VITE_CACHE: '1'
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout repository
