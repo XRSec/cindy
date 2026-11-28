@@ -84,9 +84,12 @@ function displayName(cmd: UnifiedCommand): string {
   return cmd.kind === 'desktop' && cmd.label ? cmd.label : cmd.name;
 }
 
-/** 同名插件的两行显示名相同,读屏要连同「团队共享」标签一起报出才能区分。 */
+/** 同名插件或 Cindy 与 Harness 同名指令的两行显示名相同,读屏要连同右侧标签一起报出才能区分。 */
 function accessibleName(cmd: UnifiedCommand): string {
-  return cmd.kind === 'desktop' && cmd.meta ? `${displayName(cmd)} ${cmd.meta}` : displayName(cmd);
+  const label = displayName(cmd);
+  if (cmd.kind === 'desktop' && cmd.meta) return `${label} ${cmd.meta}`;
+  if (cmd.kind === 'agent-builtin') return `${label} agent-cmd`;
+  return label;
 }
 
 export function SlashCommandPalette({
@@ -296,7 +299,7 @@ export function SlashCommandPalette({
             const official = isCindyOfficialSlashCommand(cmd);
             return (
               <button
-                key={cmd.name}
+                key={`${cmd.kind}:${cmd.name}:${cmd.kind === 'desktop' ? (cmd.meta ?? '') : ''}`}
                 ref={focused ? focusedRef : undefined}
                 type="button"
                 aria-disabled={unavailable}

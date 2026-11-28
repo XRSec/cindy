@@ -274,4 +274,27 @@ describe('SlashCommandPalette plugin rows', () => {
     fireEvent.mouseDown(row);
     expect(onSelect).toHaveBeenCalledWith(qualified);
   });
+
+  // Unit: Cindy 与 Harness 同名指令在同一面板渲染时不冲突且各自可点击选中；tier: unit(jsdom)。
+  it('renders same-name Cindy and agent-cmd rows distinctly without key collision', () => {
+    const cindyLearn: UnifiedCommand = { kind: 'desktop', name: 'learn', description: 'Cindy learn', meta: 'Cindy' };
+    const harnessLearn: UnifiedCommand = { kind: 'agent-builtin', name: 'learn', description: 'Harness learn' };
+    const onSelect = vi.fn();
+    render(
+      <SlashCommandPalette
+        query="learn"
+        commands={[cindyLearn, harnessLearn]}
+        focusedIndex={0}
+        onFocusedIndexChange={vi.fn()}
+        onSelect={onSelect}
+        onClose={vi.fn()}
+      />,
+    );
+    const cindyRow = screen.getByRole('button', { name: 'learn Cindy' });
+    const harnessRow = screen.getByRole('button', { name: 'learn agent-cmd' });
+    expect(cindyRow.textContent).toContain('Cindy');
+    expect(harnessRow.textContent).toContain('agent-cmd');
+    fireEvent.mouseDown(harnessRow);
+    expect(onSelect).toHaveBeenCalledWith(harnessLearn);
+  });
 });

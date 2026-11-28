@@ -4311,6 +4311,7 @@ function CCAgentSessionContent({
       options?: {
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
+        preferredCommandKind?: UnifiedCommand['kind'];
         piRuntimeRetryDelaysMs?: readonly number[];
         workingDirOverride?: string;
         preparePiRuntime?: () => Promise<void>;
@@ -4364,6 +4365,7 @@ function CCAgentSessionContent({
         agentKind,
         sessionId: session?.id,
         commandName: cmdName,
+        ...(options?.preferredCommandKind ? { preferredKind: options.preferredCommandKind } : {}),
         commands,
         reload: () =>
           loadAllCommands(
@@ -4899,6 +4901,7 @@ function CCAgentSessionContent({
         agentReferences?: AgentInputReference[];
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
+        preferredCommandKind?: UnifiedCommand['kind'];
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
@@ -5059,6 +5062,7 @@ function CCAgentSessionContent({
               // the composer's delivery preference applies only to model input.
               piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
               pendingRoute,
+              ...(opts?.preferredCommandKind ? { preferredCommandKind: opts.preferredCommandKind } : {}),
               preparePiRuntime: () => {
                 if (deferPreparation) throw needsActiveSession;
                 return preparePiRuntimeForDispatch(session?.workingDir, model, effort, permissionMode,

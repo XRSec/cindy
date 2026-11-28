@@ -789,3 +789,47 @@ describe('plugin Skill setup rows', () => {
     expect(pluginSkillSetupName({ kind: 'desktop', name: 'pr', description: 'x' })).toBeUndefined();
   });
 });
+
+// Unit: Cindy 与 Harness 同名指令并存与按选中来源派发（如 antigravity `/learn`）。
+// 覆盖缺口：此前 mergeCommands 按 name 强行丢弃 agent-builtin，且 dispatch 仅按名字查找首项。
+// 最小失败输入：desktop/cindy-official skill 与 agent-builtin 同名为 learn；tier: unit。
+describe('Cindy vs harness same-name slash command disambiguation', () => {
+  it('keeps both Cindy and agent-builtin entries and tags desktop with Cindy', () => {
+    const desktopLearn: UnifiedCommand = { kind: 'desktop', name: 'learn', description: 'Cindy learn' };
+    const builtinLearn: UnifiedCommand = { kind: 'agent-builtin', name: 'learn', description: 'Agy learn' };
+    expect(mergeCommands([desktopLearn], [builtinLearn], [])).toEqual([
+      { ...desktopLearn, meta: 'Cindy' },
+      builtinLearn,
+    ]);
+
+    const officialSkill = skill({ name: 'learn', builtIn: true });
+    expect(mergeCommands([], [builtinLearn], [officialSkill])).toEqual([
+      officialSkill,
+      builtinLearn,
+    ]);
+  });
+
+  it('prefers the selected command kind in reconcilePiRuntimeCommandForDispatch', async () => {
+    const desktopLearn: UnifiedCommand = { kind: 'desktop', name: 'learn', description: 'Cindy learn', meta: 'Cindy' };
+    const builtinLearn: UnifiedCommand = { kind: 'agent-builtin', name: 'learn', description: 'Agy learn' };
+    const commands = [desktopLearn, builtinLearn];
+    const reload = vi.fn(async () => commands);
+
+    const pickedBuiltin = await reconcilePiRuntimeCommandForDispatch({
+      agentKind: 'antigravity',
+      commandName: 'learn',
+      preferredKind: 'agent-builtin',
+      commands,
+      reload,
+    });
+    expect(pickedBuiltin.command).toEqual(builtinLearn);
+
+    const defaultHit = await reconcilePiRuntimeCommandForDispatch({
+      agentKind: 'antigravity',
+      commandName: 'learn',
+      commands,
+      reload,
+    });
+    expect(defaultHit.command).toEqual(desktopLearn);
+  });
+});

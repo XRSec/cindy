@@ -569,6 +569,8 @@ interface ChatInputProps {
       pastedTextRanges?: PastedTextRange[];
       /** Exact local display ranges for slash commands confirmed by this composer. */
       slashCommandRanges?: SlashCommandRange[];
+      /** Disambiguates Cindy vs harness when both expose the same slash command name. */
+      preferredCommandKind?: UnifiedCommand['kind'];
       /**
        * New Maker 会异步创建会话并自己清理草稿，onSend 为保留编辑器
        * 始终返回 false。它在消息真正移交给新会话后调本回调，与
@@ -1763,6 +1765,7 @@ export function ChatInput({
   const dragCounterRef = useRef(0);
   const composerMentionDragActiveRef = useRef(false);
   const suppressListNormalizationRef = useRef(false);
+  const preferredSlashCommandRef = useRef<{ name: string; kind: UnifiedCommand['kind'] } | null>(null);
   const listPromotionQueuedRef = useRef(false);
   const lastComposerSelectionFromRef = useRef<number | null>(null);
   const internalMentionDragActiveRef = useRef(false);
@@ -5500,6 +5503,7 @@ export function ChatInput({
           } else {
             // 展示层写入人类名(`/git`);Pi 线路名(`/skill:git`)只在发送期改写。
             replaceSlashCommandRunWithText(tr, editor.schema, from, runEnd, cmd.name);
+            preferredSlashCommandRef.current = { name: cmd.name.toLowerCase(), kind: cmd.kind };
           }
           return true;
         })
@@ -5841,7 +5845,10 @@ export function ChatInput({
         : () => {};
       if (!finishAgentSendDispatch) return;
       draftSaveSchedulerRef.current?.flush();
-      const builtInSkillIntent = sourceStorageKey ? getComposerDraft(sourceStorageKey)?.builtInSkillIntent : undefined;
+      const rawBuiltInSkillIntent = sourceStorageKey ? getComposerDraft(sourceStorageKey)?.builtInSkillIntent : undefined;
+      const selectedSlash = preferredSlashCommandRef.current;
+      preferredSlashCommandRef.current = null;
+      const builtInSkillIntent = selectedSlash?.kind === 'agent-builtin' ? undefined : rawBuiltInSkillIntent;
       dispatchSendInFlightKeysRef.current.add(sendInFlightKey);
       // 发送新消息时立即递增 turnGen，并在任何 await / clearContent 前消费来源 session
       // 的推荐：旧 Promise 不能落地，正文程序化清空时也不会闪回上一轮推荐。
@@ -6620,6 +6627,9 @@ export function ChatInput({
               ...(agentReferences.length > 0 ? { agentReferences } : {}),
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
               slashCommandRanges,
+              ...(selectedSlash && leadingSlashInvocation(routedText)?.name.toLowerCase() === selectedSlash.name
+                ? { preferredCommandKind: selectedSlash.kind }
+                : {}),
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
               onDeferredAccepted,

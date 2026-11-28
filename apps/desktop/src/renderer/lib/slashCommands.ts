@@ -296,6 +296,22 @@ export function mergeCommands(
       if (seen.has(cmd.name)) {
         if (isSlashCommandUnavailable(cmd)) {
           shadowedUnavailableSkills.add(cmd.name.toLowerCase());
+        } else if (cmd.kind === 'agent-builtin') {
+          const existingIdx = result.findIndex((item) => item.name === cmd.name);
+          const existing = existingIdx !== -1 ? result[existingIdx] : undefined;
+          if (existing && (existing.kind === 'desktop' || isCindyOfficialSlashCommand(existing))) {
+            // Cindy 与 Harness 存在同名指令时保留双入口，并给 Cindy 补上来源标识以便区分。
+            if (existing.kind === 'desktop' && !existing.meta) {
+              result[existingIdx] = { ...existing, meta: 'Cindy' };
+            }
+            result.push(cmd);
+            continue;
+          }
+          const conflict = JSON.stringify([cmd.name, cmd.kind]);
+          if (!warnedCommandConflicts.has(conflict) && warnedCommandConflicts.size < 256) {
+            warnedCommandConflicts.add(conflict);
+            log.warn(`Slash command "/${cmd.name}" already provided by higher-priority tier; skipping ${cmd.kind}.`);
+          }
         } else {
           const conflict = JSON.stringify([cmd.name, cmd.kind]);
           if (!warnedCommandConflicts.has(conflict) && warnedCommandConflicts.size < 256) {
@@ -573,12 +589,20 @@ export async function reconcilePiRuntimeCommandForDispatch(params: {
   agentKind: AgentKind;
   sessionId?: string;
   commandName: string;
+  preferredKind?: UnifiedCommand['kind'];
   commands: UnifiedCommand[];
   reload: () => Promise<UnifiedCommand[]>;
 }): Promise<{ command: UnifiedCommand | undefined; commands: UnifiedCommand[] }> {
-  const findCommand = (commands: UnifiedCommand[]) => commands.find(
-    (command) => command.name.toLowerCase() === params.commandName.toLowerCase(),
-  );
+  const findCommand = (commands: UnifiedCommand[]) => {
+    const lower = params.commandName.toLowerCase();
+    if (params.preferredKind) {
+      const exact = commands.find(
+        (command) => command.kind === params.preferredKind && command.name.toLowerCase() === lower,
+      );
+      if (exact) return exact;
+    }
+    return commands.find((command) => command.name.toLowerCase() === lower);
+  };
   const current = findCommand(params.commands);
   const shouldReload = !current
     || current.kind === 'desktop'
@@ -627,6 +651,7 @@ export async function reconcilePiRuntimeCommandForDispatchWithRetry(params: {
   agentKind: AgentKind;
   sessionId?: string;
   commandName: string;
+  preferredKind?: UnifiedCommand['kind'];
   commands: UnifiedCommand[];
   reload: () => Promise<UnifiedCommand[]>;
   prepareRuntime?: () => Promise<void>;
