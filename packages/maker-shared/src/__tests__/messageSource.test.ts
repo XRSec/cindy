@@ -29,6 +29,11 @@ describe('dispatch route snapshots', () => {
   it('labels a plugin route with a readable name and one copy of its source', () => {
     const route = { ...actual, agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine' };
     expect(messageDispatchRouteLabel(route, '插件引擎')).toBe('插件引擎 · acp-plugin:fixture:engine · same-model');
+    expect(messageDispatchRouteLabel(
+      { agentKind: 'antigravity', providerId: 'google-antigravity-subscription', model: 'gemini-4-hydrogen', agentDeviceId: null },
+      '插件引擎',
+      { providerLabel: 'Google', modelLabel: 'Gemini 4 Hydrogen' },
+    )).toBe('Antigravity · Google · Gemini 4 Hydrogen');
   });
   it.each(['agentKind', 'model', 'providerId', 'agentDeviceId'] as const)('detects a different %s even when the other axes match', axis => {
     const selected = { ...actual, [axis]: axis === 'agentKind' ? 'codex' : 'different' };

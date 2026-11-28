@@ -9,8 +9,10 @@ import { Badge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDispatchRoute, type MessageRoute } from '@cindy/maker-shared/message-source';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { useProviders } from '@/hooks/useProviders';
+import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 /**
  * UserMessage
@@ -903,6 +905,29 @@ export function UserMessage({
     [sessionFileCtx],
   );
   const { capabilities } = useAgentCapabilities(pluginEngineTask ? null : makerKind, remoteDeviceId);
+  const { providers } = useProviders();
+  const formatDispatchRoute = (route: MessageRoute): string => {
+    const rawProviderLabel = !route.providerId
+      ? undefined
+      : route.providerId === 'google-antigravity-subscription'
+        ? 'Google'
+        : providerDisplayNameById(route.providerId, providers, t);
+    const providerLabel = rawProviderLabel && route.agentKind === 'antigravity' && rawProviderLabel.startsWith('Google AI · ')
+      ? 'Google'
+      : rawProviderLabel;
+    const matchedModel = capabilities?.availableModels?.find((m) => m.id === route.model)?.displayName;
+    const modelLabel = matchedModel || route.model
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((part) => (/^(?:gpt|glm|o\d+|pro|max|mini|nano)$/i.test(part) && part.length <= 4
+        ? part.toUpperCase()
+        : part.charAt(0).toUpperCase() + part.slice(1)))
+      .join(' ');
+    return messageDispatchRouteLabel(route, t('newChat.pluginEngines.genericName'), {
+      ...(providerLabel ? { providerLabel } : {}),
+      modelLabel,
+    });
+  };
   // 远端 cc daemon 会话暂不支持 Fork/Rewind 依赖的 query rebuild (MVP),
   // remoteHostId 非空时直接关掉这两个能力, 避免点了落到后端错误。
   const isRemote = Boolean(remoteHostId);
@@ -1440,14 +1465,14 @@ export function UserMessage({
         {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
           <ErrorNotice
             message={t('newChat.modelSelector.preparation.usingPrevious', {
-              actual: messageDispatchRouteLabel(dispatchRoute, t('newChat.pluginEngines.genericName')),
-              target: messageDispatchRouteLabel(dispatchRoute.selected, t('newChat.pluginEngines.genericName')),
+              actual: formatDispatchRoute(dispatchRoute),
+              target: formatDispatchRoute(dispatchRoute.selected),
             })}
             details={dispatchRoute.switchError}
           />
         ) : dispatchRoute && (
           <span className="max-w-full break-words text-12 text-[var(--text-secondary)]" title={dispatchRoute.agentDeviceId ?? undefined}>
-            {messageDispatchRouteLabel(dispatchRoute, t('newChat.pluginEngines.genericName'))}
+            {formatDispatchRoute(dispatchRoute)}
           </span>
         )}
         {sharedAuthorName && (

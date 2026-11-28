@@ -56,10 +56,21 @@ export function captureMessageDispatchRoute(actual: MessageRoute, selected?: Mes
     ? { ...snapshot, ...(switchError ? { switchError } : {}) } : { ...actual };
 }
 
-export function messageDispatchRouteLabel(route: MessageRoute, pluginEngineName = 'ACP'): string {
+export interface MessageDispatchRouteLabels {
+  providerLabel?: string;
+  modelLabel?: string;
+}
+
+export function messageDispatchRouteLabel(
+  route: MessageRoute,
+  pluginEngineName = 'ACP',
+  labels?: MessageDispatchRouteLabels,
+): string {
   const agent = route.agentKind === 'claude-code' ? 'Claude Code' : route.agentKind === 'codex' ? 'Codex'
     : route.agentKind === 'pi' ? 'Pi' : route.agentKind === 'antigravity' ? 'Antigravity' : pluginEngineName;
-  return [agent, route.providerId, route.model].filter(Boolean).join(' · ');
+  const provider = labels?.providerLabel ?? route.providerId;
+  const model = labels?.modelLabel ?? route.model;
+  return [agent, provider, model].filter(Boolean).join(' · ');
 }
 
 /** 被控端在 device-link 入口盖章的控制端设备（agentMeta.sourceDevice）。 */
