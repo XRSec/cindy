@@ -1,4 +1,5 @@
-import { Sparkles } from 'lucide-react';
+import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 /**
  * agentOptions —— Agent 引擎(harness)的**展示元数据**,由 lib/agentVendors 的
  * SELECTABLE_VENDORS 派生。
@@ -27,8 +28,8 @@ export interface AgentOption {
   Mark: ComponentType<{ size?: number; className?: string }>;
 }
 
-function AntigravityMark(props: { size?: number; className?: string }) {
-  return createElement(Sparkles, props);
+function AntigravityMark({ size = 14, className }: { size?: number; className?: string }) {
+  return createElement(PluginEngineIcon, { size, className, iconDataUrl: ANTIGRAVITY_MARK_DATA_URL });
 }
 
 const VENDOR_PRESENTATION: Record<SelectableVendor, Omit<AgentOption, 'vendor'>> = {
