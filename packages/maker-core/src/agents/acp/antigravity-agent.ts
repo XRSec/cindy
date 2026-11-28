@@ -437,6 +437,8 @@ export class AntigravityAgent extends BaseAgent {
     let active = false; let closed = false; let promptDispatched = false; let currentText = '';
     let backgroundText = '';
     let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
+    let thinkingSeq = 0;
+    let activeThinking: { blockId: string; startedAt: number; text: string; background: boolean } | undefined;
     let control: Promise<void> | undefined; let usable = true; let lastModel = opts.model; let lastEffort: Effort | undefined = opts.effort;
     let turnController: AbortController | undefined;
     let cancelTurn: (() => void) | undefined;
@@ -671,9 +673,21 @@ export class AntigravityAgent extends BaseAgent {
         finishTool(toolUseId, 'Interrupted before the tool finished.', true);
       }
     };
+    const closeThinking = () => {
+      if (!activeThinking) return;
+      const thinking = activeThinking;
+      activeThinking = undefined;
+      emit('thinking', {
+        stage: 'final',
+        blockId: thinking.blockId,
+        text: thinking.text,
+        durationMs: Math.max(0, Date.now() - thinking.startedAt),
+      }, thinking.background);
+    };
     const flushBackgroundText = () => {
       if (backgroundTimer) clearTimeout(backgroundTimer);
       backgroundTimer = undefined;
+      if (activeThinking?.background) closeThinking();
       if (!backgroundText) return;
       const text = backgroundText;
       backgroundText = '';
@@ -715,14 +729,40 @@ export class AntigravityAgent extends BaseAgent {
           if (content.type === 'text' && typeof content.text === 'string') {
             if (background && content.text.trim()) lastNativeBackgroundOutputAt = Date.now();
             if (type === 'agent_message_chunk') {
+              closeThinking();
               if (background) {
                 backgroundText += content.text;
                 if (backgroundTimer) clearTimeout(backgroundTimer);
                 backgroundTimer = setTimeout(flushBackgroundText, BACKGROUND_IDLE_MS);
                 backgroundTimer.unref?.();
               } else currentText += content.text;
+              emit('text', { text: content.text, isFinal: false }, background);
+            } else if (content.text.length > 0) {
+              if (activeThinking && activeThinking.background !== background) closeThinking();
+              if (!background && currentText) {
+                emit('text', { text: currentText, isFinal: true, isFullText: true });
+                currentText = '';
+              }
+              if (!activeThinking) {
+                activeThinking = {
+                  blockId: `agy-think-${++thinkingSeq}`,
+                  startedAt: Date.now(),
+                  text: '',
+                  background,
+                };
+                emit('thinking', {
+                  stage: 'start',
+                  blockId: activeThinking.blockId,
+                  startedAt: activeThinking.startedAt,
+                }, background);
+              }
+              activeThinking.text += content.text;
+              emit('thinking', {
+                stage: 'delta',
+                blockId: activeThinking.blockId,
+                text: content.text,
+              }, background);
             }
-            emit(type === 'agent_message_chunk' ? 'text' : 'thinking', { text: content.text, isFinal: false }, background);
           }
         } else if (type === 'tool_call' || type === 'tool_call_update') {
           const tool = normalizeToolCallFields(update);
@@ -744,6 +784,7 @@ export class AntigravityAgent extends BaseAgent {
           if (!call) {
             // An unrecognized update can be a late metadata patch, not a new call.
             if (type === 'tool_call_update' && tool.status === undefined) return;
+            closeThinking();
             if (background) flushBackgroundText();
             else if (currentText) {
               emit('text', { text: currentText, isFinal: true, isFullText: true });
@@ -1105,6 +1146,7 @@ export class AntigravityAgent extends BaseAgent {
         settleLeg: () => {},
       };
       const claimTurn = () => {
+        closeThinking();
         turnController = controller; active = true; activeTurn = turn; currentText = '';
         turn.model = session.currentModel ?? lastModel ?? opts.model;
         usage = {
@@ -1150,6 +1192,7 @@ export class AntigravityAgent extends BaseAgent {
       const finish = (outcome: AcpResponse) => {
         if (turn.settled) return;
         turn.settled = true;
+        closeThinking();
         const text = currentText;
         currentText = '';
         const result = 'result' in outcome ? outcome.result : {};
@@ -1353,6 +1396,7 @@ export class AntigravityAgent extends BaseAgent {
               turn.pendingSteer = { legId, previousLatestLegId, accept: acceptSteer, reject: rejectSteer };
               turn.epoch = inputEpoch;
               turn.wake = undefined;
+              closeThinking();
               if (currentText) {
                 emit('text', { text: currentText, isFinal: true, isFullText: true });
                 currentText = '';

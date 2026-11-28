@@ -2769,4 +2769,46 @@ describe('AntigravityAgent native Cindy contract', () => {
       && !err.message.includes('accounts.google.com')
     ));
   });
+
+  it('emits structured start/delta/final thinking events for agent_thought_chunk updates', async () => {
+    const h = setup(); await h.session.close(); const { agent } = makeAgent(h);
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'ask',
+    });
+    const events: Array<{ type: string; data: unknown }> = [];
+    const iterator = handle.events()[Symbol.asyncIterator]();
+    const drain = (async () => {
+      for await (const ev of { [Symbol.asyncIterator]: () => iterator }) {
+        events.push(ev as { type: string; data: unknown });
+        if (ev.type === 'done') break;
+      }
+    })();
+
+    const origWrite = h.transport.write.bind(h.transport);
+    h.transport.write = (msg: string) => {
+      const parsed = JSON.parse(msg) as { id?: number; method?: string };
+      if (parsed.method === 'session/prompt' && parsed.id !== undefined) {
+        h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'First ' } } } });
+        h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thought.' } } } });
+        h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Answer' } } } });
+      }
+      origWrite(msg);
+    };
+
+    await handle.send({ type: 'user', content: 'think' });
+    await drain;
+    await handle.close();
+
+    const thinkingEvents = events.filter((ev) => ev.type === 'thinking') as Array<{ data: Record<string, unknown> }>;
+    expect(thinkingEvents).toHaveLength(4);
+    expect(thinkingEvents[0].data).toMatchObject({ stage: 'start', blockId: 'agy-think-1' });
+    expect(typeof thinkingEvents[0].data.startedAt).toBe('number');
+    expect(thinkingEvents[1].data).toEqual({ stage: 'delta', blockId: 'agy-think-1', text: 'First ' });
+    expect(thinkingEvents[2].data).toEqual({ stage: 'delta', blockId: 'agy-think-1', text: 'thought.' });
+    expect(thinkingEvents[3].data).toMatchObject({ stage: 'final', blockId: 'agy-think-1', text: 'First thought.' });
+    expect(typeof thinkingEvents[3].data.durationMs).toBe('number');
+  });
 });
