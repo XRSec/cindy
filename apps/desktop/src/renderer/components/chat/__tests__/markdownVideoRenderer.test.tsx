@@ -467,6 +467,49 @@ describe('MarkdownRenderer file://host targets in device sessions', () => {
   });
 });
 
+// Unit: CodeBlockPre bounds tall fenced code blocks to 360px by default and toggles expand/collapse.
+// Coverage gap: CodeBlockPre previously rendered unbounded <pre> height without a collapse/expand toggle.
+// Minimal failing input: a <pre> whose scrollHeight > 384px; tier: unit(jsdom).
+describe('MarkdownRenderer CodeBlockPre collapse/expand', () => {
+  it('collapses tall code blocks by default and toggles expand/collapse on click', () => {
+    const spy = vi.spyOn(HTMLPreElement.prototype, 'scrollHeight', 'get').mockReturnValue(600);
+    try {
+      const { container } = render(
+        <MarkdownRenderer workingDir="/workspace" content={'```ts\nconst a = 1;\n```'} />,
+      );
+      const pre = container.querySelector('pre');
+      expect(pre?.className).toContain('max-h-[360px]');
+
+      const expandBtn = screen.getByRole('button', { name: 'chat.markdownRenderer.expandCode' });
+      expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
+
+      fireEvent.click(expandBtn);
+      expect(pre?.className).not.toContain('max-h-[360px]');
+      const collapseBtn = screen.getByRole('button', { name: 'chat.markdownRenderer.collapseCode' });
+      expect(collapseBtn.getAttribute('aria-expanded')).toBe('true');
+
+      fireEvent.click(collapseBtn);
+      expect(pre?.className).toContain('max-h-[360px]');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not show expand/collapse toggle for short code blocks', () => {
+    const spy = vi.spyOn(HTMLPreElement.prototype, 'scrollHeight', 'get').mockReturnValue(180);
+    try {
+      const { container } = render(
+        <MarkdownRenderer workingDir="/workspace" content={'```ts\nconst a = 1;\n```'} />,
+      );
+      const pre = container.querySelector('pre');
+      expect(pre?.className).not.toContain('max-h-[360px]');
+      expect(screen.queryByRole('button', { name: 'chat.markdownRenderer.expandCode' })).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 // Plugin readme rule (FORGE_GUIDE §2「详细介绍」): only host-provided package images render. The renderer
 // CSP allows remote images, so this allowlist is the only thing keeping author-controlled URLs from loading.
 describe('MarkdownRenderer allowlisted images', () => {

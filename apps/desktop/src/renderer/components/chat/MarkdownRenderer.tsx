@@ -66,7 +66,7 @@ import { useStreamFadeEnabled } from '@/hooks/useStreamFadePreference';
 import { CopyAsImageBlock, mathBlockToLatex, tableToTsv } from './CopyAsImageBlock';
 import type { Components, UrlTransform } from 'react-markdown';
 import type { PluggableList } from 'unified';
-import { Check, Copy, FolderOpen, ArrowUpRight } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, FolderOpen, ArrowUpRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, basename } from '@/lib/utils';
@@ -497,15 +497,21 @@ function parseSessionCardHref(href: string): {
   }
 }
 
+const CODE_BLOCK_COLLAPSED_MAX_HEIGHT = 360;
+const CODE_BLOCK_COLLAPSE_BUFFER = 24;
+
 /**
  * CodeBlockPre — fenced code block with a persistent copy button at the
  * top-right corner. The button reads `innerText` from the live <pre>, so it
- * always copies the latest text even mid-stream.
+ * always copies the latest text even mid-stream. Long blocks collapse to a
+ * bounded default height with an expand/collapse toggle at the bottom.
  */
 function CodeBlockPre({ children, ...props }: HTMLAttributes<HTMLPreElement>) {
   const { t } = useTranslation();
   const preRef = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -513,6 +519,19 @@ function CodeBlockPre({ children, ...props }: HTMLAttributes<HTMLPreElement>) {
       if (timerRef.current != null) window.clearTimeout(timerRef.current);
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const el = preRef.current;
+    if (!el) return;
+    const measure = () => {
+      setOverflows(el.scrollHeight > CODE_BLOCK_COLLAPSED_MAX_HEIGHT + CODE_BLOCK_COLLAPSE_BUFFER);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [children]);
 
   async function handleCopy() {
     const text = preRef.current?.innerText ?? '';
@@ -541,6 +560,8 @@ function CodeBlockPre({ children, ...props }: HTMLAttributes<HTMLPreElement>) {
           'p-4 pt-10',
           // 取消横向滚动:长行/长 token 自动折行,避免出现横滚条
           'whitespace-pre-wrap break-all',
+          overflows && !expanded && 'max-h-[360px] overflow-hidden pb-12',
+          overflows && expanded && 'pb-11',
         )}
         {...props}
       >
@@ -563,6 +584,32 @@ function CodeBlockPre({ children, ...props }: HTMLAttributes<HTMLPreElement>) {
           {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
         </button>
       </Tip>
+      {overflows && (
+        <div
+          data-chat-copy-exclude
+          className={cn(
+            'pointer-events-none absolute inset-x-px bottom-px flex justify-center rounded-b-[11px] pb-2',
+            !expanded
+              ? 'bg-gradient-to-t from-[var(--msg-code-block-bg)] via-[var(--msg-code-block-bg)]/90 to-transparent pt-7'
+              : 'pt-1.5',
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={expanded}
+            className={cn(
+              'pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--msg-code-block-border)]',
+              'bg-[var(--msg-code-block-bg)] px-3 py-1 text-12 font-medium text-[var(--msg-tool-text)]',
+              'transition-[color,background-color] duration-[var(--motion-fast)]',
+              'hover:bg-[var(--cmd-palette-item-hover)] hover:text-[var(--msg-assistant-text)]',
+            )}
+          >
+            {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            <span>{expanded ? t('chat.markdownRenderer.collapseCode') : t('chat.markdownRenderer.expandCode')}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
