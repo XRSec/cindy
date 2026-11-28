@@ -83,6 +83,25 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache native modules and Electron binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/desktop/node_modules/.cache/cindy-native
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: desktop-native-darwin-${{ matrix.arch }}-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/forge-native-cache.ts') }}
+          restore-keys: |
+            desktop-native-darwin-${{ matrix.arch }}-
+
+      - name: Cache Vite build targets
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/node_modules/.cache/cindy-vite
+          key: desktop-vite-darwin-${{ matrix.arch }}-${{ inputs.region || 'cn' }}-${{ github.sha }}
+          restore-keys: |
+            desktop-vite-darwin-${{ matrix.arch }}-${{ inputs.region || 'cn' }}-
+
       - name: Import Apple Developer ID certificate
         env:
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
@@ -202,6 +221,25 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Cache native modules and Electron binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/desktop/node_modules/.cache/cindy-native
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: desktop-native-win32-x64-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/forge-native-cache.ts') }}
+          restore-keys: |
+            desktop-native-win32-x64-
+
+      - name: Cache Vite build targets
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/node_modules/.cache/cindy-vite
+          key: desktop-vite-win32-x64-${{ inputs.region || 'cn' }}-${{ github.sha }}
+          restore-keys: |
+            desktop-vite-win32-x64-${{ inputs.region || 'cn' }}-
 
       - name: Configure Windows code signing
         shell: pwsh

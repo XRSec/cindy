@@ -2937,6 +2937,10 @@ if (isWin) {
   makers.unshift(
     new MakerNSIS({
       getAppBuilderConfig: async () => ({
+        // 禁用 app-builder-lib 的自动发布探测：CI 中存在 GITHUB_TOKEN 且 MakerNSIS
+        // 传入的是无 .git 的临时打包目录，未显式设为 null 会触发 PublishManager
+        // 解析 repositoryInfo 失败。
+        publish: null,
         directories: {
           buildResources: path.join(__dirname, 'resources'),
         },
