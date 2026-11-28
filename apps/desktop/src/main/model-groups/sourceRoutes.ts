@@ -40,7 +40,7 @@ import {
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 
-const GROUP_KIND: Partial<Record<AgentKind, ModelGroupAgentKind>> = { 'claude-code': 'cc', codex: 'codex', pi: 'pi' };
+const GROUP_KIND: Partial<Record<AgentKind, ModelGroupAgentKind>> = { 'claude-code': 'cc', codex: 'codex', pi: 'pi', antigravity: 'antigravity' };
 
 /** 这些不是「一家」：Cindy AI 是转接多家模型的按量付费入口，不和任何一家自动合在一起(用户可以自己建路由把它加进去)。 */
 const NOT_A_FAMILY = new Set(['xd', 'cindy']);

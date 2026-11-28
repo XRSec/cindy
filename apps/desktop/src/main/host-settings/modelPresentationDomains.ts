@@ -22,12 +22,12 @@ export const isModelPresentationDomain = (domain: string): domain is ModelPresen
 
 type Values = Record<string, SettingsEditableValue>;
 type State = HostSettingState<Values>;
-type Harness = 'claude-code' | 'codex' | 'pi';
-type Engine = 'cc' | 'codex' | 'pi';
+type Harness = 'claude-code' | 'codex' | 'pi' | 'antigravity';
+type Engine = 'cc' | 'codex' | 'pi' | 'antigravity';
 type Entry = { harness: Harness; providerId: string; modelId: string; enabled?: boolean; effort?: string | null; fast?: boolean };
 const revisionKey = randomBytes(32);
 const isCloudEngine = (agent: RemoteModelFavorite['agent']): agent is Engine =>
-  agent === 'cc' || agent === 'codex' || agent === 'pi';
+  agent === 'cc' || agent === 'codex' || agent === 'pi' || agent === 'antigravity';
 const harnessOf = (agent: Engine): Harness => agent === 'cc' ? 'claude-code' : agent;
 const engineOf = (harness: Harness): Engine => harness === 'claude-code' ? 'cc' : harness;
 const visibilityKey = (harness: string, providerId: string, modelId: string) => `${harness}:${providerId}:${modelId}`;
@@ -37,7 +37,7 @@ function parseTarget(key: string, withHarness: boolean) {
   const parts = key.split(':');
   const harness = withHarness ? parts.shift() : undefined;
   const providerId = parts.shift(), modelId = parts.join(':');
-  if (!providerId || !modelId || withHarness && !['claude-code', 'codex', 'pi'].includes(harness!)) return null;
+  if (!providerId || !modelId || withHarness && !['claude-code', 'codex', 'pi', 'antigravity'].includes(harness!)) return null;
   return { ...(withHarness ? { harness: harness as Harness } : {}), providerId, modelId };
 }
 const favoriteEntry = (item: RemoteModelFavorite & { agent: Engine }) => ({ harness: harnessOf(item.agent), providerId: item.providerId,

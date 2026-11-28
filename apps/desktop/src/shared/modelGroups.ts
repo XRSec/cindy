@@ -476,7 +476,7 @@ function text(value: unknown, max: number): string {
 }
 
 function agentKind(value: unknown): ModelGroupAgentKind | null {
-  return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp' ? value : null;
+  return value === 'cc' || value === 'codex' || value === 'pi' || value === 'antigravity' || value === 'acp' ? value : null;
 }
 
 function candidate(raw: unknown): ModelGroupCandidate | null {

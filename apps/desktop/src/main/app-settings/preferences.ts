@@ -10,7 +10,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 const replySchema = z.strictObject({ requestId: z.string().uuid(), ok: z.boolean(), code: z.literal('CONFLICT').optional(),
   state: appPreferenceSchema.required().optional(), themeFamilies: z.array(z.string().max(256)).max(256).optional(),
   modelVisibility: z.strictObject({ visible: z.boolean(), customized: z.boolean() }).optional(),
-  modelEngines: z.record(z.string().max(4096), z.enum(['cc', 'codex', 'pi'])).optional(),
+  modelEngines: z.record(z.string().max(4096), z.enum(['cc', 'codex', 'pi', 'antigravity'])).optional(),
   userPrompt: z.string().max(8000).optional(),
   modelEfforts: z.record(z.string().max(4096), z.record(z.string().max(4096), z.string().max(64))).optional() });
 const pending = new Map<string, { senderId: number; settle: (value: unknown) => void }>();

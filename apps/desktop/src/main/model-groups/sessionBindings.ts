@@ -284,7 +284,7 @@ export interface PendingModelGroupTarget extends ModelGroupSessionTarget {
 function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
   if (!target || !target.providerId || !target.model) return false;
   const kind = target.agentKind === 'claude-code' ? 'cc' : target.agentKind;
-  if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') return false;
+  if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'antigravity' && kind !== 'acp') return false;
   return modelGroupCandidateKey({
     agentKind: kind as ModelGroupAgentKind,
     providerId: target.providerId,

@@ -149,7 +149,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const agentDeviceId = route.agentDeviceId === undefined || route.agentDeviceId === null
         ? undefined
         : modelGroupAgentDeviceId(route.agentDeviceId);
-      if (!selection || (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp')
+      if (!selection || (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'antigravity' && agentKind !== 'acp')
         || typeof providerId !== 'string' || !providerId || providerId.length > MODEL_GROUP_LIMITS.field
         || (agentKind === 'acp' && !pluginEngineKeyFromProviderId(providerId))
         || typeof model !== 'string' || !model || model.length > MODEL_GROUP_LIMITS.field

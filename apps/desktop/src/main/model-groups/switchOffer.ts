@@ -46,7 +46,7 @@ export interface ModelGroupSwitchOfferDeps {
 }
 
 function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
-  return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp';
+  return value === 'cc' || value === 'codex' || value === 'pi' || value === 'antigravity' || value === 'acp';
 }
 
 /**

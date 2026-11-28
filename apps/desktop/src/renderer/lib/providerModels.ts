@@ -296,7 +296,7 @@ export function selectVisibleModels(params: {
   if (agentKind === 'antigravity') return antigravity;
   const merged = [...cc];
   const seen = new Set(merged.map((m) => m.id));
-  for (const list of [codex, pi]) {
+  for (const list of [codex, pi, antigravity]) {
     for (const m of list) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
@@ -317,13 +317,15 @@ export function resolveVisibleModelAgentKind(params: {
   ccModels: ModelDescriptor[];
   codexModels: ModelDescriptor[];
   piModels?: ModelDescriptor[];
+  antigravityModels?: ModelDescriptor[];
   providers: ProviderView[];
 }): AgentKind | null {
-  const { modelId, agentKind, ccModels, codexModels, piModels = [], providers } = params;
+  const { modelId, agentKind, ccModels, codexModels, piModels = [], antigravityModels = [], providers } = params;
   if (agentKind) return agentKind;
   if (ccModels.some((model) => model.id === modelId)) return 'claude-code';
   if (codexModels.some((model) => model.id === modelId)) return 'codex';
   if (piModels.some((model) => model.id === modelId)) return 'pi';
+  if (antigravityModels.some((model) => model.id === modelId)) return 'antigravity';
   if (providers.some((provider) => providerOffersModel(provider, modelId, 'claude-code'))) {
     return 'claude-code';
   }
@@ -332,6 +334,9 @@ export function resolveVisibleModelAgentKind(params: {
   }
   if (providers.some((provider) => providerOffersModel(provider, modelId, 'pi'))) {
     return 'pi';
+  }
+  if (providers.some((provider) => providerOffersModel(provider, modelId, 'antigravity'))) {
+    return 'antigravity';
   }
   return null;
 }

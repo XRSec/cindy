@@ -1350,7 +1350,7 @@ export function fallbackUnavailableVendor(
   if (currentDraft.defaultTupleSelectionCustomized && !options?.differentCatalog) return false;
   const currentVendor = currentDraft.vendor;
   if (availableVendors.has(currentVendor)) return false;
-  const fallback = (['cc', 'codex', 'pi'] as const).find((vendor) =>
+  const fallback = (['cc', 'codex', 'pi', 'antigravity'] as const).find((vendor) =>
     availableVendors.has(vendor),
   );
   if (!fallback) return false;
