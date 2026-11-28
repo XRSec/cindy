@@ -23,6 +23,15 @@ on:
         options:
           - cn
           - global
+      platform:
+        description: 'Target platform to build (all, windows, or macos)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
       allow_unsigned:
         description: 'Allow unsigned / ad-hoc fallback when signing secrets are absent'
         required: false
@@ -47,6 +56,7 @@ concurrency:
 jobs:
   macos:
     name: macOS (${{ matrix.arch }})
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos' || inputs.platform == '' }}
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
@@ -194,6 +204,7 @@ jobs:
 
   windows:
     name: Windows (x64)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows' || inputs.platform == '' }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
