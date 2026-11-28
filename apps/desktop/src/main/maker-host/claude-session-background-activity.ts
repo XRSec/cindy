@@ -360,8 +360,13 @@ export function observePluginEngineEvent(sessionId: string, event: AgentEvent): 
       ? nativeToolName === 'schedule'
       : data.toolName === 'Run schedule' || data.toolName === 'schedule';
     if (antigravity && waitsForWake) return;
-    // 同一调用可能先报开始、后补全输入，此时重新判定它是否属于待完成工作。
-    if (isPluginServiceCommand(data) || isLongRunningPluginEngineTool(data.input)) {
+    // 只记会自己结束的真实工具调用:
+    //  1. 展示用快照(`runtimeActivity: 'snapshot'`,如 ACP `plan` / `plan_update` 合成的
+    //     `update_plan`)永远没有配对的 `tool_result`,与 maker-core 的 observeTurnControl /
+    //     observeToolLoop 同口径,不计入未完成调用;
+    //  2. 常驻服务的未完成调用不代表 Agent 还在干活(见 isLongRunningPluginEngineTool),
+    //     否则 `pnpm dev` 一停下来就点亮 31 分钟。
+    if (data.runtimeActivity === 'snapshot' || isPluginServiceCommand(data) || isLongRunningPluginEngineTool(data.input)) {
       if (st?.engineOpenTools.delete(data.toolUseId)) {
         refreshEngineOpenToolDeadlines(st, Date.now());
       }
