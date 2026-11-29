@@ -244,6 +244,29 @@ function workflowAgentCounts(
   return total > 0 ? { done, total } : null;
 }
 
+function workflowActivityLine(update: AgentTaskUpdate | undefined): string | undefined {
+  const entries = update?.workflowProgress;
+  if (!entries || entries.length === 0) return undefined;
+  let active: (typeof entries)[number] | undefined;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry.type !== 'workflow_agent') continue;
+    if (!active) active = entry;
+    if (workflowAgentVisualState(entry.state) === 'running') {
+      active = entry;
+      break;
+    }
+  }
+  if (!active || active.type !== 'workflow_agent') return undefined;
+  const toolPart = active.lastToolName
+    ? active.lastToolSummary
+      ? `${active.lastToolName} · ${active.lastToolSummary}`
+      : active.lastToolName
+    : undefined;
+  const parts = [active.phaseTitle, active.label, toolPart].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
 function resolveStoppableTaskId(item: SessionTaskItem): string | undefined {
   return item.update?.taskId ?? item.taskId;
 }
@@ -624,6 +647,9 @@ function TaskRow({
       }
       return preview ?? item.lastToolName;
     }
+    if (item.kind === 'workflow' && running) {
+      return workflowActivityLine(item.update);
+    }
     return undefined;
   }, [
     detectedPort,
@@ -632,7 +658,7 @@ function TaskRow({
     item.kind,
     item.lastToolName,
     item.summary,
-    item.update?.summary,
+    item.update,
     resolvedTitle,
     running,
   ]);

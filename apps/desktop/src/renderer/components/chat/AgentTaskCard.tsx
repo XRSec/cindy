@@ -620,21 +620,29 @@ export function AgentTaskCard({
       let total = 0;
       let done = 0;
       let phase: string | undefined;
+      let activeAgentLine: string | undefined;
       for (const entry of entries) {
         if (entry.type !== 'workflow_agent') continue;
         total += 1;
         const visual = workflowAgentVisualState(entry.state);
         if (visual === 'done' || visual === 'failed') {
           done += 1;
-        } else if (visual === 'running' && entry.phaseTitle) {
-          phase = entry.phaseTitle;
+        } else if (visual === 'running') {
+          if (entry.phaseTitle) phase = entry.phaseTitle;
+          const toolPart = entry.lastToolName
+            ? entry.lastToolSummary
+              ? `${entry.lastToolName} · ${entry.lastToolSummary}`
+              : entry.lastToolName
+            : undefined;
+          const line = [entry.label, toolPart].filter(Boolean).join(' · ');
+          if (line) activeAgentLine = line;
         }
       }
-      return total > 0 ? { phase, done, total } : null;
+      return total > 0 ? { phase, done, total, activeAgentLine } : null;
     }
     if (agWorkflowAgents.length > 0) {
       const done = agWorkflowAgents.filter((a) => a.status !== 'running').length;
-      return { phase: undefined, done, total: agWorkflowAgents.length };
+      return { phase: undefined, done, total: agWorkflowAgents.length, activeAgentLine: undefined };
     }
     return null;
   }, [agWorkflowAgents, isWorkflow, update?.workflowProgress]);
@@ -849,7 +857,15 @@ export function AgentTaskCard({
                       })}
                 </span>
               )}
-              {workflowAgentCells.length > 0 && (
+              {workflowSummary?.activeAgentLine && (
+                <span
+                  data-workflow-active-agent="true"
+                  className="mt-0.5 block truncate text-12 leading-[1.33] text-[var(--text-secondary)]"
+                >
+                  {workflowSummary.activeAgentLine}
+                </span>
+              )}
+              {workflowAgentCells.length > 1 && (
                 <span className="mt-1 block">
                   <WorkflowAgentStrip cells={workflowAgentCells} maxVisible={40} />
                 </span>

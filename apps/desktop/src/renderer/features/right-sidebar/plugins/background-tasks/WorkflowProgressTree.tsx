@@ -11,10 +11,12 @@
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronRight,
   CircleDashed,
   CircleStop,
   LoaderCircle,
 } from 'lucide-react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { formatDuration } from '@/components/chat/ThinkingCard';
@@ -108,8 +110,8 @@ export function WorkflowProgressTree({ model }: WorkflowProgressTreeProps) {
       <div className="text-12 leading-4 text-[var(--text-secondary)]">
         {metaParts.join(' · ')}
       </div>
-      {/* 逐 agent 状态方块条:详情页不截断,大编队一眼总览。 */}
-      {stripCells.length > 0 && <WorkflowAgentStrip cells={stripCells} />}
+      {/* 逐 agent 状态方块条:仅在多于 1 个 agent 时展示全局缩略,避免单 agent 时孤立色块。 */}
+      {stripCells.length > 1 && <WorkflowAgentStrip cells={stripCells} />}
       {model.logs.length > 0 && (
         <div className="space-y-0.5">
           {model.logs.map((line, index) => (
@@ -139,14 +141,14 @@ export function WorkflowProgressTree({ model }: WorkflowProgressTreeProps) {
 
 function AgentRow({ row }: { row: WorkflowTreeAgentRow }) {
   const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
   const Icon = agentStateIcon(row.state);
   const spinning = isSpinning(row.state);
   const modelLabel = formatModelShortLabel(row.model);
   const stateLabel = t(`chat.workflowTree.state.${row.state}`, { defaultValue: row.state });
   const isErrorState = row.state === 'failed' || row.state === 'error';
   const isDoneState = row.state === 'done' || row.state === 'completed';
-  // 行尾动态文本:error/failed → error(缺失用 i18n 兜底);done → resultPreview;
-  // 进行中(running/start/progress/未知)→ lastToolName · lastToolSummary。
+  // 详情文本放在第二行完整折行展示,避免被长模型名挤成半截;点击行可展开全文。
   const trailing = isErrorState
     ? (row.error ?? t('chat.workflowTree.endedEarly'))
     : isDoneState
@@ -157,7 +159,7 @@ function AgentRow({ row }: { row: WorkflowTreeAgentRow }) {
           : row.lastToolName
         : undefined;
 
-  return (
+  const header = (
     <div className="flex min-w-0 items-center gap-2">
       <Spinner
         icon={Icon}
@@ -169,11 +171,11 @@ function AgentRow({ row }: { row: WorkflowTreeAgentRow }) {
           isErrorState && 'text-[var(--error-fg)]',
         )}
       />
-      <span className="min-w-0 truncate text-13 leading-5 text-[var(--text-primary)]">
+      <span className="min-w-0 flex-1 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">
         {row.label}
       </span>
       {modelLabel && (
-        <Badge>
+        <Badge className="max-w-[140px] truncate">
           {modelLabel}
         </Badge>
       )}
@@ -182,21 +184,51 @@ function AgentRow({ row }: { row: WorkflowTreeAgentRow }) {
           {t('chat.workflowTree.attempt', { count: row.attempt })}
         </span>
       )}
-      {trailing && (
-        <span
-          className={cn(
-            'min-w-0 flex-1 truncate text-12 leading-4',
-            isErrorState ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]',
-          )}
-        >
-          {trailing}
-        </span>
-      )}
       {isDoneState && typeof row.durationMs === 'number' && (
         <span className="shrink-0 text-11 leading-4 text-[var(--text-tertiary)]">
           {formatDuration(row.durationMs, t)}
         </span>
       )}
+      {trailing && (
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className={cn(
+            'shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
+            expanded && 'rotate-90',
+          )}
+        />
+      )}
     </div>
+  );
+
+  if (!trailing) {
+    return (
+      <div data-workflow-agent-row={row.key} className="px-1.5 py-1">
+        {header}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-workflow-agent-row={row.key}
+      aria-expanded={expanded}
+      onClick={() => setExpanded((prev) => !prev)}
+      className="w-full rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+    >
+      {header}
+      <div
+        data-workflow-agent-detail={row.key}
+        className={cn(
+          'mt-0.5 pl-[21px] text-12 leading-[1.33]',
+          expanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2 break-words',
+          isErrorState ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]',
+        )}
+      >
+        {trailing}
+      </div>
+    </button>
   );
 }
