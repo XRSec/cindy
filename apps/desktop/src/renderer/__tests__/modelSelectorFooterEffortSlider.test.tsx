@@ -107,7 +107,7 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
   useRemoteClaudeSubscriptionUsage: () => null,
 }));
 
-import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
+import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { __resetForTest as resetEnginePrefs } from '@/state/modelEnginePrefs';
 import { __resetForTest as resetFavorites } from '@/state/modelFavorites';
 
@@ -310,5 +310,49 @@ describe('ModelSelector footer compact EffortSlider', () => {
       pointer(document, 'pointerup', 100);
     });
     expect(onEffortChange).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit: active Ultracode renders an icon-only indicator in ModelSelector trigger without text label.
+  // Coverage gap: trigger badge previously rendered full "Ultracode" text pill instead of compact icon.
+  // Minimal failing input: ModelSelector with ultracode=true vs false on claude-code; tier: unit(jsdom).
+  it('renders icon-only Ultracode indicator in ModelSelector trigger when active on claude-code', () => {
+    render(
+      <ModelSelector
+        modelId="claude-sonnet-4-6"
+        effort="medium"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        currentProviderId="anthropic"
+        onProviderChange={vi.fn()}
+        vendorKey="cc"
+        onNavigateToProviders={vi.fn()}
+        ultracode={true}
+        onUltracodeChange={vi.fn()}
+        remoteAgent={{ devices: [], selectedDeviceId: null }}
+      />,
+    );
+    const badge = document.querySelector('[data-trigger-ultracode-badge]');
+    expect(badge).toBeTruthy();
+    expect(badge?.textContent).toBe('');
+    expect(badge?.getAttribute('aria-label')).toBe('Ultracode');
+    expect(badge?.querySelector('svg')).toBeTruthy();
+
+    cleanup();
+    render(
+      <ModelSelector
+        modelId="claude-sonnet-4-6"
+        effort="medium"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        currentProviderId="anthropic"
+        onProviderChange={vi.fn()}
+        vendorKey="cc"
+        onNavigateToProviders={vi.fn()}
+        ultracode={false}
+        onUltracodeChange={vi.fn()}
+        remoteAgent={{ devices: [], selectedDeviceId: null }}
+      />,
+    );
+    expect(document.querySelector('[data-trigger-ultracode-badge]')).toBeNull();
   });
 });

@@ -5677,7 +5677,7 @@ export function ModelSelector({
     showTriggerTail && !isFieldTrigger && !isSettingsTrigger,
     composerRef,
     pillLabelRef,
-    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${engineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}`,
+    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${engineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerUltracodeOn ? '1' : '0'}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}`,
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
   const engineMarkNode = engineMarkOption ? (
@@ -6150,10 +6150,19 @@ export function ModelSelector({
           {triggerUltracodeOn && showTriggerTailContent && (
             <span
               data-trigger-ultracode-badge
-              className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--surface-hover)] px-1.5 py-0.5 text-10 font-medium text-[var(--text-primary)]"
+              title={t('newChat.modelSelector.ultracode.onTip')}
+              aria-label="Ultracode"
+              className="ml-0.5 inline-flex shrink-0 items-center"
             >
-              <Layers size={10} className="shrink-0" />
-              <span>Ultracode</span>
+              <Layers
+                size={isCreateAgentVariant ? 11 : dense ? 12 : 13}
+                className={cn(
+                  'shrink-0',
+                  isCreateAgentVariant
+                    ? 'text-[var(--create-agent-control-icon)]'
+                    : 'text-[var(--composer-pill-icon)]',
+                )}
+              />
             </span>
           )}
           {currentModel && remoteModelLoading && (
