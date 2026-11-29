@@ -108,6 +108,7 @@ function usageAgentKind(value: string): UsageHistoryModel['agentKind'] {
 }
 
 export interface UsageHistoryModel {
+  acpMissingPrice?: boolean;
   agentKind: 'claude-code' | 'codex' | 'pi' | 'antigravity' | 'acp' | 'media' | 'auxiliary';
   model: string;
   /** SDK 实报美元 (Claude); Codex 恒 0。 */
@@ -122,6 +123,8 @@ export interface UsageHistoryModel {
 
 /** 每日 × 模型的一行明细 — 右栏堆叠柱状图的分段数据。 */
 export interface UsageHistoryModelDay {
+  acpHasEstimate?: boolean;
+  acpMissingPrice?: boolean;
   requestCount?: number;
   source?: string;
   providerId?: string;
@@ -235,11 +238,15 @@ function canonicalUsageRowModel(agentKind: string, model: string): string {
   return agentKind === 'antigravity' ? antigravitySubscriptionUsageModelKey(model) : model;
 }
 
+type PricedModelUsageRow = DailyModelUsageRow & { acpHasEstimate?: boolean };
+
 function mergeDailyModelRowInto(
-  target: DailyModelUsageRow,
-  source: DailyModelUsageRow,
+  target: PricedModelUsageRow,
+  source: PricedModelUsageRow,
   currency: MoneyCurrency,
 ): void {
+  if (source.acpMissingPrice) target.acpMissingPrice = true;
+  if (source.acpHasEstimate) target.acpHasEstimate = true;
   target.money =
     addCompatibleRegionalMoney([target.money, source.money], currency) ?? target.money;
   if (source.requestCount !== undefined) {
@@ -690,7 +697,7 @@ export async function readUsageHistoryWith(
       const quote = getSubscriptionValuePriceFor(usageAgentKind(row.agentKind), displayModelName(row.model), pricing, row.day, priceOverrides);
       money = computePriceQuoteTurnMoney(row, quote) ?? money;
     }
-    if (money.amount > 0) available.add(money.currency);
+    if (money.amount > 0 || (row.agentKind === 'acp' && money.kind === 'value-estimate')) available.add(money.currency);
     return { ...row, money };
   });
   const currencies = [...available].sort();
@@ -731,10 +738,16 @@ export async function readUsageHistoryWith(
     allDays.map((row) => [row.day, row.money.amount]),
   );
 
-  const allModelRows: DailyModelUsageRow[] = [];
-  const antigravityRowByKey = new Map<string, DailyModelUsageRow>();
+  const allModelRows: PricedModelUsageRow[] = [];
+  const antigravityRowByKey = new Map<string, PricedModelUsageRow>();
   for (const priced of pricedModels) {
-    const row: DailyModelUsageRow = { ...priced, money: keepCompatibleMoney(priced.money) };
+    const money = keepCompatibleMoney(priced.money);
+    const row: PricedModelUsageRow = {
+      ...priced,
+      money,
+      acpHasEstimate: priced.agentKind === 'acp' && money.kind === 'value-estimate' && money.currency === ledgerCurrency,
+      acpMissingPrice: priced.agentKind === 'acp' && (priced.acpMissingPrice === true || money.kind !== 'value-estimate' || money.currency !== ledgerCurrency),
+    };
     if (row.agentKind !== 'antigravity') {
       allModelRows.push(row);
       continue;
@@ -743,7 +756,7 @@ export async function readUsageHistoryWith(
     const key = [row.day, canonicalModel, row.money.currency, row.money.kind, row.source ?? '', row.providerId ?? ''].join('\u0000');
     const existing = antigravityRowByKey.get(key);
     if (!existing) {
-      const merged: DailyModelUsageRow = { ...row, model: canonicalModel };
+      const merged: PricedModelUsageRow = { ...row, model: canonicalModel };
       antigravityRowByKey.set(key, merged);
       allModelRows.push(merged);
       continue;
@@ -836,9 +849,10 @@ export async function readUsageHistoryWith(
     agg.outputTokens += row.outputTokens;
     agg.cacheReadTokens += row.cacheReadTokens;
     agg.cacheCreateTokens += row.cacheCreateTokens;
-    if (isSubscriptionRow(row)) {
+    if (row.acpMissingPrice) agg.acpMissingPrice = true;
+    if (row.acpHasEstimate || (agentKind !== 'acp' && isSubscriptionRow(row))) {
       const estimate = row.money.kind === 'value-estimate' ? row.money : null;
-      if (estimate?.amount) {
+      if (estimate && (estimate.amount || row.acpHasEstimate)) {
         const estimates = subscriptionEstimatesByKey.get(key) ?? [];
         estimates.push(estimate);
         subscriptionEstimatesByKey.set(key, estimates);
@@ -861,10 +875,11 @@ export async function readUsageHistoryWith(
     const agentKind = usageAgentKind(row.agentKind);
     const model = agentKind === 'acp' ? row.model : displayModelName(row.model);
     const apiMoney = row.money.kind === 'actual-cost' ? row.money : zeroActual();
-    const subscriptionEstimateMoney = isSubscriptionRow(row) && row.money.kind === 'value-estimate'
+    const subscriptionEstimateMoney = (row.acpHasEstimate || (agentKind !== 'acp' && isSubscriptionRow(row))) && row.money.kind === 'value-estimate'
       ? row.money : zeroEstimate();
     const money = apiMoney.amount > 0 ? apiMoney : subscriptionEstimateMoney;
     return {
+      ...(agentKind === 'acp' ? { acpHasEstimate: row.acpHasEstimate, acpMissingPrice: Boolean(row.acpMissingPrice) } : {}),
       day: row.day,
       agentKind,
       requestCount: row.requestCount,

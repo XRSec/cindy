@@ -83,7 +83,7 @@ import {
   savedPluginTaskRemoteRoute,
 } from './pluginTaskModelRoute.js';
 import { readPluginImProjectCatalog, currentPluginImProjectWorkspaces } from '../hook-control/ipc.js';
-import { resolveSharedImProjectConfig, sharedImProjectFingerprint } from '../hook-control/session-runner.js';
+import { resolveSharedImProjectConfig, sharedImProjectFingerprint } from '../hook-control/session-runner.desktop.js';
 import { getSharedProjectPref } from '../hook-control/sharedProjectPrefs.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 import { pluginTaskMatchesImProject } from './pluginTaskService.js';
@@ -1201,9 +1201,10 @@ import { captureHostPersonalization } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import {
-  getOrcaWorkspaceInfoReadOnly,
   getOrcaWorkerDiagnosticStatusReadOnly,
+  getOrcaWorkspaceInfoReadOnly,
   readOrcaWorkerOutputReadOnly,
+  withRemoteWorkerDiagnostics,
 } from './orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
 import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
@@ -1229,7 +1230,7 @@ import {
   installInteractionLifecycleObserver,
   noteInteractionRouteSteer,
 } from './interactionRouter.js';
-import { createSharedPermission, type SharedPermission } from './sharedPermission';
+import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from './sharedPermission';
 import { registerMakerMessageDeleteHandler } from './messageDeleteHandler.js';
 import {
   cleanupOrphanedTempAttachments,
@@ -1568,13 +1569,14 @@ import {
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
-import { registerModelGroupPendingSelection } from '../model-groups/ipc.js';
+import { registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
 import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
   bindModelGroupSession,
   isModelGroupSessionDetachedForDispatch,
+  markModelGroupSessionTaskEffort,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
@@ -4198,15 +4200,8 @@ function bindSharedPermission(requestId: string, entry: PendingInteractionEntry,
     shared.settle(decision);
     originalResolve(shared.decision ?? decision);
   };
-  shared.decide = (decision) => {
-    if (decision.kind !== 'permission' || shared.decision || entry.deferredDecision
-      || pendingInteractionResolvers.get(requestId) !== entry) return false;
-    if (agentInputCoordinatorHolder?.isExecutionPaused(entry.sessionId)) {
-      entry.deferredDecision = decision;
-      return true;
-    }
-    return shared.settle(decision);
-  };
+  guardSharedPermissionAnswer(shared, entry, () => pendingInteractionResolvers.get(requestId) === entry,
+    () => agentInputCoordinatorHolder?.isExecutionPaused(entry.sessionId) === true);
   void shared.result.then((decision) => {
     if (pendingInteractionResolvers.get(requestId) === entry) {
       resolvePendingInteraction(requestId, decision, true);
@@ -9238,23 +9233,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   function createOrcaDiagnosticsDeps() {
-    const remoteRuntime = orcaRemoteWorkersForHost?.runtime;
-    return {
+    return withRemoteWorkerDiagnostics({
       getWorkerWorktree: getWorkerOwnedWorktree,
       readActiveTeam: readActiveOrcaTeamByLeadReadOnly,
       listWorkersByLead,
-      // 远端 Worker 的本机代理行从不运行；状态取运行设备的轮询投影。
-      getSessionStatus: (sessionId: string) =>
-        remoteRuntime?.isRemote(sessionId)
-          ? !remoteRuntime.isReachable(sessionId)
-            ? 'unreachable'
-            : remoteRuntime.isTurnRunning(sessionId) ? 'running' : 'idle'
-          : orcaSessionStatus(sessionId),
+      getSessionStatus: orcaSessionStatus,
       getWorkerFlowStatus: async (sessionId: string) => {
-        if (remoteRuntime?.isRemote(sessionId)) {
-          const running = remoteRuntime.isTurnRunning(sessionId);
-          return { isWorking: running, willQueue: running, queuedCount: 0, queuePaused: false };
-        }
         await inputCoordinator.ensureQueueRestored(sessionId);
         const inspection = inputCoordinator.getQueueInspection(sessionId);
         const live = getStableSessionForTurnBoundary(sessionId);
@@ -9266,15 +9250,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           queuePaused: inputCoordinator.isQueuePaused(sessionId),
         };
       },
-      readLatestAssistantMessage: (workerSessionId: string) =>
-        remoteRuntime?.isRemote(workerSessionId)
-          ? remoteRuntime.latestReply(workerSessionId)
-          : readLatestWorkerAssistantMessage(workerSessionId),
-      // 远端 Worker:错误行在运行设备上,本机没有可靠的低成本读取路径(需要新增 invoke,
-      // 超出本次范围),故按「无摘要」返回 null,不猜测、不用本机代理行冒充。
-      readLatestTurnError: async (workerSessionId: string) =>
-        remoteRuntime?.isRemote(workerSessionId) ? null : readLatestWorkerTurnError(workerSessionId),
-    };
+      readLatestAssistantMessage: readLatestWorkerAssistantMessage,
+      readLatestTurnError: readLatestWorkerTurnError,
+    }, orcaRemoteWorkersForHost?.runtime);
   }
 
   /**
@@ -17732,13 +17710,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   });
   orcaRemoteWorkersForHost = orcaRemoteWorkers;
-  setRemoteWorkerStatusProvider((proxySessionId, deviceId) => ({
-    deviceName: orcaRemoteWorkers.deviceName(deviceId),
-    reachable: orcaRemoteWorkers.runtime.isReachable(proxySessionId),
-    ...(orcaRemoteWorkers.runtime.workingDir(proxySessionId)
-      ? { workingDir: orcaRemoteWorkers.runtime.workingDir(proxySessionId)! }
-      : {}),
-  }));
+  setRemoteWorkerStatusProvider(orcaRemoteWorkers.workerStatusProjection);
 
   // Lead 管理自己发给 Worker 的排队消息、Worker 管理自己发给 Lead 的排队回报，共用这组队列能力。
   const orcaQueueHostDeps = {
@@ -18947,9 +18919,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const currentRoute: Pick<BotModelRoute, 'harness' | 'model' | 'providerId' | 'agentDeviceId'> = {
       harness: currentHarness, model: current.model, providerId: current.providerId, agentDeviceId: current.agentDeviceId,
     };
-    const { route, routeLocked } = selectBotFallbackRoute(
-      chain, currentRoute, control.visitedRoutes, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
+    // A route that failed this task a few minutes ago is tried last (model-groups.md §4.2).
+    const select = (visited: readonly string[]) => selectBotFallbackRoute(
+      chain, currentRoute, visited, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
     );
+    const fresh = control.coolingRoutes.length > 0 ? select([...control.visitedRoutes, ...control.coolingRoutes]) : null;
+    const { route, routeLocked } = fresh?.route ? fresh : select(control.visitedRoutes);
     return {
       isBot: true,
       routeLocked,
@@ -19184,6 +19159,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           fastMode: current.fastMode,
         },
       }));
+      if (recovery.manualOffer && (!offer
+        || modelGroupCandidateKey(offer) !== modelGroupCandidateKey(recovery.manualOffer)
+        || offer.selection.type !== recovery.manualOffer.selection.type
+        || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
       if (!offer) return { candidate: null };
       // The account is bound only when this candidate's switch commits; a skipped candidate leaves it alone.
       const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
@@ -19225,6 +19204,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     performSessionAgentSwitch,
     runtimeSelectionRequiresModelWindowConfirmation: (result) => runtimeSelectionRequiresModelWindowConfirmation(result),
     log,
+  });
+
+  // model-groups.md §6.1：用户点了横幅「换到 X 继续」。与自动接替同一条切换(立即换、跨位置交接、钉账号槽位)，
+  // 不登记「下一条消息再换」：任务停在启动前的错误上时，登记的换引擎/换位置意图与重试之间容易对不上，
+  // 重试又回到原来撞了上限的来源(2026-11-29 用户报告「点了没反应」)。
+  registerModelGroupSwitchOfferApplier(async (sessionId, expected, hint) => {
+    const latest = await readModelGroupRecoveryOffer(sessionId, undefined, hint).catch(() => null);
+    const sameOffer = (offer: typeof latest) => !!offer && offer.agentKind === expected.agentKind
+      && offer.providerId === expected.providerId && offer.model === expected.model
+      && (offer.agentDeviceId ?? null) === (expected.agentDeviceId ?? null)
+      && (offer.accountId ?? null) === (expected.accountId ?? null)
+      && offer.selection.type === expected.selection.type && offer.selection.id === expected.selection.id;
+    if (!sameOffer(latest)) return 'stale';
+    const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: true,
+      hasImages: false,
+      manual: true,
+      manualOffer: latest!,
+      ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+    }).catch((error: unknown) => {
+      log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+    if (fallback?.outcome !== 'switched') {
+      log.warn('model group switch offer not applied', { sessionId, outcome: fallback?.outcome ?? 'error' });
+      return 'failed';
+    }
+    return 'switched';
   });
 
   tryGoalModelGroupRecoveryHolder = async (sessionId, signals) => {
@@ -19707,19 +19715,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getWorkspaceInfo: async ({ leadSessionId }) => {
       try {
-        const info = await getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), leadSessionId);
-        if (!info.ok || !orcaRemoteWorkersForHost) return info;
-        // 运行设备目录只给 Lead 选 execution_device_id 用；探测失败不影响其余诊断。
-        const devices = await orcaRemoteWorkersForHost.listExecutionDevices().catch(() => []);
-        return {
-          ...info,
-          execution_devices: devices.map((d) => ({
-            device_id: d.deviceId,
-            name: d.name,
-            platform: d.platform,
-            supported: d.supported,
-          })),
-        };
+        return await getOrcaWorkspaceInfoReadOnly(
+          createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDevices,
+        );
       } catch (err) {
         return {
           ok: false,
@@ -24866,11 +24864,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     maker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
   });
 
-  ipcMain.handle(MAKER_INVOKE.SET_EFFORT, async (event, sessionId: unknown, effort: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.SET_EFFORT, async (event, sessionId: unknown, effort: unknown, options?: unknown) => {
     // 轮 24-I3 HIGH:会话变更型 IPC 统一 sender 校验(对齐 SET_PERMISSION_MODE)——
     // 任意 WebView/受污染页面不得修改活会话偏好。device-link 远程控制端已授权。
     if (!isDeviceLinkInvoke()) {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    }
+    // 输入框里用户自己调的深度(taskChoice)：托管中的任务之后换来源沿用它，不退回来源 / 路由的推理强度。
+    // 换模型、换路由时顺带写的深度不带这个标记。旧版控制端不传，行为不变。
+    if (typeof sessionId === 'string' && options && typeof options === 'object'
+      && (options as { taskChoice?: unknown }).taskChoice === true) {
+      markModelGroupSessionTaskEffort(sessionId);
     }
     return handleSetSessionEffort(sessionId, effort);
   });
