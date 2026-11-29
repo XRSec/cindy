@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | `makecindy/cindy` | `origin/main` | `de9736f4e0` | 已合入本地 `main`（合并提交 `4fe0ef9c3d`）；含 ACP 插件引擎切换清组绑定（`#13611`）、ACP 上下文窗口交接（`#13608`）、Orca 协同（`#13596`）等 |
 | `makecindy/cindy-antigravity-plugin` | `origin/main` | `b48546e42a` | 已归档（`#22`），插件源码已迁移至 `makecindy/cindy-official-plugins/cindy-antigravity-acp` |
-| `XRSec/cindy`（本机基线） | `xrsec/main` | `196d8d5be6` | 在合入 `de9736f4e0` 基础上补齐内置 `antigravity` 智能路由、思考流（`start/delta/final`）、`run_workflow` 子代理树、`/compact` 句首保护与 `manualCompact` 交接、错误/配额对齐（`antigravity-errors.ts`）、同名斜杠命令区分及 `release-desktop.yml` 发布工作流 |
+| `XRSec/cindy`（本机基线） | `xrsec/main` | `3a44c5e71e` | 在合入 `de9736f4e0` 基础上补齐内置 `antigravity` 智能路由、思考流（`start/delta/final`）、`run_workflow` 子代理树、`/compact` 句首保护与 `manualCompact` 交接、错误/配额对齐（`antigravity-errors.ts`）、`refresh_token` / `antigravity-oauth-token` 导入、同名斜杠命令区分、Claude Code 会话级 Ultracode 开关、长代码块折叠及 `release-desktop.yml` 发布工作流 |
 | `stablyai/orca` | `main` | `d7807797` | 含完整 `src/main/acp/acp-dialects/antigravity-*` 方言层；重点关注 PR `#51467`（引导用户自行安装 `agy` 并提示更新）与 `#51444`（可选 Antigravity 对话标题生成） |
 | `pingdotgg/t3code` | `main` | `76b2d92d` | `effect-acp` / `provider-acp` / `AntigravityProvider.ts`；PR `#44709` 支持按 Provider 定制 `clientCapabilities._meta` |
 | `earendil-works/pi` | `google-ai-plan` (`#12614`) | `628d2cc` | Draft PR `#12614`：`Google AI plan`（Desktop OAuth + PKCE + DPoP + Google Interactions API `peruserquota`） |
