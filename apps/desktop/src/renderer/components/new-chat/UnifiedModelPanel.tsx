@@ -490,6 +490,8 @@ export interface UnifiedModelPanelProps {
     onClose: () => void;
     /** 正在用的不是一行模型(草稿选中智能路由)时，调用方给的只调档位的那一种；插件引擎的档位优先。 */
     level?: UnifiedQuickConfigLevelTarget | null;
+    ultracode?: boolean;
+    onUltracodeChange?: (enabled: boolean) => void | boolean | Promise<void | boolean>;
   };
 }
 
@@ -2787,6 +2789,8 @@ function UnifiedModelPanelContent({
       onFastChange={(enabled) => {
         if (quickTarget) applyFast(quickTarget.anchor, quickTarget.target.entry, quickTarget.target.config, enabled);
       }}
+      ultracode={quickConfig.ultracode}
+      onUltracodeChange={quickConfig.onUltracodeChange}
     />
   ) : null;
   return (
