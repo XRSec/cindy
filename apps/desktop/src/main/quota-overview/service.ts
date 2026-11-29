@@ -50,6 +50,7 @@ import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getAntigravityAccounts, onAntigravityQuotaChanged } from '../maker-host/antigravity-host.js';
+import { onPluginEngineAccountsChanged, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
@@ -353,14 +354,17 @@ export class QuotaOverviewService {
     this.started = true;
     this.currentSettings = readMenubarSettings();
     this.usageOwnerId = getActiveAppSession().dataOwnerId;
+    const accountsChanged = () => {
+      this.accountsRevision += 1;
+      this.scheduleRebuild();
+    };
     this.disposers.push(
       observeUsageChanges(() => this.scheduleRebuild()),
       onAntigravityQuotaChanged(() => this.scheduleRebuild()),
-      onSubscriptionAccountsChanged(() => {
-        this.accountsRevision += 1;
-        this.scheduleRebuild();
-      }),
+      onSubscriptionAccountsChanged(accountsChanged),
+      onPluginEngineAccountsChanged(accountsChanged),
       onPluginEnginesChanged(() => {
+        this.accountsRevision += 1;
         this.pluginUsage.clear();
         this.scheduleRebuild();
       }),
@@ -543,6 +547,7 @@ export class QuotaOverviewService {
       now: Date.now,
       listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       listPluginEngines: () => listPluginEngineViews(),
+      readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
       readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
       readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),

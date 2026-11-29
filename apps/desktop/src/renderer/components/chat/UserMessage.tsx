@@ -1458,7 +1458,7 @@ export function UserMessage({
                 : 'max-w-[488px] items-end',
         )}
       >
-        {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
+        {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected && (
           <ErrorNotice
             message={t('newChat.modelSelector.preparation.usingPrevious', {
               actual: formatDispatchRoute(dispatchRoute),
@@ -1466,10 +1466,6 @@ export function UserMessage({
             })}
             details={dispatchRoute.switchError}
           />
-        ) : dispatchRoute && (
-          <span className="max-w-full break-words text-12 text-[var(--text-secondary)]" title={dispatchRoute.agentDeviceId ?? undefined}>
-            {formatDispatchRoute(dispatchRoute)}
-          </span>
         )}
         {sharedAuthorName && (
           <span

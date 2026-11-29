@@ -39,6 +39,11 @@ export const VITE_BUILD_TARGETS = [
     target: 'preload',
   },
   {
+    entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
+    config: 'vite.speaker-gate-worker.config.ts',
+    target: 'preload',
+  },
+  {
     entry: 'src/main/im/imessage/archiveWorker.ts',
     config: 'vite.node-worker.config.ts',
     target: 'preload',

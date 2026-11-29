@@ -1174,15 +1174,22 @@
     {
       "idx": 167,
       "version": "6",
-      "when": 1795803674732,
-      "tag": "0167_custom_mcp_stdio",
+      "when": 1795848838423,
+      "tag": "0167_token_usage_harness",
       "breakpoints": true
     },
     {
       "idx": 168,
       "version": "6",
-      "when": 1795803675561,
-      "tag": "0168_custom_mcp_bot_id",
+      "when": 1795848839000,
+      "tag": "0168_custom_mcp_stdio",
+      "breakpoints": true
+    },
+    {
+      "idx": 169,
+      "version": "6",
+      "when": 1795848840000,
+      "tag": "0169_custom_mcp_bot_id",
       "breakpoints": true
     }
   ]
