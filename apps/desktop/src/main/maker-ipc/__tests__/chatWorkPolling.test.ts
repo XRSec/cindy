@@ -209,3 +209,23 @@ it('drops stale account results and does not schedule more work after disposal',
   expect(f.accept).not.toHaveBeenCalled();
   expect(f.claim).toHaveBeenCalledOnce();
 });
+
+// Unit: reset() on WebSocket reconnect clears transient network failure backoff so claim/probe resume immediately.
+// Coverage gap: previously reset() cleared only misses/next, leaving actionAfter/probeAfter backed off up to 60s.
+// Minimal failing input: 4 consecutive probe failures followed by poller.reset(); tier: unit.
+it('clears transient probe and claim failure backoff on reset() after reconnect', async () => {
+  const f = fixture(1);
+  f.probe.mockRejectedValue(new Error('REQUEST_TIMEOUT'));
+  for (let i = 0; i < 4; i++) {
+    f.poller.tick();
+    await vi.advanceTimersByTimeAsync(20_000);
+  }
+  const probesBeforeReset = f.probe.mock.calls.length;
+  f.probe.mockResolvedValue([{ botId: 'actor-0', pending: true, enabled: true }]);
+  f.claim.mockResolvedValue({ actor: 'actor-0' });
+
+  f.poller.reset();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(f.probe.mock.calls.length).toBeGreaterThan(probesBeforeReset);
+  expect(f.accept).toHaveBeenCalledExactlyOnceWith({ actor: 'actor-0' });
+});

@@ -1544,6 +1544,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           // Receipts sent while disconnected are gone: lists and layered positions start over from the server.
           messageReaders.clear(); messageReadersEpoch++; othersRead.clear();
           triggerClaim(undefined, 'reconnect');
+          for (const run of running.values()) {
+            if (run.settlement && !run.settlement.keepLease) {
+              run.settlement.retryAt = 0;
+              void deliverSettlement(run);
+            }
+          }
           for (const cache of histories.values()) cache.reconnect();
           reconnectDelay = 500; connected = true;
           threads.reset();

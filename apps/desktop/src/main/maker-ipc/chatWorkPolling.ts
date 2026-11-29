@@ -182,6 +182,8 @@ export function createChatWorkPolling<E>(deps: {
     reset() {
       for (const value of states.values()) {
         value.revision++; value.misses = 0; value.available = false;
+        value.actionAfter = 0; value.actionFailures = 0;
+        value.probeAfter = 0; value.probeFailures = 0;
         value.next = deps.canProbe() ? 0 : Date.now() + 250;
       }
       if (deps.canProbe()) schedule();
