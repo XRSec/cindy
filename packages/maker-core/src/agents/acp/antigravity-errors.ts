@@ -7,11 +7,18 @@
  * chunks and executor errors map cleanly into Cindy's turn-error & quota UI.
  */
 
+import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+
 const MAX_NOTICE_LENGTH = 16_384;
 const MAX_RELATIVE_RESET_MS = 8 * 24 * 60 * 60 * 1000;
 
 const RETRY_NOTICE_RE = /^\s*\u26a0 Model produced invalid output\.\s*$/;
 const WARNING_CHUNK_RE = /^\r?\n?\u26a0 ([^\r\n]+)\r?\n?$/;
+const VERIFICATION_REQUIRED_RE = /^(?:\u26a0\ufe0f?\s+)?Verification Required$/i;
+const AUTH_TEXT_RE =
+  /\bauthentication required\b|\bnot logged into antigravity\b|\bUNAUTHENTICATED\b|\bsign[- ]?in required\b/i;
+const OVERLOADED_TEXT_RE =
+  /\bMODEL_CAPACITY_EXHAUSTED\b|\bPREFILL_QUEUE_OVERLOADED\b|\bCAPACITY_EXHAUSTED\b|\b(?:model|server|service)\s+overloaded\b|\brate[- ]?limit(?:ed| exceeded)?\b/i;
 const QUOTA_OR_CAPACITY_LEAD_RE =
   /^\u26a0 (?:Individual quota reached|You have exhausted your (?:quota|capacity) on this model|UNAUTHENTICATED \(code 401\)|agent executor error:)/i;
 const QUOTA_TEXT_RE =
@@ -42,13 +49,25 @@ export function isAntigravityRetryNotice(text: string): boolean {
   return text.length <= 256 && RETRY_NOTICE_RE.test(text);
 }
 
+/** True when `agy` emits a standalone Google account verification warning line. */
+export function isAntigravityVerificationWarning(text: string): boolean {
+  if (!text || text.length > 512) return false;
+  return VERIFICATION_REQUIRED_RE.test(text.trim());
+}
+
 /** True when a chunk is a standalone `agy` failure/quota/auth warning line. */
 export function isAntigravityWarningChunk(text: string): boolean {
   if (text.length > 4_096) return false;
   const match = WARNING_CHUNK_RE.exec(text);
   if (!match) return false;
   const line = `\u26a0 ${match[1]!.trim()}`;
-  return QUOTA_OR_CAPACITY_LEAD_RE.test(line) || QUOTA_TEXT_RE.test(line);
+  return (
+    VERIFICATION_REQUIRED_RE.test(line)
+    || QUOTA_OR_CAPACITY_LEAD_RE.test(line)
+    || QUOTA_TEXT_RE.test(line)
+    || OVERLOADED_TEXT_RE.test(line)
+    || AUTH_TEXT_RE.test(line)
+  );
 }
 
 /** Parse a relative reset wait or future ISO timestamp from an `agy` notice. */
@@ -114,6 +133,43 @@ export function formatAntigravityErrorMessage(rawMessage: string, now = Date.now
     formatted = `${formatted}\nresetAtMs=${resetAtMs}`;
   }
   return formatted;
+}
+
+export interface ClassifiedAntigravityError {
+  message: string;
+  reason?: string;
+  errorStatus?: number;
+  usageLimit?: true;
+  usageResetAt?: number;
+}
+
+/** Format and classify an Antigravity warning chunk or ACP error into Cindy turn-error signals. */
+export function classifyAntigravityError(rawMessage: string, now = Date.now()): ClassifiedAntigravityError {
+  const trimmed = rawMessage.trim();
+  if (isAntigravityVerificationWarning(trimmed)) {
+    return {
+      message: ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
+      reason: 'acp-auth-required',
+    };
+  }
+  const message = formatAntigravityErrorMessage(rawMessage, now);
+  if (AUTH_TEXT_RE.test(trimmed)) {
+    return { message, reason: 'acp-auth-required' };
+  }
+  const resetAtMs = parseAntigravityResetAtMs(trimmed, now);
+  const isOverloaded = OVERLOADED_TEXT_RE.test(trimmed) || /exhausted your capacity/i.test(trimmed);
+  const isQuota = !isOverloaded && (QUOTA_TEXT_RE.test(trimmed) || /Cloud Code Assist API error \(429\)/i.test(trimmed) || /Individual quota reached/i.test(trimmed));
+  if (isQuota) {
+    return {
+      message,
+      usageLimit: true,
+      ...(resetAtMs !== undefined ? { usageResetAt: resetAtMs } : {}),
+    };
+  }
+  if (isOverloaded) {
+    return { message, errorStatus: 529 };
+  }
+  return { message };
 }
 
 /** Place built-in Orchestrator models after direct models while preserving relative order. */

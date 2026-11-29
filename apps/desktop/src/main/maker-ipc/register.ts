@@ -964,6 +964,7 @@ import {
   createPiIdleReleaseWatcher,
   createPiIdleReleaseClose,
   createPiIdleReleaseCandidateQueries,
+  DEFAULT_ANTIGRAVITY_IDLE_RELEASE_MINUTES,
   DEFAULT_BOT_IDLE_RELEASE_MINUTES,
   DEFAULT_PI_IDLE_RELEASE_MINUTES,
   type PiIdleReleaseWatcher,
@@ -14337,7 +14338,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           workingDir: meta.workDir,
           model: meta.model,
           ...(storedEffort ? { effort: storedEffort as CreateOpts['effort'] } : {}),
-          ...(targetAgentKind === 'acp'
+          ...(targetAgentKind === 'acp' || targetAgentKind === 'antigravity'
             ? { fastMode: false }
             : storedFastMode !== undefined && storedFastMode !== null
               ? { fastMode: storedFastMode }
@@ -18452,6 +18453,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     closeSession: createPiIdleReleaseClose(maker, withRehydrateCloseSuppressed),
     readIdleReleaseMinutes: () => DEFAULT_PI_IDLE_RELEASE_MINUTES,
     readBotIdleReleaseMinutes: () => DEFAULT_BOT_IDLE_RELEASE_MINUTES,
+    readAntigravityIdleReleaseMinutes: () => DEFAULT_ANTIGRAVITY_IDLE_RELEASE_MINUTES,
     ...createPiIdleReleaseCandidateQueries(getDbClient),
     getSession: (sessionId) => maker.getSession(sessionId) ?? null,
     withSessionLock: withSendToSessionLock,

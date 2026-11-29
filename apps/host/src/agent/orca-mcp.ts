@@ -122,7 +122,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         const row = await getSessionRowSnapshotStrict(found.sessionId);
         if (!row) return { ok: false as const, errorCode: 'WORKER_NOT_FOUND' as const, message: 'Worker not found' };
         await orca.assertLocalExecution(found.sessionId, row);
-        if (row.agentKind === 'acp') return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const,
+        if (row.agentKind === 'acp' || row.agentKind === 'antigravity') return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const,
           message: "Change the plugin engine's model in the Worker's own task" };
         orca.assertLocalWorkerOptions(patch);
         check();
@@ -132,7 +132,22 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
           beforeMutation: async () => { check(); },
           patch: { ...patch, ...(patch.agentDeviceId !== undefined ? { agentDeviceId: null } : {}) },
         }, check);
-        return result.ok ? { ...result, workerId: found.workerId, sessionId: found.sessionId } : result;
+        if (!result.ok) return result;
+        if (result.effectiveProfile.agentKind === 'antigravity' || result.pendingMutation?.profile.agentKind === 'antigravity') {
+          return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'Antigravity is not supported for Orca workers' };
+        }
+        return {
+          ...result,
+          effectiveProfile: { ...result.effectiveProfile, agentKind: result.effectiveProfile.agentKind },
+          pendingMutation: result.pendingMutation
+            ? {
+                ...result.pendingMutation,
+                profile: { ...result.pendingMutation.profile, agentKind: result.pendingMutation.profile.agentKind },
+              }
+            : null,
+          workerId: found.workerId,
+          sessionId: found.sessionId,
+        };
       }),
     listAvailableModels: ({ callerSessionId, agent, executionDeviceId, agentDeviceId }) =>
       fromLead(callerSessionId!, async () => {

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyAntigravityError,
   formatAntigravityErrorMessage,
   isAntigravityRetryNotice,
+  isAntigravityVerificationWarning,
   isAntigravityWarningChunk,
   orderAntigravityModels,
   parseAntigravityExecutorError,
@@ -25,7 +27,29 @@ describe('antigravity-errors', () => {
       isAntigravityWarningChunk('⚠ You have exhausted your capacity on this model. Please try again in 30s.'),
     ).toBe(true);
     expect(isAntigravityWarningChunk('⚠ UNAUTHENTICATED (code 401): token expired')).toBe(true);
+    expect(isAntigravityWarningChunk('\n⚠ Verification Required\n')).toBe(true);
+    expect(isAntigravityWarningChunk('⚠ MODEL_CAPACITY_EXHAUSTED: server overloaded')).toBe(true);
+    expect(isAntigravityWarningChunk('⚠ Sign-in required before continuing.')).toBe(true);
+    expect(isAntigravityVerificationWarning('⚠ Verification Required')).toBe(true);
     expect(isAntigravityWarningChunk('Here is how to handle quota errors in your code.')).toBe(false);
+  });
+
+  it('classifies verification, auth, quota, and overload errors with structured signals', () => {
+    const now = 1_700_000_000_000;
+    expect(classifyAntigravityError('\n⚠ Verification Required\n', now)).toEqual({
+      message: 'Google account verification is required.',
+      reason: 'acp-auth-required',
+    });
+    expect(classifyAntigravityError('⚠ Authentication required', now)).toMatchObject({
+      reason: 'acp-auth-required',
+    });
+    expect(classifyAntigravityError('⚠ Individual quota reached. Resets in 30m.', now)).toMatchObject({
+      usageLimit: true,
+      usageResetAt: now + 30 * 60_000,
+    });
+    expect(classifyAntigravityError('⚠ MODEL_CAPACITY_EXHAUSTED', now)).toMatchObject({
+      errorStatus: 529,
+    });
   });
 
   it('parses relative and ISO quota reset timestamps within 8 days', () => {

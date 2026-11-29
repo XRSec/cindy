@@ -106,7 +106,7 @@ async function fixture(t) {
     setClaudeMinutes(minutes) { claudeMinutes = minutes; } };
 }
 
-test('idle release: ordinary Claude, Codex, Pi and Antigravity tasks release their runtimes after 30 idle minutes, idle-only and resumable', async t => {
+test('idle release: ordinary Claude, Codex, and Pi tasks release after 30 idle minutes while Antigravity keeps a 90-minute cache window', async t => {
   const f = await fixture(t);
   await f.task('claude', 'claude-code');
   await f.task('codex', 'codex');
@@ -117,6 +117,9 @@ test('idle release: ordinary Claude, Codex, Pi and Antigravity tasks release the
   await f.release.scanNow();
   assert.deepEqual(f.released(), [], 'not before 30 minutes');
   f.pass(2 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['claude', 'codex', 'pi']);
+  f.pass(60 * MINUTE);
   await f.release.scanNow();
   assert.deepEqual(f.released(), ['antigravity', 'claude', 'codex', 'pi']);
   for (const close of f.closes) {

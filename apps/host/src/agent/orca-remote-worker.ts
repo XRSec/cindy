@@ -123,9 +123,13 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       const { status } = row;
       if (status !== 'active' && status !== 'archived' && status !== 'deleted')
         throwIpcError('PRECONDITION_FAILED', 'Existing task has an unsupported state');
+      const agentKind = dbToMakerEngineKind(row.agentKind);
+      if (agentKind === 'antigravity') {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'Antigravity cannot run as a remote Orca Worker');
+      }
       return { status, workingDir: row.workingDir, model: row.model ?? '', effort: row.effort ?? undefined,
         providerId: row.providerId, agentDeviceId: row.agentDeviceId, fastMode: row.fastMode ?? undefined,
-        agentKind: dbToMakerEngineKind(row.agentKind), orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead) };
+        agentKind, orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead) };
     },
     async openSession(input, lead) {
       assertWrite();

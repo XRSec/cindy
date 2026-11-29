@@ -2819,4 +2819,160 @@ describe('AntigravityAgent native Cindy contract', () => {
     expect(thinkingEvents[3].data).toMatchObject({ stage: 'final', blockId: 'agy-think-1', text: 'First thought.' });
     expect(typeof thinkingEvents[3].data.durationMs).toBe('number');
   });
+
+  // Unit: mid-turn warning after tool_call_update resets stepHadText and emits acp-auth-required.
+  // Coverage gap: previously `heldWarning` checked `!currentText`, missing verification warnings emitted after prose + tool calls.
+  // Minimal failing input: `agent_message_chunk` prose -> `tool_call` -> `\n⚠ Verification Required\n` -> `end_turn`; tier: unit.
+  it('classifies mid-turn Verification Required after tool calls as acp-auth-required', async () => {
+    const h = setup(false, true); await h.session.close(); const { agent } = makeAgent(h);
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'ask',
+    });
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const iterator = handle.events()[Symbol.asyncIterator]();
+    const drain = (async () => {
+      for await (const ev of { [Symbol.asyncIterator]: () => iterator }) {
+        events.push(ev as { type: string; data: Record<string, unknown> });
+        if (ev.type === 'done' || (ev.type === 'error' && (ev.data as { isTerminal?: boolean }).isTerminal)) break;
+      }
+    })();
+
+    let promptReqId: number | undefined;
+    const origWrite = h.transport.write.bind(h.transport);
+    h.transport.write = (msg: string) => {
+      origWrite(msg);
+      const parsed = JSON.parse(msg) as { id?: number; method?: string };
+      if (parsed.method === 'session/prompt' && parsed.id !== undefined) {
+        promptReqId = parsed.id;
+      }
+    };
+
+    await handle.send({ type: 'user', content: 'run check' });
+    expect(promptReqId).toBeDefined();
+    h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking tool...' } } } });
+    h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', kind: 'read', title: 'Read', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] } } });
+    h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ Verification Required\n' } } } });
+    h.inbound({ id: promptReqId!, result: { stopReason: 'end_turn' } });
+    await drain;
+    await handle.close();
+
+    const err = events.find((e) => e.type === 'error');
+    expect(err?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-auth-required',
+      message: 'Google account verification is required.',
+    });
+  });
+
+  // Unit: AntigravityAgent auto mode routes through reviewAutoPermissionAction & getMcpToolApprovalPolicy while keeping _isInteraction interactive and backfilling empty MCP outputs.
+  // Coverage gap: built-in Antigravity previously bypassed Cindy Auto-Review/MCP policy and dropped empty MCP outputs.
+  // Minimal failing input: auto-mode tool permission + _isInteraction permission + empty MCP tool_call_update; tier: unit.
+  it('enforces Auto-Review, first-party MCP policy, interactive _isInteraction guard, and takeMcpToolResult backfill', async () => {
+    const h = setup(false, true); await h.session.close();
+    const reviewAutoPermissionAction = Object.assign(
+      vi.fn(async (req: { action: { kind: string; toolName?: string } }) => {
+        if (req.action.kind === 'exec') return { verdict: 'block' as const, reason: 'Blocked dangerous exec' };
+        return { verdict: 'allow' as const };
+      }),
+      { prepareRequest: vi.fn(async (req: unknown) => req as never) },
+    );
+    const getMcpToolApprovalPolicy = vi.fn(({ serverName, toolName }: { serverName: string; toolName?: string }) =>
+      serverName === 'cindy' && toolName === 'ghost_list' ? 'auto-approve' as const : 'prompt-each-time' as const,
+    );
+    const takeMcpToolResult = vi.fn(() => ({ fullText: 'Backfilled MCP receipt', isError: false }));
+
+    const agent = new AntigravityAgent({
+      binaryPath: '/official/agy',
+      runtimeConfig: {},
+      logger: createConsoleLogger('test'),
+      reviewAutoPermissionAction,
+      getMcpToolApprovalPolicy,
+      auth: { getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: false }), logout: async () => {}, getAuthEnv: async () => ({}) },
+    }, {
+      connect: async () => ({
+        transport: h.transport,
+        assertSubscriptionOnly: h.policy,
+        mcpServers: [{ name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy' }],
+        takeMcpToolResult,
+      }),
+      assertGenerationAllowed: vi.fn(async () => {}),
+      modelsChanged: vi.fn(),
+    });
+
+    const handle = await agent.startSession({
+      workingDir: '/workspace',
+      providerId: 'google-antigravity-subscription',
+      model: 'gemini-test',
+      permissionMode: 'auto',
+    });
+    const resolver = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'allow' as const }));
+    handle.setInteractionResolver(resolver);
+
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const iterator = handle.events()[Symbol.asyncIterator]();
+    const drain = (async () => {
+      for await (const ev of { [Symbol.asyncIterator]: () => iterator }) {
+        events.push(ev as { type: string; data: Record<string, unknown> });
+        if (ev.type === 'done') break;
+      }
+    })();
+
+    const permResults = new Map<number, boolean>();
+    let promptReqId: number | undefined;
+    const origWrite = h.transport.write.bind(h.transport);
+    h.transport.write = (msg: string) => {
+      origWrite(msg);
+      const parsed = JSON.parse(msg) as { id?: number; method?: string; result?: { outcome?: { optionId?: string } } };
+      if (parsed.method === 'session/prompt' && parsed.id !== undefined) {
+        promptReqId = parsed.id;
+        // 1) First-party read-only MCP tool -> auto-approved without user prompt.
+        h.inbound({ id: 901, method: 'session/request_permission', params: {
+          sessionId: 'native-1',
+          toolCall: { toolCallId: 'mcp-1', name: 'call_mcp_tool', rawInput: { ServerName: 'cindy', ToolName: 'ghost_list', Arguments: {} } },
+          options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+        } });
+        // 2) Blocked exec tool -> rejected without user prompt.
+        h.inbound({ id: 902, method: 'session/request_permission', params: {
+          sessionId: 'native-1',
+          toolCall: { toolCallId: 'exec-1', kind: 'execute', name: 'run_command', rawInput: { command: 'rm -rf /tmp/x' } },
+          options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+        } });
+        // 3) interaction_* prompt -> MUST still call interactive resolver even in auto mode.
+        h.inbound({ id: 903, method: 'session/request_permission', params: {
+          sessionId: 'native-1',
+          toolCall: { toolCallId: 'interaction_ask-1', name: 'interaction_question', rawInput: { question: 'Proceed?' } },
+          options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+        } });
+        // 4) Empty MCP tool_call_update -> backfilled from takeMcpToolResult.
+        h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: {
+          sessionUpdate: 'tool_call', toolCallId: 'mcp-1', name: 'call_mcp_tool', status: 'in_progress',
+          rawInput: { ServerName: 'cindy', ToolName: 'ghost_list', Arguments: {} },
+        } } });
+        h.inbound({ method: 'session/update', params: { sessionId: 'native-1', update: {
+          sessionUpdate: 'tool_call_update', toolCallId: 'mcp-1', status: 'completed',
+        } } });
+      }
+      if (parsed.id === 901 || parsed.id === 902 || parsed.id === 903) {
+        permResults.set(parsed.id, parsed.result?.outcome?.optionId === 'allow');
+      }
+    };
+
+    await handle.send({ type: 'user', content: 'check auto review' });
+    await vi.waitFor(() => expect(permResults.size).toBe(3));
+    h.inbound({ id: promptReqId!, result: { stopReason: 'end_turn' } });
+    await drain;
+
+    expect([permResults.get(901), permResults.get(902), permResults.get(903)]).toEqual([true, false, true]);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(getMcpToolApprovalPolicy).toHaveBeenCalledWith({ serverName: 'cindy', toolName: 'ghost_list', toolParams: {} });
+    const fullResult = events.find((e) => e.type === 'tool_result_full' && e.data.toolUseId === 'mcp-1');
+    expect(fullResult?.data.fullText).toBe('Backfilled MCP receipt');
+    const directReview = await handle.reviewAutoPermissionAction?.({ kind: 'exec', command: 'rm -rf /' });
+    expect(directReview?.verdict).toBe('block');
+
+    await handle.close();
+  });
 });

@@ -13,6 +13,7 @@ import {
   createPiIdleReleaseCandidateQueries,
   createPiIdleReleaseClose,
   createPiIdleReleaseWatcher,
+  DEFAULT_ANTIGRAVITY_IDLE_RELEASE_MINUTES,
   DEFAULT_BOT_IDLE_RELEASE_MINUTES,
   DEFAULT_PI_IDLE_RELEASE_MINUTES,
 } from '../../../desktop/src/main/maker-ipc/piIdleReleaseWatcher.ts';
@@ -119,6 +120,7 @@ export function createHostIdleRelease(deps: {
     closeSession: createPiIdleReleaseClose(makerPorts, withRehydrateCloseSuppressed),
     readIdleReleaseMinutes: () => DEFAULT_PI_IDLE_RELEASE_MINUTES,
     readBotIdleReleaseMinutes: () => DEFAULT_BOT_IDLE_RELEASE_MINUTES,
+    readAntigravityIdleReleaseMinutes: () => DEFAULT_ANTIGRAVITY_IDLE_RELEASE_MINUTES,
     ...createPiIdleReleaseCandidateQueries(getDbClient),
     getSession: (sessionId) => getSession(sessionId) ?? null,
     withSessionLock: withSendToSessionLock,

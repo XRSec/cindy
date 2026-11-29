@@ -27,6 +27,10 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 /** Engines whose local host-owned runtimes (desktop, plugin, bot, scheduler) share this idle release query. */
 export const PI_IDLE_RELEASE_AGENT_KINDS = ['pi', 'antigravity'] as const;
 
+/** Antigravity ACP sessions keep a 90-minute idle window (matching plugin ACP engines) to preserve prompt cache. */
+export const DEFAULT_ANTIGRAVITY_IDLE_RELEASE_MINUTES = 90;
+export const ANTIGRAVITY_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS = 60 * 60_000;
+
 /** Shared by the initial scan and the lock-protected recheck. */
 export const piIdleReleaseIdleSince = () =>
   sql<number>`max(${sessions.updatedAt}, coalesce(${sessions.lastTurnEndedAt}, 0), coalesce(${sessions.userSendAt}, 0))`;
@@ -44,6 +48,18 @@ export const piIdleReleaseCandidateWhere = () =>
     isNull(sessions.orcaRole),
     isNull(sessions.remoteHostId),
     isNull(sessions.agentDeviceId),
+    // Keep built-in Antigravity tasks bound to frequent or PR/webhook schedules warm (aligned with #13700).
+    sql`(${sessions.agentKind} <> 'antigravity' OR NOT EXISTS (
+      SELECT 1 FROM schedules sc
+      WHERE sc.target_session_id = ${sessions.id}
+        AND sc.status = 'active'
+        AND sc.manual = 0
+        AND (
+          sc.pr_trigger IS NOT NULL
+          OR sc.webhook_trigger IS NOT NULL
+          OR (sc.interval_ms IS NOT NULL AND sc.interval_ms <= ${ANTIGRAVITY_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS})
+        )
+    ))`,
   );
 
 /** 普通 pi / antigravity 前台会话进入空闲回收前的闲置时长(分钟)。与远端 pi daemon 的 30min 口径一致。 */
@@ -63,6 +79,8 @@ export interface PiIdleReleaseCandidate {
   idleSinceMs: number;
   /** 会话来源（例如 `'bot'` 用于应用更短的伙伴后台空闲回收阈值）。 */
   source?: string | null;
+  /** 引擎类型（例如 `'antigravity'` 应用更长的提示缓存保护窗口）。 */
+  agentKind?: string | null;
 }
 
 /** 运行时会话面：只暴露回收决策需要读的状态。 */
@@ -92,24 +110,32 @@ export function createPiIdleReleaseCandidateQueries(getDbClient: () => Pick<DbCl
   'listCandidates' | 'readIdleSinceMs'
 > {
   return {
-    listCandidates: async (idleBeforeMs, botIdleBeforeMs = idleBeforeMs) => {
+    listCandidates: async (idleBeforeMs, botIdleBeforeMs = idleBeforeMs, antigravityIdleBeforeMs = idleBeforeMs) => {
       const idleSince = piIdleReleaseIdleSince();
+      const nonBotPredicate =
+        antigravityIdleBeforeMs === idleBeforeMs
+          ? sql`${idleSince} < ${idleBeforeMs}`
+          : or(
+              and(eq(sessions.agentKind, 'antigravity'), sql`${idleSince} < ${antigravityIdleBeforeMs}`),
+              and(sql`${sessions.agentKind} <> 'antigravity'`, sql`${idleSince} < ${idleBeforeMs}`),
+            );
       const idlePredicate =
-        botIdleBeforeMs === idleBeforeMs
+        botIdleBeforeMs === idleBeforeMs && antigravityIdleBeforeMs === idleBeforeMs
           ? sql`${idleSince} < ${idleBeforeMs}`
           : or(
               and(eq(sessions.source, 'bot'), sql`${idleSince} < ${botIdleBeforeMs}`),
-              and(sql`${sessions.source} <> 'bot'`, sql`${idleSince} < ${idleBeforeMs}`),
+              and(sql`${sessions.source} <> 'bot'`, nonBotPredicate),
             );
       const rows = await getDbClient()
         .drizzle
-        .select({ id: sessions.id, idleSinceMs: idleSince, source: sessions.source })
+        .select({ id: sessions.id, idleSinceMs: idleSince, source: sessions.source, agentKind: sessions.agentKind })
         .from(sessions)
         .where(and(piIdleReleaseCandidateWhere(), idlePredicate));
       return rows.map((row) => ({
         id: row.id,
         idleSinceMs: Number(row.idleSinceMs),
         ...(botIdleBeforeMs !== idleBeforeMs ? { source: row.source } : {}),
+        ...(antigravityIdleBeforeMs !== idleBeforeMs ? { agentKind: row.agentKind } : {}),
       }));
     },
     readIdleSinceMs: async (sessionId) => {
@@ -135,7 +161,9 @@ export interface PiIdleReleaseWatcherDeps {
   readIdleReleaseMinutes(): number;
   /** 可选：为 `source = 'bot'` 单独配置更短的空闲回收分钟数；未提供时沿用 `readIdleReleaseMinutes()`。 */
   readBotIdleReleaseMinutes?(): number;
-  listCandidates(idleBeforeMs: number, botIdleBeforeMs?: number): Promise<readonly PiIdleReleaseCandidate[]>;
+  /** 可选：为 `agentKind = 'antigravity'` 单独配置空闲回收分钟数；未提供时沿用 `readIdleReleaseMinutes()`。 */
+  readAntigravityIdleReleaseMinutes?(): number;
+  listCandidates(idleBeforeMs: number, botIdleBeforeMs?: number, antigravityIdleBeforeMs?: number): Promise<readonly PiIdleReleaseCandidate[]>;
   getSession(sessionId: string): PiIdleReleaseSession | null;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   hasPendingInput(sessionId: string): Promise<boolean>;
@@ -179,14 +207,18 @@ export function createPiIdleReleaseWatcher(
       const botMinutesRaw = deps.readBotIdleReleaseMinutes?.();
       const botIdleMinutes =
         botMinutesRaw !== undefined && botMinutesRaw > 0 ? botMinutesRaw : idleReleaseMinutes;
+      const agyMinutesRaw = deps.readAntigravityIdleReleaseMinutes?.();
+      const antigravityIdleMinutes =
+        agyMinutesRaw !== undefined && agyMinutesRaw > 0 ? agyMinutesRaw : idleReleaseMinutes;
 
       const nowMs = deps.now();
       const idleBeforeMs = nowMs - idleReleaseMinutes * 60_000;
       const botIdleBeforeMs = nowMs - botIdleMinutes * 60_000;
+      const antigravityIdleBeforeMs = nowMs - antigravityIdleMinutes * 60_000;
       const candidates =
-        botIdleBeforeMs === idleBeforeMs
+        botIdleBeforeMs === idleBeforeMs && antigravityIdleBeforeMs === idleBeforeMs
           ? await deps.listCandidates(idleBeforeMs)
-          : await deps.listCandidates(idleBeforeMs, botIdleBeforeMs);
+          : await deps.listCandidates(idleBeforeMs, botIdleBeforeMs, antigravityIdleBeforeMs);
       for (const candidate of candidates) {
         try {
           await deps.withSessionLock(candidate.id, async () => {
@@ -217,7 +249,11 @@ export function createPiIdleReleaseWatcher(
             const idleSinceMs = await deps.readIdleSinceMs(candidate.id);
             if (idleSinceMs === null) return;
             const effectiveIdleMinutes =
-              candidate.source === 'bot' ? botIdleMinutes : idleReleaseMinutes;
+              candidate.source === 'bot'
+                ? botIdleMinutes
+                : candidate.agentKind === 'antigravity'
+                  ? antigravityIdleMinutes
+                  : idleReleaseMinutes;
             if (deps.now() - idleSinceMs < effectiveIdleMinutes * 60_000) return;
 
             // Async questions can outlive a turn; closing would expire an unanswered card.

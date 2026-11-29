@@ -155,10 +155,16 @@ describe('createPiIdleReleaseWatcher', () => {
         id TEXT PRIMARY KEY, agent_kind TEXT, status TEXT, source TEXT, orca_role TEXT,
         hidden_at INTEGER, remote_host_id TEXT, agent_device_id TEXT,
         updated_at INTEGER, last_turn_ended_at INTEGER, user_send_at INTEGER
+      );
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY, target_session_id TEXT, status TEXT, manual INTEGER,
+        pr_trigger TEXT, webhook_trigger TEXT, interval_ms INTEGER
       )`);
       const insert = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
       insert.run('idle', 'pi', 'active', 'desktop', null, null, null, null, 0, 10, 0);
       insert.run('idle-agy', 'antigravity', 'active', 'bot', null, null, null, null, 0, 20, 0);
+      insert.run('agy-scheduled', 'antigravity', 'active', 'desktop', null, null, null, null, 0, 10, 0);
+      sqlite.prepare('INSERT INTO schedules VALUES (?, ?, ?, ?, ?, ?, ?)').run('sched-1', 'agy-scheduled', 'active', 0, '{"pr":1}', null, 300_000);
       insert.run('recent', 'pi', 'active', 'desktop', null, null, null, null, 0, 90_000, 0);
       insert.run('codex', 'codex', 'active', 'desktop', null, null, null, null, 0, 0, 0);
       const queries = createPiIdleReleaseCandidateQueries(() => ({ drizzle: drizzle(sqlite) }));
@@ -166,8 +172,13 @@ describe('createPiIdleReleaseWatcher', () => {
         { id: 'idle', idleSinceMs: 10 },
         { id: 'idle-agy', idleSinceMs: 20 },
       ]);
+      await expect(queries.listCandidates(60_000, 30_000, 5_000)).resolves.toEqual([
+        { id: 'idle', idleSinceMs: 10, source: 'desktop', agentKind: 'pi' },
+        { id: 'idle-agy', idleSinceMs: 20, source: 'bot', agentKind: 'antigravity' },
+      ]);
       await expect(queries.readIdleSinceMs('idle')).resolves.toBe(10);
       await expect(queries.readIdleSinceMs('idle-agy')).resolves.toBe(20);
+      await expect(queries.readIdleSinceMs('agy-scheduled')).resolves.toBeNull();
       await expect(queries.readIdleSinceMs('codex')).resolves.toBeNull();
     } finally {
       sqlite.close();
@@ -184,6 +195,10 @@ describe('createPiIdleReleaseWatcher', () => {
         id TEXT PRIMARY KEY, agent_kind TEXT, status TEXT, source TEXT, orca_role TEXT,
         hidden_at INTEGER, remote_host_id TEXT, agent_device_id TEXT,
         updated_at INTEGER, last_turn_ended_at INTEGER, user_send_at INTEGER
+      );
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY, target_session_id TEXT, status TEXT, manual INTEGER,
+        pr_trigger TEXT, webhook_trigger TEXT, interval_ms INTEGER
       )`);
       const insert = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
       insert.run('plugin', 'pi', status, 'plugin', null, 1, null, null, 0, 0, 0);
@@ -442,6 +457,10 @@ describe('createPiIdleReleaseWatcher', () => {
         id TEXT PRIMARY KEY, agent_kind TEXT, status TEXT, source TEXT, orca_role TEXT,
         hidden_at INTEGER, remote_host_id TEXT, agent_device_id TEXT,
         updated_at INTEGER, last_turn_ended_at INTEGER, user_send_at INTEGER
+      );
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY, target_session_id TEXT, status TEXT, manual INTEGER,
+        pr_trigger TEXT, webhook_trigger TEXT, interval_ms INTEGER
       )`);
       const nowMs = 40 * 60_000;
       const insert = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');

@@ -1129,6 +1129,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     contextWindowBudgetChangesEffectiveWindow: startOptions.contextWindowBudgetChangesEffectiveWindow,
   };
   const hasEngine = (kind: EngineKind): boolean => {
+    if (kind === 'antigravity') return false;
     if (kind !== 'acp') return Boolean(agents[kind]);
     try { maker.getCapabilities('acp'); return true; } catch { return false; }
   };

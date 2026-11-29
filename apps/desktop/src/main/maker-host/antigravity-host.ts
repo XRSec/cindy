@@ -6,7 +6,7 @@ import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { AntigravityAgent, antigravityNativeResumeId, isAntigravitySubscriptionModel, probeAntigravityRuntime } from '@cindy/maker-core/agents/antigravity';
 import { spawnAcp } from '@cindy/maker-core/agents/antigravity-transport';
-import type { AgentDeps } from '@cindy/maker-core';
+import type { AgentDeps, TakeMcpToolResult } from '@cindy/maker-core';
 import { antigravitySubscriptionArgs, assertAntigravityGenerationAllowed, assertAntigravitySubscriptionSettings } from './antigravity-policy.js';
 import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_TOKEN_INVALID, type AntigravityAccountsView } from '../../shared/antigravityAccounts.js';
 import type { SubscriptionCodexUsageBucket } from '../../shared/subscriptionAccounts.js';
@@ -158,10 +158,15 @@ interface Binding {
 function createAntigravityAgent(
   userData: string,
   logger: AgentDeps['logger'],
-  prepareTools?: (opts: import('@cindy/maker-core').StartSessionOptions) => Promise<{ mcpServers: Array<Record<string, unknown>>; dispose(): void }>,
+  prepareTools?: (opts: import('@cindy/maker-core').StartSessionOptions) => Promise<{
+    mcpServers: Array<Record<string, unknown>>;
+    takeMcpToolResult?: TakeMcpToolResult;
+    dispose(): void;
+  }>,
   closeTaskSessions?: () => Promise<void>,
   canWakeTaskSession?: (sessionId: string, instanceId: string) => boolean,
   onProviderChanged?: () => void,
+  policyDeps?: Pick<AgentDeps, 'reviewAutoPermissionAction' | 'getMcpToolApprovalPolicy' | 'getMcpToolApprovalEvidence'>,
 ): AntigravityAgent | null {
   currentAccounts = null;
   currentAgent = null;
@@ -332,6 +337,7 @@ function createAntigravityAgent(
     }
   } catch { /* Non-fatal: manual configure/install remains available. */ }
 
+  let resetCliUsage = () => {};
   const agent = new AntigravityAgent({
     get binaryPath() {
       const { binary } = getBinding();
@@ -339,6 +345,7 @@ function createAntigravityAgent(
       return binary;
     },
     logger, runtimeConfig: {},
+    ...(policyDeps ?? {}),
     auth: { getState: async () => ({ authenticated: false }), triggerLogin: async () => ({ authenticated: false }), logout: async () => {}, getAuthEnv: async () => ({}) },
   }, {
     async connect(cwd, opts) {
@@ -381,7 +388,9 @@ function createAntigravityAgent(
         return {
           sessionScope, geminiDir: profileGeminiDir, isCurrent: () => isCurrentBinding(binding),
           useCachedAuthentication: stableSession && !antigravityNativeResumeId(opts.resumeSessionId, sessionScope) && binding.id !== LEGACY_PROFILE,
-          mcpServers: tools?.mcpServers, dispose: tools?.dispose,
+          mcpServers: tools?.mcpServers,
+          ...(tools?.takeMcpToolResult ? { takeMcpToolResult: tools.takeMcpToolResult } : {}),
+          dispose: tools?.dispose,
           transport: tracked,
           watchCommandExits: (nativeSessionId, onExit) => watchAntigravityCommandExits(profileGeminiDir, nativeSessionId, onExit),
           hasActiveSwarmWork: (nativeSessionId) => hasActiveAntigravitySwarmWork(profileGeminiDir, nativeSessionId),
@@ -420,6 +429,7 @@ function createAntigravityAgent(
       } else if (disconnected(config, id)) {
         writeConnection(setDisconnected(config, id, false));
       }
+      resetCliUsage();
     },
     disconnected() {
       assertAccountIdle();
@@ -600,6 +610,7 @@ function createAntigravityAgent(
   };
   const readUsage = createAntigravityUsageReader(outboundFetch);
   const readCliUsage = createAntigravityCliUsageReader();
+  resetCliUsage = () => readCliUsage.reset();
   currentAccounts = {
     read, assertOwner,
     assertActiveAccount(id) {
@@ -733,6 +744,8 @@ function createAntigravityAgent(
           writeConnection({ ...currentConfig, profileIdentities: { ...existingIdentities, [id]: actualIdentity } });
         }
       });
+      readCliUsage.reset();
+      void currentAccounts?.usage().catch(() => undefined);
       return read();
     },
     async select(id) {
@@ -807,12 +820,22 @@ function createAntigravityAgent(
         if (token) {
           usage = await readUsage(token, binding.version, request.signal, assertStillCurrent);
         } else {
-          assertVerifiedAntigravityBinary(binding.binary);
-          checkPolicy(binding);
-          const httpsProxy = await resolveAntigravityHttpsProxy();
+          const authState = await agent.getAuthState().catch(() => ({ authenticated: false }));
           assertStillCurrent();
-          assertVerifiedAntigravityBinary(binding.binary);
-          usage = await readCliUsage(binding.binary, binding.version, request.signal, httpsProxy, assertStillCurrent);
+          if (!authState.authenticated) {
+            usage = [];
+          } else {
+            assertVerifiedAntigravityBinary(binding.binary);
+            checkPolicy(binding);
+            const httpsProxy = await resolveAntigravityHttpsProxy();
+            assertStillCurrent();
+            assertVerifiedAntigravityBinary(binding.binary);
+            usage = await readCliUsage(binding.binary, binding.version, request.signal, httpsProxy, assertStillCurrent, (url) => {
+              logger.warn('antigravity: Google account verification required when reading quota', {
+                hasVerificationUrl: Boolean(url),
+              });
+            });
+          }
         }
         const previous = lastUsage && lastUsage.id === id && lastUsage.version === binding.version ? lastUsage.buckets : null;
         lastUsage = { id, version: binding.version, buckets: usage };

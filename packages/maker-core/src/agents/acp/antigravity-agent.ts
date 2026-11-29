@@ -2,20 +2,40 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { normalizeAntigravityToolName } from '@cindy/maker-shared/tool-use-descriptor';
 import { isAntigravitySubscriptionModel } from './model-policy.js';
 export { isAntigravitySubscriptionModel } from './model-policy.js';
-import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, isolatedBotProfile, type AgentDeps, type AgentSessionHandle, type OneShotOptions, type StartSessionOptions, type SendOptions } from '../base-agent.js';
+import { BaseAgent, AgentStartupStoppedError, TASK_SYSTEM_PROMPT, isolatedBotProfile, type AgentDeps, type AgentSessionHandle, type OneShotOptions, type StartSessionOptions, type SendOptions, type TakeMcpToolResult, type TurnPermissionPolicy } from '../base-agent.js';
 import { scanPiCustomizations } from '../pi/customization-scanner.js';
 import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
 import type { Capabilities } from '../../types/capabilities.js';
 import type { AgentBuiltinCommand } from '../../types/palette.js';
-import type { AgentEvent, AntigravityCommandExit, AntigravityToolActivity, InteractionResolver, UsageSnapshot } from '../../types/events.js';
+import type { AgentEvent, AntigravityCommandExit, AntigravityToolActivity, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { ANTIGRAVITY_NATIVE_TOOL_NAME } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
+import type { ReviewableAction } from '../shared/auto-review.js';
+import {
+  annotatePermissionRequestForAutoReview,
+  appendAutoReviewUserIntent,
+  createAutoReviewActionContext,
+  createAutoReviewAgentTextTracker,
+  createAutoReviewConfirmUndeliveredNotice,
+  createAutoReviewUnavailableNotice,
+  isAutoReviewNewUserInput,
+  isSystemPermissionDenialReason,
+  normalizeAutoReviewUserIntent,
+  resolveAutoReviewDecision,
+  toolAutoReviewAction,
+  withAutoReviewContext,
+  type AutoReviewDecision,
+  type AutoReviewRequest,
+  type AutoReviewUserIntent,
+} from '../shared/auto-review-decision.js';
 import { AcpSubscriptionSession, type AcpAvailableCommand, type AcpDiscoveredModel } from './subscription-session.js';
 import { AcpError, record, type AcpRecord, type AcpResponse, type AcpTransport } from './client.js';
-import { normalizeToolCallFields, type AcpToolCallStatus } from './protocol.js';
+import { normalizeToolCallFields, type AcpToolCallFields, type AcpToolCallStatus } from './protocol.js';
 import { acpToolDisplayName, renderAcpToolContent } from './translator.js';
+import { normalizeAcpToolCallForAutoReview } from './auto-review.js';
+import { defusePluginEngineHandoffPrefix, defusePluginEngineSlashMentions } from './briefing.js';
 import {
-  formatAntigravityErrorMessage,
+  classifyAntigravityError,
   isAntigravityRetryNotice,
   isAntigravityWarningChunk,
   orderAntigravityModels,
@@ -71,6 +91,7 @@ interface AntigravityConnection {
   geminiDir?: string;
   useCachedAuthentication?: boolean;
   mcpServers?: AcpRecord[];
+  takeMcpToolResult?: TakeMcpToolResult;
   watchCommandExits?(sessionId: string, onExit: (exit: AntigravityCommandExit) => void): () => void;
   hasActiveSwarmWork?(sessionId: string): Promise<boolean>;
   /** Synchronous host admission check, called again immediately before dispatch. */
@@ -86,6 +107,8 @@ interface OpenAntigravityTool {
   rawOutput?: unknown;
   status?: AcpToolCallStatus;
   outputHash?: string;
+  mcpServerName?: string;
+  mcpToolName?: string;
   nativeCommand?: true;
   daemon?: true;
   nativeExitTaskId?: string;
@@ -145,13 +168,15 @@ function resolveImageMimeType(filePath: string, explicitMimeType?: string): stri
 }
 async function promptContent(
   message: UserMessage,
-  opts: { supportsImageInput: boolean },
+  opts: { supportsImageInput: boolean; commandNames?: Iterable<string> },
 ): Promise<AcpRecord[]> {
-  if (typeof message.content === 'string') return [{ type: 'text', text: message.content }];
+  if (typeof message.content === 'string') {
+    return [{ type: 'text', text: defusePluginEngineHandoffPrefix(message.content, opts.commandNames) }];
+  }
   const blocks: AcpRecord[] = [];
   for (const block of message.content) {
     if (block.type === 'text') {
-      blocks.push({ type: 'text', text: block.text });
+      blocks.push({ type: 'text', text: defusePluginEngineHandoffPrefix(block.text, opts.commandNames) });
       continue;
     }
     if (block.type === 'file' || block.type === 'mention') {
@@ -441,13 +466,108 @@ export class AntigravityAgent extends BaseAgent {
     const queue = createAsyncQueue<AgentEvent>();
     let resolver: InteractionResolver = async () => ({ kind: 'permission', behavior: 'deny' });
     let usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
-    let active = false; let closed = false; let promptDispatched = false; let currentText = ''; let heldWarning = '';
+    let active = false; let closed = false; let promptDispatched = false; let currentText = ''; let heldWarning = ''; let stepHadText = false;
     const flushHeldWarning = () => {
       if (!heldWarning) return;
       const chunk = heldWarning;
       heldWarning = '';
       currentText += chunk;
+      stepHadText = true;
       emit('text', { text: chunk, isFinal: false });
+    };
+    const autoReviewActionContext = createAutoReviewActionContext();
+    const autoReviewAgentText = createAutoReviewAgentTextTracker();
+    const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
+    let currentAutoReviewIntent: AutoReviewUserIntent = '';
+    let autoReviewIntentInitialized = false;
+    let currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
+    const emitAutoReviewRuntimeNotice = (message: string) => {
+      if (closed) return;
+      queue.push({ type: 'error', data: { message, isTerminal: false }, source: 'antigravity' });
+    };
+    const autoReviewUnavailableNotice = createAutoReviewUnavailableNotice(emitAutoReviewRuntimeNotice);
+    const autoReviewConfirmUndeliveredNotice = createAutoReviewConfirmUndeliveredNotice(emitAutoReviewRuntimeNotice);
+    const setAutoReviewIntent = (
+      content: AutoReviewUserIntent,
+      authority?: TurnPermissionPolicy['autoReviewContext'] | null,
+      newUserInput = true,
+    ) => {
+      const nextAuthority = authority !== undefined ? authority : currentAutoReviewAuthority;
+      autoReviewActionContext.advance(
+        typeof content !== 'string'
+        && JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(nextAuthority ?? null),
+      );
+      if (newUserInput) autoReviewAgentText.beginUserInput();
+      currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
+      autoReviewIntentInitialized = true;
+      currentAutoReviewAuthority = nextAuthority ? { ...nextAuthority } : nextAuthority;
+      autoReviewDecisionCache.clear();
+      autoReviewUnavailableNotice.reset();
+      autoReviewConfirmUndeliveredNotice.reset();
+    };
+    const priorAutoReviewIntent = (
+      nextAuthority?: TurnPermissionPolicy['autoReviewContext'] | null,
+    ): AutoReviewUserIntent | undefined => {
+      if (!autoReviewIntentInitialized) return undefined;
+      return JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(nextAuthority ?? null)
+        ? currentAutoReviewIntent
+        : '';
+    };
+    const reviewAutoAction = (
+      action: ReviewableAction,
+      reviewOpts?: { hostAutoApprove?: boolean; hostShortcutOnly?: boolean; toolDescription?: string },
+    ): Promise<AutoReviewDecision> => {
+      if (closed) return Promise.resolve({ verdict: 'block', reason: 'Antigravity session is closed.' });
+      if (currentAutoReviewAuthority === null) {
+        return Promise.resolve({ verdict: 'block', reason: 'User request was not accepted; retry with the current request.' });
+      }
+      const hostAutoApprove = reviewOpts?.hostAutoApprove === true;
+      const hostShortcutOnly = reviewOpts?.hostShortcutOnly === true;
+      const agentContext = autoReviewAgentText.snapshot(reviewOpts?.toolDescription);
+      const modelName = session.currentModel ?? lastModel ?? opts.model;
+      const request: AutoReviewRequest = {
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        agentKind: 'antigravity',
+        ...(opts.providerId !== undefined ? { providerId: opts.providerId } : {}),
+        model: modelName,
+        userIntent: currentAutoReviewIntent,
+        precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
+        ...(agentContext ? { agentContext } : {}),
+        ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
+        action,
+        workspaceRoots: [opts.workingDir],
+        writableRoots: [opts.workingDir],
+        platform: process.platform,
+      };
+      let cacheKey: string | undefined;
+      let pending: Promise<AutoReviewDecision> | undefined;
+      return withAutoReviewContext(request, thisAgent.deps.reviewAutoPermissionAction, (prepared) => {
+        if (closed || request.userIntent !== currentAutoReviewIntent
+          || request.authorizationContext !== (currentAutoReviewAuthority ?? undefined)) {
+          return Promise.resolve({ verdict: 'block', reason: 'User instructions changed; retry against the current request.' });
+        }
+        cacheKey = JSON.stringify([prepared, hostAutoApprove, hostShortcutOnly]);
+        pending = autoReviewDecisionCache.get(cacheKey);
+        if (!pending) {
+          pending = resolveAutoReviewDecision(
+            prepared,
+            thisAgent.deps.reviewAutoPermissionAction,
+            hostAutoApprove,
+            hostShortcutOnly,
+          );
+          autoReviewDecisionCache.set(cacheKey, pending);
+        }
+        return pending;
+      }, (decision) => {
+        if (!pending || !cacheKey) return decision;
+        if (closed || request.userIntent !== currentAutoReviewIntent
+          || request.authorizationContext !== (currentAutoReviewAuthority ?? undefined)
+          || autoReviewDecisionCache.get(cacheKey) !== pending) {
+          return { verdict: 'block', reason: 'User instructions changed; retry against the latest authorization.' };
+        }
+        autoReviewActionContext.record(action, decision);
+        return decision;
+      });
     };
     let backgroundText = '';
     let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
@@ -458,7 +578,7 @@ export class AntigravityAgent extends BaseAgent {
     let cancelTurn: (() => void) | undefined;
     const openTools = new Map<string, OpenAntigravityTool>();
     const settledTools = new Map<string, { background: boolean; awaitingOutput: boolean }>();
-    const seenMcpTools = new Map<string, { mcpName: string; sourceName: string | undefined }>();
+    const seenMcpTools = new Map<string, { mcpName: string; sourceName: string | undefined; serverName: string; toolName: string }>();
     const mcpServerNames = (current: typeof connection): string[] =>
       (current.mcpServers ?? [])
         .map(server => (typeof server.name === 'string' ? server.name : ''))
@@ -469,7 +589,7 @@ export class AntigravityAgent extends BaseAgent {
       serverNames: readonly string[],
       toolCallId?: string,
       fallbackTitle?: string,
-    ): { mcpName: string; input: AcpRecord } | null => {
+    ): { mcpName: string; serverName: string; toolName: string; input: AcpRecord } | null => {
       const inputObj = record(rawInput);
       let known = toolCallId ? seenMcpTools.get(toolCallId) : undefined;
       const unwrappedRaw = rawName !== undefined
@@ -496,7 +616,12 @@ export class AntigravityAgent extends BaseAgent {
       }
       const matched = nested ?? direct;
       if (matched) {
-        known = { mcpName: `mcp__${matched.server}__${matched.tool}`, sourceName: name };
+        known = {
+          mcpName: `mcp__${matched.server}__${matched.tool}`,
+          sourceName: name,
+          serverName: matched.server,
+          toolName: matched.tool,
+        };
         if (toolCallId) {
           if (seenMcpTools.size >= RECENT_TOOL_RESULTS_LIMIT && !seenMcpTools.has(toolCallId)) {
             const oldest = seenMcpTools.keys().next().value;
@@ -509,26 +634,28 @@ export class AntigravityAgent extends BaseAgent {
       if (nested) {
         const argsVal = inputObj.Arguments;
         if (argsVal !== null && typeof argsVal === 'object' && !Array.isArray(argsVal)) {
-          return { mcpName: known.mcpName, input: argsVal as AcpRecord };
+          return { mcpName: known.mcpName, serverName: known.serverName, toolName: known.toolName, input: argsVal as AcpRecord };
         }
         if (typeof argsVal === 'string' && argsVal.trim()) {
           try {
             const parsed = JSON.parse(argsVal) as unknown;
             return {
               mcpName: known.mcpName,
+              serverName: known.serverName,
+              toolName: known.toolName,
               input: parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as AcpRecord) : { value: parsed },
             };
           } catch {
-            return { mcpName: known.mcpName, input: { value: argsVal } };
+            return { mcpName: known.mcpName, serverName: known.serverName, toolName: known.toolName, input: { value: argsVal } };
           }
         }
-        return { mcpName: known.mcpName, input: {} };
+        return { mcpName: known.mcpName, serverName: known.serverName, toolName: known.toolName, input: {} };
       }
       if (direct) {
         const { toolSummary: _summary, ...rest } = inputObj;
-        return { mcpName: known.mcpName, input: rest };
+        return { mcpName: known.mcpName, serverName: known.serverName, toolName: known.toolName, input: rest };
       }
-      return { mcpName: known.mcpName, input: inputObj };
+      return { mcpName: known.mcpName, serverName: known.serverName, toolName: known.toolName, input: inputObj };
     };
     const watchedCommandCalls = new Set<string>();
     let stopWatchingCommandExits: (() => void) | undefined;
@@ -594,11 +721,13 @@ export class AntigravityAgent extends BaseAgent {
       commandWake.pending.add(toolUseId);
     };
     const emit = (type: AgentEvent['type'], data: unknown, background = false, nativeToolName?: string) => {
-      queue.push({
+      const event: AgentEvent = {
         type, data, source: 'antigravity',
         ...(background ? { turnScope: 'background' as const } : {}),
         ...(nativeToolName ? { [ANTIGRAVITY_NATIVE_TOOL_NAME]: nativeToolName } : {}),
-      });
+      };
+      if (!background) autoReviewAgentText.observe(event);
+      queue.push(event);
     };
     let id = '';
     const emitToolActivity = (activity: AntigravityToolActivity) => emit('antigravity_tool_activity', activity, true);
@@ -708,7 +837,14 @@ export class AntigravityAgent extends BaseAgent {
       emit('text', { text, isFinal: true, isFullText: true }, true);
     };
     const createSession = (current: typeof connection) => new AcpSubscriptionSession({
-      ...current, cwd: opts.workingDir, systemPrompt: [opts[TASK_SYSTEM_PROMPT], opts.botProfilePrompt, isolatedBot ? undefined : opts.userPrompt, opts.botProfileContextPrompt].filter(Boolean).join("\n\n"),
+      ...current,
+      cwd: opts.workingDir,
+      systemPrompt: [
+        opts[TASK_SYSTEM_PROMPT],
+        opts.botProfilePrompt ? defusePluginEngineSlashMentions(opts.botProfilePrompt, thisAgent.nativeCommands.map(c => c.name)) : undefined,
+        isolatedBot || !opts.userPrompt ? undefined : defusePluginEngineSlashMentions(opts.userPrompt, thisAgent.nativeCommands.map(c => c.name)),
+        opts.botProfileContextPrompt ? defusePluginEngineSlashMentions(opts.botProfileContextPrompt, thisAgent.nativeCommands.map(c => c.name)) : undefined,
+      ].filter(Boolean).join("\n\n"),
       onClose() {
         if (current !== connection || closed) return;
         closed = true; usable = false; turnController?.abort();
@@ -745,7 +881,7 @@ export class AntigravityAgent extends BaseAgent {
             if (type === 'agent_message_chunk') {
               if (!background && isAntigravityRetryNotice(content.text)) return;
               closeThinking();
-              if (!background && !currentText && !heldWarning && isAntigravityWarningChunk(content.text)) {
+              if (!background && !stepHadText && !heldWarning && isAntigravityWarningChunk(content.text)) {
                 heldWarning = content.text;
                 return;
               }
@@ -755,10 +891,16 @@ export class AntigravityAgent extends BaseAgent {
                 if (backgroundTimer) clearTimeout(backgroundTimer);
                 backgroundTimer = setTimeout(flushBackgroundText, BACKGROUND_IDLE_MS);
                 backgroundTimer.unref?.();
-              } else currentText += content.text;
+              } else {
+                currentText += content.text;
+                if (content.text.trim()) stepHadText = true;
+              }
               emit('text', { text: content.text, isFinal: false }, background);
             } else if (content.text.length > 0) {
-              if (!background) flushHeldWarning();
+              if (!background) {
+                flushHeldWarning();
+                stepHadText = false;
+              }
               if (activeThinking && activeThinking.background !== background) closeThinking();
               if (!background && currentText) {
                 emit('text', { text: currentText, isFinal: true, isFullText: true });
@@ -785,11 +927,16 @@ export class AntigravityAgent extends BaseAgent {
               }, background);
             }
           }
+        } else if (type === 'plan' || type === 'plan_update' || type === 'user_message_chunk') {
+          if (!background) {
+            flushHeldWarning();
+            stepHadText = false;
+          }
         } else if (type === 'tool_call' || type === 'tool_call_update') {
           const tool = normalizeToolCallFields(update);
           if (!tool) return;
           const toolUseId = tool.toolCallId;
-          const isError = tool.status === 'failed';
+          let isError = tool.status === 'failed';
           const terminal = tool.status === 'completed' || isError;
           const immediateText = renderAcpToolContent(tool.content, tool.rawOutput);
           const settled = settledTools.get(toolUseId);
@@ -806,7 +953,10 @@ export class AntigravityAgent extends BaseAgent {
             // An unrecognized update can be a late metadata patch, not a new call.
             if (type === 'tool_call_update' && tool.status === undefined) return;
             closeThinking();
-            if (!background) flushHeldWarning();
+            if (!background) {
+              flushHeldWarning();
+              stepHadText = false;
+            }
             if (background) flushBackgroundText();
             else if (currentText) {
               emit('text', { text: currentText, isFinal: true, isFullText: true });
@@ -827,6 +977,7 @@ export class AntigravityAgent extends BaseAgent {
               background,
               canonicalName,
               rawInput: initialInput,
+              ...(mcpTool ? { mcpServerName: mcpTool.serverName, mcpToolName: mcpTool.toolName } : {}),
               ...(tool.content !== undefined && tool.content.length > 0 ? { content: tool.content } : {}),
               ...(tool.rawOutput !== undefined ? { rawOutput: tool.rawOutput } : {}),
             };
@@ -883,12 +1034,24 @@ export class AntigravityAgent extends BaseAgent {
             clearEmptyCommandWake();
           }
           if (terminal) {
-            finishTool(toolUseId, fullText, isError, !fullText);
+            let finalFullText = fullText;
+            if (!finalFullText && call.mcpServerName && call.mcpToolName && current.takeMcpToolResult) {
+              const receipt = current.takeMcpToolResult({
+                serverName: call.mcpServerName,
+                toolName: call.mcpToolName,
+                input: call.rawInput,
+              });
+              if (receipt) {
+                finalFullText = receipt.fullText;
+                if (receipt.isError) isError = true;
+              }
+            }
+            finishTool(toolUseId, finalFullText, isError, !finalFullText);
             const trackedResult = taskTracker.onToolComplete(
               toolUseId,
               call.canonicalName,
               call.rawInput,
-              fullText,
+              finalFullText,
               effectiveRawOutput,
               isError,
               call.background,
@@ -918,6 +1081,7 @@ export class AntigravityAgent extends BaseAgent {
         }
       },
       async requestPermission(input, signal) {
+        if (signal.aborted || closed) return false;
         const securityWarning = typeof input._securityWarning === 'string' ? input._securityWarning : undefined;
         const isInteraction = input._isInteraction === true;
         const metadata = (securityWarning || isInteraction)
@@ -937,17 +1101,92 @@ export class AntigravityAgent extends BaseAgent {
         const resolvedToolName = mcpTool
           ? mcpTool.mcpName
           : acpToolDisplayName({ title: rawTitle, name: rawName, kind: rawKind ?? 'Antigravity' });
-        const decision = await resolver({
+        const resolvedInput = mcpTool ? mcpTool.input : record(input.rawInput);
+
+        let autoReviewDecision: AutoReviewDecision | undefined;
+        if (!isInteraction) {
+          if (permission === 'bypassPermissions') return true;
+          const mcpTarget = mcpTool ? { serverName: mcpTool.serverName, toolName: mcpTool.toolName } : null;
+          let mcpPolicy: 'auto-approve' | 'prompt' | 'prompt-each-time' | null = null;
+          if (mcpTarget && thisAgent.deps.getMcpToolApprovalPolicy) {
+            try {
+              mcpPolicy = thisAgent.deps.getMcpToolApprovalPolicy({
+                serverName: mcpTarget.serverName,
+                toolName: mcpTarget.toolName,
+                toolParams: mcpTool!.input,
+              });
+            } catch {
+              mcpPolicy = 'prompt-each-time';
+            }
+          }
+          const hostAutoApprove = mcpPolicy === 'auto-approve';
+          const reviewPermissionMode = permission;
+          const inAutoReview = reviewPermissionMode === 'auto' && !plan;
+          if (inAutoReview || hostAutoApprove) {
+            const reviewInput = (mcpTarget && thisAgent.deps.getMcpToolApprovalEvidence?.({
+              ...mcpTarget,
+              toolParams: mcpTool!.input,
+            })) ?? resolvedInput;
+            const fields: AcpToolCallFields = normalizeToolCallFields({
+              ...input,
+              toolCallId: toolCallId ?? `agy-perm-${Date.now()}`,
+            }) ?? {
+              toolCallId: toolCallId ?? `agy-perm-${Date.now()}`,
+              ...(rawKind ? { kind: rawKind as AcpToolCallFields['kind'] } : {}),
+              ...(rawName ? { name: rawName } : {}),
+              ...(rawTitle ? { title: rawTitle } : {}),
+              rawInput: resolvedInput,
+            };
+            const normalizedAction = await normalizeAcpToolCallForAutoReview({
+              toolCall: fields,
+              mcpTarget,
+              reviewInput,
+              cwd: opts.workingDir,
+              workspaceRoots: [opts.workingDir],
+              writableRoots: [opts.workingDir],
+              deviceHosted: false,
+            });
+            if (signal.aborted || closed) return false;
+            const decision = await reviewAutoAction(normalizedAction, {
+              hostAutoApprove,
+              hostShortcutOnly: !inAutoReview,
+              toolDescription: rawTitle,
+            });
+            if (signal.aborted || closed) return false;
+            const livePermission = permission as PermissionMode | undefined;
+            if (livePermission === 'bypassPermissions') return true;
+            const modeChanged = livePermission !== reviewPermissionMode || (inAutoReview && plan);
+            if (!modeChanged) {
+              if (decision.verdict === 'allow') return true;
+              if (inAutoReview && decision.verdict === 'block') return false;
+              if (inAutoReview) {
+                if (decision.unavailable) autoReviewUnavailableNotice.notify(decision);
+                autoReviewDecision = decision;
+              }
+            }
+          }
+        }
+
+        const baseRequest: InteractionRequest = {
           kind: 'permission',
           requestId: `acp-${String(input.toolCallId)}`,
           toolUseId: String(input.toolCallId),
           toolName: resolvedToolName,
-          input: mcpTool ? mcpTool.input : record(input.rawInput),
+          input: resolvedInput,
           title: mcpTool ? mcpTool.mcpName : String(rawTitle ?? resolvedToolName),
           ...(securityWarning ? { description: securityWarning } : {}),
           ...(metadata ? { metadata } : {}),
-        }, signal);
-        return decision.kind === 'permission' && decision.behavior === 'allow';
+        };
+        const permissionRequest = isInteraction
+          ? baseRequest
+          : annotatePermissionRequestForAutoReview(baseRequest, autoReviewDecision);
+        const decision = await resolver(permissionRequest, signal);
+        if (decision.kind === 'permission' && decision.behavior === 'allow') return true;
+        if (autoReviewDecision?.unavailable
+          && (decision.kind !== 'permission' || isSystemPermissionDenialReason(decision.reason))) {
+          autoReviewConfirmUndeliveredNotice.notify();
+        }
+        return false;
       },
     });
     const thisAgent = this;
@@ -1169,7 +1408,7 @@ export class AntigravityAgent extends BaseAgent {
       };
       const claimTurn = () => {
         closeThinking();
-        turnController = controller; active = true; activeTurn = turn; currentText = ''; heldWarning = '';
+        turnController = controller; active = true; activeTurn = turn; currentText = ''; heldWarning = ''; stepHadText = false;
         turn.model = session.currentModel ?? lastModel ?? opts.model;
         usage = {
           tokenUsage: 0,
@@ -1217,8 +1456,12 @@ export class AntigravityAgent extends BaseAgent {
         closeThinking();
         const text = currentText;
         currentText = '';
-        const terminalWarning = !text ? heldWarning : '';
+        const terminalWarning = !stepHadText ? heldWarning : '';
+        if (heldWarning && stepHadText) {
+          emit('text', { text: heldWarning, isFinal: true, isFullText: true });
+        }
         heldWarning = '';
+        stepHadText = false;
         const result = 'result' in outcome ? outcome.result : {};
         const cancelledOutcome = turn.cancelledByCaller || result.stopReason === 'cancelled';
         const mayArmWake = !closed && turn.epoch === inputEpoch && result.stopReason === 'end_turn' &&
@@ -1249,11 +1492,13 @@ export class AntigravityAgent extends BaseAgent {
           taskTracker.onTurnEnd(true);
         }
         if ('error' in outcome && !turn.cancelledByCaller) {
-          emit('error', { message: formatAntigravityErrorMessage(outcome.error.message), isTerminal: true });
+          const classified = classifyAntigravityError(outcome.error.message);
+          emit('error', { ...classified, isTerminal: true });
           return;
         }
         if (terminalWarning && !cancelledOutcome) {
-          emit('error', { message: formatAntigravityErrorMessage(terminalWarning), isTerminal: true });
+          const classified = classifyAntigravityError(terminalWarning);
+          emit('error', { ...classified, isTerminal: true });
           return;
         }
         if (result.stopReason === 'refusal' && !text && !cancelledOutcome) {
@@ -1355,9 +1600,21 @@ export class AntigravityAgent extends BaseAgent {
         controller.signal.throwIfAborted();
         if (!session.tier || !/^(Google AI |AI )?(Pro|Ultra)$/i.test(session.tier.name)) throw new Error('ANTIGRAVITY_PERSONAL_PLAN_UNVERIFIED');
         if (!isAntigravitySubscriptionModel(session.currentModel ?? '')) throw new Error('ANTIGRAVITY_SUBSCRIPTION_MODEL_REQUIRED');
-        const content = await promptContent(message, { supportsImageInput: session.supportsImageInput });
+        const content = await promptContent(message, {
+          supportsImageInput: session.supportsImageInput,
+          commandNames: thisAgent.nativeCommands.map(c => c.name),
+        });
         controller.signal.throwIfAborted();
         if (closed) throw new Error('ANTIGRAVITY_SESSION_CLOSED');
+        setAutoReviewIntent(
+          appendAutoReviewUserIntent(
+            priorAutoReviewIntent(sendOpts?.turnPermissionPolicy?.autoReviewContext),
+            message.content,
+            sendOpts,
+          ),
+          sendOpts?.turnPermissionPolicy?.autoReviewContext,
+          isAutoReviewNewUserInput(sendOpts),
+        );
         const dispatched = await session.dispatchPrompt(content, controller.signal, {
           beforeSend() {
             if (wake) assertWakeReady(wake);
@@ -1395,7 +1652,10 @@ export class AntigravityAgent extends BaseAgent {
       else throw new Error('ANTIGRAVITY_GENERATION_POLICY_UNAVAILABLE');
       if (!session.tier || !/^(Google AI |AI )?(Pro|Ultra)$/i.test(session.tier.name)) throw new Error('ANTIGRAVITY_PERSONAL_PLAN_UNVERIFIED');
       if (!isAntigravitySubscriptionModel(session.currentModel ?? '')) throw new Error('ANTIGRAVITY_SUBSCRIPTION_MODEL_REQUIRED');
-      const content = await promptContent(message, { supportsImageInput: session.supportsImageInput });
+      const content = await promptContent(message, {
+        supportsImageInput: session.supportsImageInput,
+        commandNames: thisAgent.nativeCommands.map(c => c.name),
+      });
       sendOpts?.signal?.throwIfAborted();
       if (!active || activeTurn !== turn || turn.settled || turn.cancelledByCaller || !promptDispatched) {
         throw new Error('[NO_ACTIVE_TURN] No active Antigravity turn to steer');
@@ -1403,6 +1663,15 @@ export class AntigravityAgent extends BaseAgent {
       if (closed || !usable || control || turn.steerInFlight) {
         throw new Error('Antigravity turn cannot accept steer right now');
       }
+      setAutoReviewIntent(
+        appendAutoReviewUserIntent(
+          priorAutoReviewIntent(sendOpts?.turnPermissionPolicy?.autoReviewContext),
+          message.content,
+          sendOpts,
+        ),
+        sendOpts?.turnPermissionPolicy?.autoReviewContext,
+        isAutoReviewNewUserInput(sendOpts),
+      );
       cancelPendingBackgroundWake();
       lastNativeBackgroundOutputAt = -Infinity;
       const legId = ++turn.nextLegId;
@@ -1425,6 +1694,8 @@ export class AntigravityAgent extends BaseAgent {
               turn.pendingSteer = { legId, previousLatestLegId, accept: acceptSteer, reject: rejectSteer };
               turn.epoch = inputEpoch;
               turn.wake = undefined;
+              flushHeldWarning();
+              stepHadText = false;
               closeThinking();
               if (currentText) {
                 emit('text', { text: currentText, isFinal: true, isFullText: true });
@@ -1494,6 +1765,7 @@ export class AntigravityAgent extends BaseAgent {
       getUsageSnapshot: () => ({ ...usage }),
       getSessionTitle: () => session.sessionTitle,
       waitForSessionTitle: (timeoutMs?: number) => session.waitForSessionTitle(timeoutMs),
+      reviewAutoPermissionAction: (action: ReviewableAction) => reviewAutoAction(action),
       send: (message, sendOpts) => send(message, sendOpts),
       steer: (message, sendOpts) => steer(message, sendOpts),
       abort: async () => {

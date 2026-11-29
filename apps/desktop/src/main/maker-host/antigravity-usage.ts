@@ -11,7 +11,42 @@ const MAX_TOKEN_FILE_BYTES = 32 * 1024;
 const MAX_CLI_USAGE_BYTES = 128 * 1024;
 const CLI_USAGE_TIMEOUT_MS = 12_000;
 const CACHE_MS = 3 * 60_000;
+const CLI_USAGE_MIN_BACKOFF_MS = 60_000;
+const CLI_USAGE_MAX_BACKOFF_MS = 15 * 60_000;
 const CLI_USAGE_SETTINGS = JSON.stringify({ useG1Credits: false });
+const VERIFICATION_CONTINUE = 'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
+const VERIFICATION_URL_RE = /https:\/\/accounts\.google\.com\/v3\/signin\/continue\?[^\s"'<>]+/g;
+const VERIFICATION_ALLOWED_PARAMS = new Set(['plt', 'continue', 'sarp', 'scc', 'flowName', 'authuser']);
+
+/** Extract a trusted Google account verification URL from a failed `agy --print /usage` report. */
+export function parseAntigravityVerificationUrlFromReport(raw: unknown): string | null {
+  const report = record(raw);
+  if (report.status !== 'ERROR' || typeof report.error !== 'string' || report.error.length > 8_192) return null;
+  if (!/verify your account/i.test(report.error)) return null;
+  const matches = report.error.match(VERIFICATION_URL_RE);
+  for (const candidate of (matches ?? []).reverse()) {
+    if (candidate.length > 2_048) continue;
+    try {
+      const url = new URL(candidate);
+      if (
+        url.origin === 'https://accounts.google.com' &&
+        !url.username &&
+        !url.password &&
+        !url.hash &&
+        url.pathname === '/v3/signin/continue' &&
+        ![...url.searchParams.keys()].some((k) => !VERIFICATION_ALLOWED_PARAMS.has(k) || url.searchParams.getAll(k).length !== 1) &&
+        (!url.searchParams.has('authuser') || /^\d{1,3}$/.test(url.searchParams.get('authuser')!)) &&
+        url.searchParams.get('plt') &&
+        url.searchParams.get('continue') === VERIFICATION_CONTINUE
+      ) {
+        return url.href;
+      }
+    } catch {
+      // Unrecognized provider response.
+    }
+  }
+  return null;
+}
 
 const NAMED_PERIODS: Record<string, number> = {
   session: 300,
@@ -210,17 +245,20 @@ function killUsageProcess(child: ChildProcess): void {
  */
 export function createAntigravityCliUsageReader(spawner: typeof spawn = spawn) {
   let cached: { key: string; until: number; result: Promise<SubscriptionCodexUsageBucket[]> } | undefined;
-  return async (
+  let backoff: { key: string; delayMs: number; until: number } | undefined;
+  const read = async (
     binaryPath: string,
     scope: number,
     signal: AbortSignal,
     httpsProxy: string | undefined,
     assertCurrent: () => void,
+    onVerificationUrl?: (url: string) => void,
   ): Promise<SubscriptionCodexUsageBucket[]> => {
     assertCurrent();
     if (signal.aborted) return [];
     const now = Date.now();
     const key = [binaryPath, scope].join('\0');
+    if (backoff?.key === key && backoff.until > now) return [];
     if (cached?.key !== key || cached.until <= now) {
       const entryUntil = now + CACHE_MS;
       const result = (async () => {
@@ -250,8 +288,13 @@ export function createAntigravityCliUsageReader(spawner: typeof spawn = spawn) {
               else chunks.push(chunk);
             });
           });
-          if (signal.aborted || code !== 0 || length === 0 || length > MAX_CLI_USAGE_BYTES) return [];
+          if (signal.aborted || length === 0 || length > MAX_CLI_USAGE_BYTES) return [];
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+          if (code !== 0) {
+            const verificationUrl = parseAntigravityVerificationUrlFromReport(parsed);
+            if (verificationUrl) onVerificationUrl?.(verificationUrl);
+            return [];
+          }
           return parseAntigravityCliUsage(parsed, Date.now());
         } finally {
           clearTimeout(timer);
@@ -261,13 +304,27 @@ export function createAntigravityCliUsageReader(spawner: typeof spawn = spawn) {
       })().catch(() => []);
       cached = { key, until: entryUntil, result };
       void result.then(buckets => {
-        if (buckets.length === 0 && cached?.result === result) cached = undefined;
+        if (buckets.length === 0) {
+          if (cached?.result === result) cached = undefined;
+          const nextDelay = Math.min(
+            CLI_USAGE_MAX_BACKOFF_MS,
+            backoff?.key === key ? backoff.delayMs * 2 : CLI_USAGE_MIN_BACKOFF_MS,
+          );
+          backoff = { key, delayMs: nextDelay, until: Date.now() + nextDelay };
+        } else {
+          if (backoff?.key === key) backoff = undefined;
+        }
       });
     }
     const result = await cached.result;
     assertCurrent();
     return signal.aborted ? [] : result;
   };
+  read.reset = () => {
+    cached = undefined;
+    backoff = undefined;
+  };
+  return read;
 }
 
 /** Coalesce reads for the active owner and token across settings and the status card. */
@@ -300,6 +357,9 @@ export function createAntigravityUsageReader(fetcher: typeof fetch = fetch) {
         return parseAntigravityQuota(await request(QUOTA_URL, { project }), Date.now());
       })().catch(() => []);
       cached = { key, until: Math.min(token.expiresAt - 60_000, now + CACHE_MS), result };
+      void result.then(buckets => {
+        if (buckets.length === 0 && cached?.result === result) cached = undefined;
+      });
     }
     const result = await cached.result;
     assertCurrent();

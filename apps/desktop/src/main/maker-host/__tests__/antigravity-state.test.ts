@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import * as appSessionState from '../../appSessionState';
 import { buildAntigravityAgent, getAntigravityAccounts, parseAntigravityImportToken } from '../antigravity-host';
 import { createMakerLogger } from '../logger-adapter';
-import { createAntigravityCliUsageReader, createAntigravityUsageReader, parseAntigravityCliUsage, parseAntigravityQuota, windowMinutesOf } from '../antigravity-usage';
+import { createAntigravityCliUsageReader, createAntigravityUsageReader, parseAntigravityCliUsage, parseAntigravityQuota, parseAntigravityVerificationUrlFromReport, windowMinutesOf } from '../antigravity-usage';
 import { getActiveCatalog } from '../active-catalog';
 import { antigravityProvider, setAntigravityState } from '../antigravity-state';
 import { ANTIGRAVITY_ACCOUNT_BUSY, ANTIGRAVITY_TOKEN_INVALID } from '../../../shared/antigravityAccounts';
@@ -213,9 +213,66 @@ describe('Google quota projection', () => {
         expect.objectContaining({ body: JSON.stringify({ project: 'test-project' }) }));
       await expect(read(tokenPath, 2, signal, scope)).resolves.toEqual([]);
       expect(fetcher).toHaveBeenCalledTimes(3);
+
+      // Empty [] results must be evicted immediately instead of being cached for 3 minutes.
+      const fetcherEmptyFirst = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({}))
+        .mockResolvedValueOnce(Response.json({ cloudaicompanionProject: 'test-project' }))
+        .mockResolvedValueOnce(Response.json({ groups: [{ displayName: 'Gemini Models', buckets: [{ window: 'session', remainingFraction: 0.9 }] }] }));
+      const readEvict = createAntigravityUsageReader(fetcherEmptyFirst);
+      await expect(readEvict(tokenPath, 1, signal, scope)).resolves.toEqual([]);
+      await expect(readEvict(tokenPath, 1, signal, scope)).resolves.toMatchObject([
+        { limitName: 'Gemini Models', primary: { usedPercent: 10, windowMinutes: 300 } },
+      ]);
+      expect(fetcherEmptyFirst).toHaveBeenCalledTimes(3);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  // Unit: CLI /usage failure backoff and Google verification URL extraction.
+  // Coverage gap: failed CLI /usage previously re-spawned agy without backoff and ignored verification URLs on non-zero exit.
+  // Minimal failing input: non-zero exit with ERROR JSON containing accounts.google.com/v3/signin/continue?plt=...; tier: unit.
+  it('backs off after failed CLI /usage reads, resets on login, and extracts verification URLs', async () => {
+    const { EventEmitter } = await import('node:events');
+    const verifyUrl = 'https://accounts.google.com/v3/signin/continue?plt=abc&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&authuser=0';
+    expect(parseAntigravityVerificationUrlFromReport({
+      status: 'ERROR',
+      error: `Verify your account to continue: ${verifyUrl}`,
+    })).toBe(verifyUrl);
+    expect(parseAntigravityVerificationUrlFromReport({
+      status: 'ERROR',
+      error: 'Verify your account: https://evil.example.com/phish',
+    })).toBeNull();
+
+    const spawner = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        kill: vi.fn(),
+      });
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({
+          status: 'ERROR',
+          error: `Verify your account: ${verifyUrl}`,
+        }), 'utf8'));
+        child.emit('close', 1);
+      });
+      return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+    });
+    const readCli = createAntigravityCliUsageReader(spawner as unknown as typeof import('node:child_process').spawn);
+    const seenUrls: string[] = [];
+    await expect(readCli('/usr/local/bin/agy', 1, new AbortController().signal, undefined, () => undefined, (u) => seenUrls.push(u))).resolves.toEqual([]);
+    expect(seenUrls).toEqual([verifyUrl]);
+    expect(spawner).toHaveBeenCalledTimes(1);
+
+    // Within backoff window, subsequent read does not spawn agy again.
+    await expect(readCli('/usr/local/bin/agy', 1, new AbortController().signal, undefined, () => undefined)).resolves.toEqual([]);
+    expect(spawner).toHaveBeenCalledTimes(1);
+
+    // After reset(), read retries immediately.
+    readCli.reset();
+    await expect(readCli('/usr/local/bin/agy', 1, new AbortController().signal, undefined, () => undefined)).resolves.toEqual([]);
+    expect(spawner).toHaveBeenCalledTimes(2);
   });
 });
 

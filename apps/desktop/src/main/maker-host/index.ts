@@ -2504,7 +2504,11 @@ export function getMaker(): Maker {
           : [{ name: 'Authorization', value: `Bearer ${bridge?.mcpBridge?.token ?? ''}` }];
         return { type: 'http', name: server.name, url: server.url, headers };
       });
-      return { mcpServers, dispose: () => bridge?.disposeSessionCtx?.() };
+      return {
+        mcpServers,
+        ...(bridge?.takeMcpToolResult ? { takeMcpToolResult: bridge.takeMcpToolResult } : {}),
+        dispose: () => bridge?.disposeSessionCtx?.(),
+      };
     }, async () => {
       const maker = _maker;
       if (!maker) return;
@@ -2517,6 +2521,10 @@ export function getMaker(): Maker {
     }, canWakeAntigravityTask, () => {
       refreshSelectableModelsAndBroadcast({ providerId: ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID });
       modelContextRuntimeRefreshListener?.();
+    }, {
+      reviewAutoPermissionAction,
+      getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
+      getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
     });
     if (antigravityAgent) _mcpProviders.antigravity = piMcpProviders;
     if (antigravityAgent) {

@@ -125,7 +125,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           checkModelRoute: (...args) => verdictForModelRouteWithProviders(listProvidersForFire, ...args),
           async resolveDefaultModelRoute(agent, provider, model) {
             const views = await listProvidersForFire();
-            const draft = model?.trim() ? null : await getHostNewTaskDraftSelection(agent);
+            const draft = model?.trim() || agent === 'antigravity' ? null : await getHostNewTaskDraftSelection(agent);
             assertOwner();
             return resolveDefaultScheduleRouteFromProviders(views, () => draft, agent, provider, model);
           },
