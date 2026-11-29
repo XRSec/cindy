@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Laptop, Plus, Zap } from 'lucide-react';
+import { Laptop, Plus, Workflow, Zap } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { UnifiedModelEntry } from '@cindy/model-providers';
 
@@ -54,7 +54,7 @@ export interface UnifiedQuickConfigLevelTarget {
 }
 
 /** 滑杆在底栏里的理想长度;放不下时先缩到 MIN 再截断左侧的电脑名。 */
-const SLIDER_WIDTH = 120;
+const SLIDER_WIDTH = 160;
 /** 「配置模型」从文字收成图标前,和右侧控件之间至少留的间距。 */
 const LEADING_GAP = 12;
 
@@ -90,6 +90,8 @@ export function UnifiedQuickConfigFooter({
   onEngineChange,
   onEffortChange,
   onFastChange,
+  ultracode,
+  onUltracodeChange,
 }: {
   leading: UnifiedQuickConfigLeading | null;
   target: UnifiedQuickConfigTarget | null;
@@ -100,6 +102,8 @@ export function UnifiedQuickConfigFooter({
   onEngineChange: (engine: UnifiedEngine) => void;
   onEffortChange: (effort: Effort) => void;
   onFastChange: (enabled: boolean | 'ultrafast') => void;
+  ultracode?: boolean;
+  onUltracodeChange?: (enabled: boolean) => void | boolean | Promise<void | boolean>;
 }) {
   const { t } = useTranslation();
   const footRef = useRef<HTMLDivElement>(null);
@@ -194,6 +198,8 @@ export function UnifiedQuickConfigFooter({
           onEngineChange={onEngineChange}
           onEffortChange={onEffortChange}
           onFastChange={onFastChange}
+          ultracode={ultracode}
+          onUltracodeChange={onUltracodeChange}
         />
       )}
       {!target && levelTarget && <LevelControls ref={controlsRef} target={levelTarget} />}
@@ -217,7 +223,7 @@ function LevelControls({ ref, target }: { ref: RefObject<HTMLDivElement | null>;
       {target.efforts.length > 1 && target.effort && (
         <EffortSlider
           variant="mini"
-          className="mx-1 shrink-[1000] grow-0 basis-[120px] min-w-[72px]"
+          className="mx-1 w-[160px] shrink-[1000] grow-0 basis-[160px] min-w-[72px]"
           stops={target.efforts}
           value={target.effort}
           recommended={target.recommended}
@@ -270,6 +276,8 @@ function QuickControls({
   onEngineChange,
   onEffortChange,
   onFastChange,
+  ultracode = false,
+  onUltracodeChange,
 }: {
   ref: RefObject<HTMLDivElement | null>;
   target: UnifiedQuickConfigTarget;
@@ -278,6 +286,8 @@ function QuickControls({
   onEngineChange: (engine: UnifiedEngine) => void;
   onEffortChange: (effort: Effort) => void;
   onFastChange: (enabled: boolean | 'ultrafast') => void;
+  ultracode?: boolean;
+  onUltracodeChange?: (enabled: boolean) => void | boolean | Promise<void | boolean>;
 }) {
   const { t } = useTranslation();
   const { entry, config, disabled, engineLocked } = target;
@@ -355,7 +365,7 @@ function QuickControls({
       {showSlider && (
         <EffortSlider
           variant="mini"
-          className="mx-1 shrink-[1000] grow-0 basis-[120px] min-w-[72px]"
+          className="mx-1 w-[160px] shrink-[1000] grow-0 basis-[160px] min-w-[72px]"
           stops={config.efforts}
           value={config.effort}
           recommended={config.capability?.defaultEffort ?? null}
@@ -419,9 +429,29 @@ function QuickControls({
         >
           <Zap size={14} fill={config.fast ? 'currentColor' : 'none'} />
         </button>
-      ) : (
-        // 不支持 Fast 的模型留同宽空位:来回切模型时拉杆不左右跳。
+      ) : config.agent !== 'claude-code' || !onUltracodeChange ? (
+        // 不支持 Fast 的非 Claude Code 模型留同宽空位:来回切模型时拉杆不左右跳。
         <span aria-hidden className="h-7 w-7 shrink-0" />
+      ) : null}
+      {config.agent === 'claude-code' && onUltracodeChange && (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={ultracode}
+          disabled={disabled}
+          onClick={() => {
+            void onUltracodeChange(!ultracode);
+          }}
+          title={ultracode ? t('newChat.modelSelector.ultracode.onTip') : t('newChat.modelSelector.ultracode.offTip')}
+          aria-label="Ultracode"
+          data-footer-ultracode-toggle
+          className={cn(
+            CONTROL_BUTTON,
+            ultracode && 'bg-[var(--surface-hover)] text-[var(--text-primary)]',
+          )}
+        >
+          <Workflow size={14} />
+        </button>
       )}
     </div>
   );

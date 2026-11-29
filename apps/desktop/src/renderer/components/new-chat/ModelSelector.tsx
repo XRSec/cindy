@@ -41,7 +41,6 @@ import {
   ChevronDown,
   CircleAlert,
   Clock3,
-  Flame,
   Loader2,
   PlugZap,
   Plus,
@@ -50,6 +49,7 @@ import {
   Sparkles,
   Unplug,
   WifiOff,
+  Workflow,
   Zap,
   Lock,
 } from 'lucide-react';
@@ -3915,7 +3915,7 @@ function ModelSelectorContentView({
           interactionDisabled && 'cursor-not-allowed opacity-50',
         )}
       >
-        <Flame size={12} className="shrink-0" />
+        <Workflow size={12} className="shrink-0" />
         <span>Ultracode</span>
       </button>
     );
@@ -4640,6 +4640,8 @@ function ModelSelectorContentView({
                 // 右侧控件只调「正在用的那一行」:浏览别的目录、官方推荐口径、只选 Harness 的入口都不给。
                 controls: browsingLiveCatalog && unifiedSelectionPolicy === 'personalized' && configurationEnabled === true,
                 level: routeTaskLevel,
+                ultracode,
+                ...(onUltracodeChange ? { onUltracodeChange } : {}),
                 onClose: () => {
                   closeOptionsPanel();
                   onDismiss?.();
@@ -4647,13 +4649,13 @@ function ModelSelectorContentView({
               },
             } : {})}
           />
-          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。快速配置底栏自带这一入口。 */}
-          {((!quickConfig && (showProvidersEntry || footerEffortSlider)) || footerUltracodeToggle) && (
+          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。快速配置底栏自带这一入口与 Ultracode 开关。 */}
+          {!quickConfig && (showProvidersEntry || footerUltracodeToggle || footerEffortSlider) && (
             <div
               data-model-selector-footer
               className="flex min-h-[40px] shrink-0 items-center justify-between gap-3 border-t border-[var(--model-dropdown-border)] px-3.5 py-2"
             >
-              {!quickConfig && showProvidersEntry && (
+              {showProvidersEntry && (
                 <button
                   type="button"
                   disabled={interactionDisabled}
@@ -4669,7 +4671,7 @@ function ModelSelectorContentView({
                 </button>
               )}
               {footerUltracodeToggle}
-              {!quickConfig && footerEffortSlider}
+              {footerEffortSlider}
             </div>
           )}
         </div>
@@ -6184,7 +6186,7 @@ export function ModelSelector({
               aria-label="Ultracode"
               className="ml-0.5 inline-flex shrink-0 items-center"
             >
-              <Flame
+              <Workflow
                 size={isCreateAgentVariant ? 11 : dense ? 12 : 13}
                 className={cn(
                   'shrink-0',
